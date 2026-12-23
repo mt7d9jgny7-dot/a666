@@ -3,7 +3,7 @@
 小区缴费查询客户端。用于按小区/楼栋批量核对热用户缴费情况、维护室温与全网平衡数据、导出报表，并提供 6 级授权（基础 / 标准 / 专业 / 内测 / 开发者 等）的功能分级与实验室工具。
 
 - 包名：`com.example.a666`
-- 当前版本：**1.8.18（versionCode 277）**
+- 当前版本：**1.8.22（versionCode 281）**
 - 语言/工具链：Kotlin + Jetpack Compose，AGP + Gradle Kotlin DSL，NDK 自研加固
 - minSdk 26 / targetSdk 35 / compileSdk 35
 
@@ -18,7 +18,7 @@
 | 项目 | 值 |
 | --- | --- |
 | 版本源 | `https://api.github.com/repos/mt7d9jgny7-dot/a666/releases` |
-| 版本比较 | 只看 tag 形如 `a666-v<versionName>` 的 Release（例如 `a666-v1.8.18`），跳过 `draft` / `prerelease` |
+| 版本比较 | 只看 tag 形如 `a666-v<versionName>` 的 Release（例如 `a666-v1.8.22`），跳过 `draft` / `prerelease` |
 | 比较规则 | tag 去掉前缀后按点分数字逐段比较，大于本机 `versionName` 即有更新 |
 | 下载 | 取该 Release 里第一个 `*.apk` 资产，匿名下载 |
 | 安装 | `PackageInstaller` 会话安装，不用 FileProvider；系统会弹覆盖安装确认页 |
@@ -28,8 +28,8 @@
 1. 本地出正式包：`gradlew.bat assembleRelease`
 2. APK 命名建议：`a666-<versionName>-<versionCode>-arm64.apk`
 3. 在 GitHub 上创建 Release：
-   - Tag：`a666-v1.8.18`
-   - 标题：`1.8.18`
+   - Tag：`a666-v1.8.22`
+   - 标题：`1.8.22`
    - 勾选 **Set as the latest release**，**不要**勾 draft / prerelease
    - 上传 APK 资产
 4. 客户端下次点「检查更新」即可看到。
@@ -102,7 +102,7 @@ app/src/main/cpp/       NDK 加固（字符串与校验逻辑下沉 native，Ant
 | 约定 | 说明 |
 | --- | --- |
 | `versionCode` | 单调递增，每次发版 +1 |
-| `versionName` | `1.8.x` 形式，与 Release tag `a666-v1.8.18` 对应 |
+| `versionName` | `1.8.x` 形式，与 Release tag `a666-v1.8.22` 对应 |
 | 更新通道 | 只走本仓库 Releases，客户端不读其他地址 |
 
 发版前自检清单：
@@ -137,3 +137,4 @@ A：本仓库还没有任何 Release，或 tag 不是 `a666-v*` 格式；按「�
 
 **Q：检查更新报 `HTTP 403`？**
 A：GitHub 匿名 API 限流（每小时 60 次）。稍后再试；频繁检查可考虑把检查间隔拉长。
+
