@@ -1,5 +1,5 @@
 # git-crypt：本仓库公开可见，源码以密文入库（文件内容是 GITCRYPT 二进制）。
-# 解锁密钥不在本仓库，由作者另行保管（私有仓库 a666-keygen）。
+# 解锁材料不随仓库分发，需在本机准备。
 # 未解锁时 clone 下来只能看到文件名与目录结构，看不到任何源码。
 *.kt         filter=git-crypt diff=git-crypt
 *.kts        filter=git-crypt diff=git-crypt
