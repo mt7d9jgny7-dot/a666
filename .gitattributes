@@ -1,0 +1,16 @@
+# git-crypt：本仓库公开可见，源码以密文入库（文件内容是 GITCRYPT 二进制）。
+# 解锁密钥不在本仓库，由作者另行保管（私有仓库 a666-keygen）。
+# 未解锁时 clone 下来只能看到文件名与目录结构，看不到任何源码。
+*.kt         filter=git-crypt diff=git-crypt
+*.kts        filter=git-crypt diff=git-crypt
+*.java       filter=git-crypt diff=git-crypt
+*.c          filter=git-crypt diff=git-crypt
+*.cpp        filter=git-crypt diff=git-crypt
+*.h          filter=git-crypt diff=git-crypt
+*.xml        filter=git-crypt diff=git-crypt
+*.toml       filter=git-crypt diff=git-crypt
+*.pro        filter=git-crypt diff=git-crypt
+*.properties filter=git-crypt diff=git-crypt
+*.json       filter=git-crypt diff=git-crypt
+*.html       filter=git-crypt diff=git-crypt
+*.txt        filter=git-crypt diff=git-crypt

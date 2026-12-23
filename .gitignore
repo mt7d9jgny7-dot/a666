@@ -1,0 +1,35 @@
+*.iml
+.gradle
+/local.properties
+/.idea/caches
+/.idea/libraries
+/.idea/modules.xml
+/.idea/workspace.xml
+/.idea/navEditor.xml
+/.idea/assetWizardSettings.xml
+.DS_Store
+/build
+/captures
+.externalNativeBuild
+.cxx
+local.properties
+
+# 构建产物与符号
+/app/build
+app/build/
+mapping*.txt
+mapping*.zip
+*.apk
+*.aab
+
+# ── 构建期签名与私钥材料：本机才有，绝不入库 ──
+# 本机放 secrets/ 目录，内容与用途不外传
+/secrets/
+*.jks
+*.keystore
+*.p12
+*.log
+
+# IDE 本地状态
+/.idea/
+

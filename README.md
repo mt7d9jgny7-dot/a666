@@ -1,0 +1,139 @@
+# a666 · 小区缴费查询（Android）
+
+小区缴费查询客户端。用于按小区/楼栋批量核对热用户缴费情况、维护室温与全网平衡数据、导出报表，并提供 6 级授权（基础 / 标准 / 专业 / 内测 / 开发者 等）的功能分级与实验室工具。
+
+- 包名：`com.example.a666`
+- 当前版本：**1.8.15（versionCode 274）**
+- 语言/工具链：Kotlin + Jetpack Compose，AGP + Gradle Kotlin DSL，NDK 自研加固
+- minSdk 26 / targetSdk 35 / compileSdk 35
+
+> 本仓库只提供**源码**与 **Releases**。正式包所需的签名配置、符号文件不随仓库分发。
+
+---
+
+## 一、在线更新（GitHub Releases）
+
+客户端的「关于 → 检查更新」从**本仓库的 Releases**拉取版本列表，全程匿名访问 GitHub API，不需要任何 token。
+
+| 项目 | 值 |
+| --- | --- |
+| 版本源 | `https://api.github.com/repos/mt7d9jgny7-dot/a666/releases` |
+| 版本比较 | 只看 tag 形如 `a666-v<versionName>` 的 Release（例如 `a666-v1.8.15`），跳过 `draft` / `prerelease` |
+| 比较规则 | tag 去掉前缀后按点分数字逐段比较，大于本机 `versionName` 即有更新 |
+| 下载 | 取该 Release 里第一个 `*.apk` 资产，匿名下载 |
+| 安装 | `PackageInstaller` 会话安装，不用 FileProvider；系统会弹覆盖安装确认页 |
+
+### 发版步骤
+
+1. 本地出正式包：`gradlew.bat assembleRelease`
+2. APK 命名建议：`a666-<versionName>-<versionCode>-arm64.apk`
+3. 在 GitHub 上创建 Release：
+   - Tag：`a666-v1.8.15`
+   - 标题：`1.8.15`
+   - 勾选 **Set as the latest release**，**不要**勾 draft / prerelease
+   - 上传 APK 资产
+4. 客户端下次点「检查更新」即可看到。
+
+> 仓库里一条 Release 都没有时，客户端会提示「发布仓库里还没有本客户端的版本」，属正常。
+
+---
+
+## 二、构建
+
+### 1. 环境
+
+| 组件 | 版本/路径 |
+| --- | --- |
+| JDK | 17（Android Studio 自带 JBR 可用：`C:\Program Files\Android\Android Studio\jbr`） |
+| Android SDK | compileSdk 35，build-tools 35+ |
+| NDK | 27.2.12479018 |
+| CMake | 3.22.1 |
+
+### 2. 源码与签名
+
+仓库内提交的是**密文源码**（文件头 `GITCRYPT`），克隆后需在本机先解锁再编译；解锁材料与正式包签名配置由本地保管，不随仓库分发。缺少解锁材料时无法编译；缺少签名配置时 `assembleRelease` 仍可成功，但产物是未签名包（仅用于验证编译）。
+
+### 3. 命令
+
+```bash
+# 正式包（arm64-v8a）
+gradlew.bat assembleRelease
+
+# 追加 x86_64，便于在模拟器上跑（a666_basic_test 之类）
+gradlew.bat assembleRelease -PwithX86=true
+```
+
+产物：`app/build/outputs/apk/release/app-release.apk`；符号文件在 `app/build/outputs/mapping/release/`。
+
+---
+
+## 三、代码结构
+
+```
+app/src/main/java/com/example/a666/
+├── A666App.kt / MainActivity.kt        应用入口、Compose 导航宿主
+├── PrefsManager.kt / PrefsProfiles.kt / PrefsStateColors.kt   偏好、配色主题
+├── data/      (51)  Room 数据库、DAO、实体、仓库层、加密字段读写、导入导出、跑批持久化
+├── logic/     (28)  缴费判定、楼栋/小区聚合、室温统计、矩阵计算、报表口径
+├── network/    (8)  供热平台 / 全网平衡 / 温度接口客户端，请求签名，401 自动重登
+├── ui/        (65)  各功能页（缴费查询、违规、楼栋、室温、全网小区、用户扫描、Token 库、
+│                    在线查询、设置、关于、更新页、分级授权页…）
+├── license/   (12)  6 级授权：密钥对、机器码绑定、req/key 导入导出、级别校验与拦截
+├── security/   (4)  SQLCipher 打开/换钥、KeyStore 封装、截屏策略
+├── oa/        (18)  OA 考勤打卡（定位、拍照、上报）
+├── excel/      (6)  报表导出（xlsx）
+├── script/     (5)  自动化脚本 DSL（界面内热执行）
+├── dev/       (14)  开发者模式：配色/参数/状态配色、实验室工具
+└── update/     (3)  Updater（Release 拉取与版本比较）、ApkInstaller（会话安装）、
+                     InstallResultReceiver（用户确认后拉起安装）
+app/src/main/cpp/       NDK 加固（字符串与校验逻辑下沉 native，Anti-Debug）
+```
+
+要点：
+
+- **数据层**：每个库文件由 SQLCipher 全量加密，敏感列再做字段级加密；每台设备独立派生密钥，库文件换钥走迁移流程。
+- **网络层**：供热平台接口需要请求签名（签名材料不入库）；token 失效会自动重登，Token 手工录入后加密保存。
+- **加固**：R8 full mode + 类名重命名到 `Lo/a;` 级别（`proguard-dict.txt` 命名字典）、`-repackageclasses`、资源裁剪、native 校验。
+
+---
+
+## 四、版本与发版约定
+
+| 约定 | 说明 |
+| --- | --- |
+| `versionCode` | 单调递增，每次发版 +1 |
+| `versionName` | `1.8.x` 形式，与 Release tag `a666-v1.8.15` 对应 |
+| 更新通道 | 只走本仓库 Releases，客户端不读其他地址 |
+
+发版前自检清单：
+
+1. `assembleRelease` 成功，包里 `versionName/versionCode` 正确；
+2. 模拟器/真机装上后：主界面、缴费查询、Token 库、关于 → 检查更新 均可用；
+3. 归档本次符号文件（不入库）；
+4. 打 tag、建 Release、传 APK、设为 latest。
+
+---
+
+## 五、安全说明
+
+- 本仓库**公开**。**不要**在本仓库提交：签名库、签名口令、平台私钥、符号文件、APK。`.gitignore` 已挡住这些路径。
+- 签名材料一旦泄露会直接影响正式包的可信度，发现误提交请立即更换并重签后续版本；历史提交需用 `git filter-repo` 清理后再强推。
+
+---
+
+## 六、常见问题
+
+**Q：克隆下来源码是乱码 / 文件头是 `GITCRYPT`？**
+A：源码是密文提交，需在本机解锁后再编译，解锁材料不随仓库分发。
+
+**Q：`assembleRelease` 出了个 `app-release-unsigned.apk`？**
+A：本地缺签名配置；`assembleRelease` 仍能成功，产物仅用于验证编译。
+
+**Q：运行时报「缺少供热签名私钥」？**
+A：本地未提供请求签名材料，补齐后重新构建即可。
+
+**Q：检查更新报 `HTTP 404（仓库不可达或无权限）`？**
+A：本仓库还没有任何 Release，或 tag 不是 `a666-v*` 格式；按「发版步骤」建一个即可。
+
+**Q：检查更新报 `HTTP 403`？**
+A：GitHub 匿名 API 限流（每小时 60 次）。稍后再试；频繁检查可考虑把检查间隔拉长。
