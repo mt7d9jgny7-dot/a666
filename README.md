@@ -3,7 +3,7 @@
 小区缴费查询客户端。用于按小区/楼栋批量核对热用户缴费情况、维护室温与全网平衡数据、导出报表，并提供 6 级授权（基础 / 标准 / 专业 / 内测 / 开发者 等）的功能分级与实验室工具。
 
 - 包名：`com.example.a666`
-- 当前版本：**1.8.25（versionCode 284）**
+- 当前版本：**1.8.26（versionCode 285）**
 - 语言/工具链：Kotlin + Jetpack Compose，AGP + Gradle Kotlin DSL，NDK 自研加固
 - minSdk 26 / targetSdk 35 / compileSdk 35
 
@@ -20,20 +20,20 @@
 | 项目 | 值 |
 | --- | --- |
 | 版本源 | `https://api.github.com/repos/mt7d9jgny7-dot/a666/releases` |
-| 版本比较 | 只看 tag 形如 `a666-v<versionName>` 的 Release（例如 `a666-v1.8.25`），跳过 `draft` / `prerelease` |
+| 版本比较 | 只看 tag 形如 `a666-v<versionName>` 的 Release（例如 `a666-v1.8.26`），跳过 `draft` / `prerelease` |
 | 比较规则 | tag 去掉前缀后按点分数字逐段比较，大于本机 `versionName` 即有更新 |
 | 下载 | 取该 Release 里第一个 `*.apk` 资产，匿名下载；直连 GitHub 慢或被掐断时自动换国内加速镜像（`gh-proxy.com` / `ghproxy.net`）重试，全程自动、界面不提供额外入口 |
 | 完整性校验 | 落盘字节数必须等于资产大小，且能作为 ZIP 打开并含 `AndroidManifest.xml`；不通过就删包换下一个源，绝不把半截包交给安装器 |
 | 下载任务 | 挂在应用级作用域里跑，退出「检查更新」页不中断、重进页面不会起第二份任务，进度只在百分比变化时刷新 |
-| 安装 | `PackageInstaller` 会话安装，不用 FileProvider；系统会弹覆盖安装确认页 |
+| 安装 | 校验通过后先把包公开一份到 `Download`（MediaStore，文件管理可见），再弹系统「打开方式」：只有一个处理程序时直接进安装器，多个时选『软件包安装程序』；都调不起来再点名常见安装器组件兜底 |
 
 ### 发版步骤
 
 1. 本地出正式包：`gradlew.bat assembleRelease`
 2. APK 命名建议：`a666-<versionName>-<versionCode>-arm64.apk`
 3. 在 GitHub 上创建 Release：
-   - Tag：`a666-v1.8.25`
-   - 标题：`1.8.25`
+   - Tag：`a666-v1.8.26`
+   - 标题：`1.8.26`
    - 勾选 **Set as the latest release**，**不要**勾 draft / prerelease
    - 上传 APK 资产
 4. 客户端下次点「检查更新」即可看到。
@@ -106,7 +106,7 @@ app/src/main/cpp/       NDK 加固（字符串与校验逻辑下沉 native，Ant
 | 约定 | 说明 |
 | --- | --- |
 | `versionCode` | 单调递增，每次发版 +1 |
-| `versionName` | `1.9.x` / `1.8.x` 形式，与 Release tag `a666-v1.8.25` 对应 |
+| `versionName` | `1.9.x` / `1.8.x` 形式，与 Release tag `a666-v1.8.26` 对应 |
 | 更新通道 | 只走本仓库 Releases，客户端不读其他地址 |
 
 发版前自检清单：
