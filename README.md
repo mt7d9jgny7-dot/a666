@@ -3,7 +3,7 @@
 小区缴费查询客户端。用于按小区/楼栋批量核对热用户缴费情况、维护室温与全网平衡数据、导出报表，并提供 6 级授权（基础 / 标准 / 专业 / 内测 / 开发者 等）的功能分级与实验室工具。
 
 - 包名：`com.example.a666`
-- 当前版本：**1.8.28（versionCode 287）**
+- 当前版本：**1.8.29（versionCode 288）**
 - 语言/工具链：Kotlin + Jetpack Compose，AGP + Gradle Kotlin DSL，NDK 自研加固
 - minSdk 26 / targetSdk 35 / compileSdk 35
 
@@ -32,8 +32,8 @@
 1. 本地出正式包：`gradlew.bat assembleRelease`
 2. APK 命名建议：`a666-<versionName>-<versionCode>-arm64.apk`
 3. 在 GitHub 上创建 Release：
-   - Tag：`a666-v1.8.28`
-   - 标题：`1.8.28`
+   - Tag：`a666-v1.8.29`
+   - 标题：`1.8.29`
    - 勾选 **Set as the latest release**，**不要**勾 draft / prerelease
    - 上传 APK 资产
 4. 客户端下次点「检查更新」即可看到。
