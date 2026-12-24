@@ -30,7 +30,8 @@
 ### 发版步骤
 
 1. 本地出正式包：`gradlew.bat assembleRelease`
-2. APK 命名建议：`a666-<versionName>-<versionCode>-arm64.apk`
+2. APK 命名规则：`缴费查询-<versionName>-<versionCode>-arm64.apk`（例如 `缴费查询-1.9.0-289-arm64.apk`）
+   - 注意：GitHub 资产名不支持中文（会被丢弃），上传时资产名用拼音 `jiaofeichaxun-<versionName>-<versionCode>-arm64.apk`；本地交付件用中文名
 3. 在 GitHub 上创建 Release：
    - Tag：`a666-v1.9.0`
    - 标题：`1.9.0`
@@ -106,7 +107,7 @@ app/src/main/cpp/       NDK 加固（字符串与校验逻辑下沉 native，Ant
 | 约定 | 说明 |
 | --- | --- |
 | `versionCode` | 单调递增，每次发版 +1 |
-| `versionName` | `1.9.x` / `1.8.x` 形式，与 Release tag `a666-v1.8.28` 对应 |
+| `versionName` | 从 `1.9.x` 逐版步进（1.9.0 → 1.9.1 → …）；只有明确要求「步进到 1.10.x」才换大段，不自行跳版本 |
 | 更新通道 | 只走本仓库 Releases，客户端不读其他地址 |
 
 发版前自检清单：
