@@ -27,9 +27,31 @@ mapping*.zip
 /secrets/
 *.jks
 *.keystore
+*.jceks
+*.bks
 *.p12
+*.pem
+*.der
+*.key
+*.pkc8
+*.req
+*.b64
 *.log
+# 签名 / 密钥属性的散装文件（谁写在这上面谁漏）
+keystore.properties
+key.properties
+secrets*.properties
+.env
+.env.*
+
+# git-crypt 的解锁材料同样不能进仓库
+.git-crypt-key
+git-crypt-key*
+*.gitcryptkey
 
 # IDE 本地状态
 /.idea/
 
+
+# 构建期生成的供热签名密钥包（含私钥密文，绝不入库）
+app/src/main/cpp/generated/
