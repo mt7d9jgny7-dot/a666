@@ -1,5 +1,6 @@
 package com.example.a666.ui.components.matrix
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -254,8 +255,9 @@ fun MatrixTable(
                 }
                 .onSizeChanged { contentSize = it }.padding(8.dp)
         ) {
-            // 单元分组：列是按单元排好的，这里把「第几个单元、从第几列起、几列」算出来，
-            // 表头按单元合并，每一层再按单元画一圈黑色外框——隔着几个单元一眼能分清。
+            // 单元分组：列是按单元排好的，这里把「第几个单元、从第几列起、几列」算出来。
+            // 黑框只按「单元」画一整块（表头顶边 + 最后一行底边 + 单元之间的竖线），
+            // 层与层之间不加横线——否则每层一个框，行数一多就满屏都是黑杠。
             val unitGroups = remember(matrix.columns) {
                 val list = mutableListOf<UnitGroup>()
                 matrix.columns.forEachIndexed { idx, col ->
@@ -272,46 +274,70 @@ fun MatrixTable(
             val frameUnits = unitGroups.size > 1
             val unitFrameColor = if (isSystemInDarkTheme()) Color(0xFFF2F2F2) else Color.Black
             val unitFrameWidth = 1.5.dp
+            val tableWidth = currentFloorWidth + currentCellWidth * matrix.columns.size
+            val tableHeight = currentCellHeight * (matrix.floors.size + 1)
 
-            Row {
-                HeaderCell("楼层", currentFloorWidth, currentCellHeight, currentFontSize)
-                unitGroups.forEach { g ->
-                    val w = currentCellWidth * g.count
-                    if (frameUnits) {
-                        Box(Modifier.border(unitFrameWidth, unitFrameColor)) {
-                            HeaderCell("${g.unit}单元", w, currentCellHeight, currentFontSize)
+            Box(Modifier.wrapContentSize(Alignment.TopStart)) {
+                Column {
+                    Row {
+                        HeaderCell("楼层", currentFloorWidth, currentCellHeight, currentFontSize)
+                        unitGroups.forEach { g ->
+                            HeaderCell(
+                                "${g.unit}单元", currentCellWidth * g.count,
+                                currentCellHeight, currentFontSize
+                            )
                         }
-                    } else {
-                        HeaderCell("${g.unit}单元", w, currentCellHeight, currentFontSize)
                     }
-                }
-            }
 
-            matrix.floors.forEach { floor ->
-                val rowCells = cellLookup[floor]
-                Row {
-                    HeaderCell(floor, currentFloorWidth, currentCellHeight, currentFontSize)
-                    unitGroups.forEach { g ->
-                        val groupModifier = if (frameUnits) {
-                            Modifier.border(unitFrameWidth, unitFrameColor)
-                        } else Modifier
-                        Row(groupModifier) {
-                            for (i in g.start until g.start + g.count) {
-                                val cell = rowCells?.getOrNull(i)
-                                MatrixCell(
-                                    cell = cell,
-                                    look = if (cell == null) EMPTY_LOOK
-                                    else looks[cell.status.ordinal][if (cell.forbidden) 1 else 0],
-                                    cellWidth = currentCellWidth, cellHeight = currentCellHeight,
-                                    fontSize = currentFontSize, cardFontSize = currentCardFontSize,
-                                    onLongClick = onLongClickCell,
-                                    highlighted = highlightCardNo != null && cell?.cardNo?.trim() == highlightCardNo.trim()
-                                )
+                    matrix.floors.forEach { floor ->
+                        val rowCells = cellLookup[floor]
+                        Row {
+                            HeaderCell(floor, currentFloorWidth, currentCellHeight, currentFontSize)
+                            unitGroups.forEach { g ->
+                                Row {
+                                    for (i in g.start until g.start + g.count) {
+                                        val cell = rowCells?.getOrNull(i)
+                                        MatrixCell(
+                                            cell = cell,
+                                            look = if (cell == null) EMPTY_LOOK
+                                            else looks[cell.status.ordinal][if (cell.forbidden) 1 else 0],
+                                            cellWidth = currentCellWidth, cellHeight = currentCellHeight,
+                                            fontSize = currentFontSize, cardFontSize = currentCardFontSize,
+                                            onLongClick = onLongClickCell,
+                                            highlighted = highlightCardNo != null && cell?.cardNo?.trim() == highlightCardNo.trim()
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
                 }
+
+                // 覆盖层画单元外框：竖线落在每个单元的起始列（首个单元落在表格左沿）、末列靠右封口，
+                // 横线只在表头顶边和最后一行底边各画一条，整块单元从头贯到尾。
+                if (frameUnits) {
+                    Canvas(Modifier.size(tableWidth, tableHeight)) {
+                        val stroke = unitFrameWidth.toPx()
+                        val left = currentFloorWidth.toPx()
+                        val cellW = currentCellWidth.toPx()
+                        val half = stroke / 2f
+                        val rightEdge = size.width - half
+                        // 上、下横线（只框住格子区，楼层表头列不参与）
+                        drawLine(unitFrameColor, Offset(left, half), Offset(rightEdge, half), stroke)
+                        drawLine(
+                            unitFrameColor, Offset(left, size.height - half),
+                            Offset(rightEdge, size.height - half), stroke
+                        )
+                        // 单元分界竖线：相邻单元共用一条，不画双线
+                        unitGroups.forEach { g ->
+                            val x = left + cellW * g.start + if (g.start == 0) half else 0f
+                            drawLine(unitFrameColor, Offset(x, 0f), Offset(x, size.height), stroke)
+                        }
+                        drawLine(unitFrameColor, Offset(rightEdge, 0f), Offset(rightEdge, size.height), stroke)
+                    }
+                }
             }
+
             Spacer(Modifier.height(12.dp))
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 // 图例的「交/新/未/欠/违」短字与配色键统一从状态枚举推导，不再手写两套映射
