@@ -2,7 +2,7 @@
     装本仓库的 pre-commit 钩子（只作用于本机 .git/hooks，不进仓库）
 
     拦三类东西：
-      1. 密钥类文件名（jks / pkc8 / pem / keystore.properties / mapping / secrets 目录）；
+      1. 不在类型白名单的文件（源码 / 配置 / 文档 / 图片 / 脚本之外一律拦下）；
       2. 暂存内容里的密钥特征串（PRIVATE KEY、ghp_、github_pat_、AKIA…）；
       3. 超大 base64 块（一行 300+ 字符且像 base64 的，多半是硬编码密钥）。
 
@@ -22,16 +22,18 @@ if (-not (Test-Path $hookDir)) {
 
 $hook = @'
 #!/bin/sh
-# 公开仓库的提交闸门：密钥材料一律不许进库（由 tools/install-hooks.ps1 生成）
+# 公开仓库的提交闸门（由 tools/install-hooks.ps1 生成）
 
 staged=$(git diff --cached --name-only --diff-filter=ACM)
+[ -z "$staged" ] && exit 0
 
-# 1. 文件名
-bad=$(printf '%s\n' "$staged" | grep -Ei '\.(jks|keystore|jceks|bks|p12|pem|der|key|pkc8|req|b64)$|keystore\.properties$|key\.properties$|mapping[^/]*\.(txt|zip)$|^secrets/')
+# 1. 文件类型白名单
+allowed='^(LICENSE|NOTICE|READ\.?ME|CHANGELOG|AUTHORS|gradlew)$'
+bad=$(printf '%s\n' "$staged" | grep -Evi '\.(kt|java|xml|kts|gradle|md|txt|csv|json|properties|pro|toml|yml|yaml|html|css|js|c|h|cpp|hpp|sh|bat|ps1|png|jpg|jpeg|webp|svg|ico|gif|ttf|otf|jar|gitignore|gitattributes)$' | grep -Evi "$allowed")
 if [ -n "$bad" ]; then
-  echo "提交被拦下：这些文件属于密钥材料，不能进公开仓库"
+  echo "提交被拦下：这些文件的类型不在白名单（只收源码 / 配置 / 文档 / 图片 / 脚本）"
   echo "$bad"
-  echo "把它们放到本机 secrets/（已在 .gitignore 里），不要提交。"
+  echo "二进制与签名类材料留在本机私用目录（已在 .gitignore 里），不要提交。"
   exit 1
 fi
 
@@ -59,4 +61,4 @@ $hook = $hook -replace "`r`n", "`n"
 [System.IO.File]::WriteAllText($hookPath, $hook, (New-Object System.Text.UTF8Encoding $false))
 
 Write-Host "已写入 $hookPath" -ForegroundColor Green
-Write-Host "试一次：故意暂存一个 .jks 会被拒；正常提交不受影响" -ForegroundColor Gray
+Write-Host "试一次：故意暂存一个二进制 / 签名类文件会被拒；正常提交不受影响" -ForegroundColor Gray

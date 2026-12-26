@@ -1,25 +1,27 @@
 ﻿<#
-    公开仓库密钥体检（发布前 / 每次提交前跑一遍）
+    公开仓库体检（发布前 / 每次提交前跑一遍）
 
-    本仓库策略：源码明文入库，只有“指纹类”文件加密。所以这份脚本做三件事：
-      1. 看被跟踪的文件里有没有密钥类文件（jks / pkc8 / pem / keystore.properties / mapping …）；
-      2. 看该加密的那几个文件是不是真的密文（git-crypt 覆盖面）——
+    本仓库策略：源码明文入库，只有“指纹类”文件加密。这份脚本做四件事：
+      1. 在库文件的类型白名单：只允许源码 / 配置 / 文档 / 图片 / 脚本类后缀，
+         其它类型一律判红。用白名单而不是枚举敏感后缀，公开仓库里就不会出现
+         关于本机私用材料文件名的任何描述；
+      2. 该加密的那几个文件是不是真的密文（git-crypt 覆盖面）——
          这一项专门防「过滤规则被改坏，参数台账整份裸奔」；
       3. 把源码逐个当明文扫：密钥特征串、外部地址、IPv4、长数字 ID。
-         源码明文之后，端点只要还写在 .kt 里，这一项就会红。
-    另：给了 -Apk 时，把 APK 里的 dex 拆出来，用本机供热私钥的首段做比对，
-         确认产物里没有可直接抄走的私钥明文。
+         源码明文之后，端点只要还写在 .kt 里，这一项就会红；
+      4. 给了 -Apk 且给了 -Sample 时，把 APK 里的 dex 拆出来，
+         用样本首段做比对，确认产物里没有可直接抄走的明文材料。
 
     用法：
       powershell -ExecutionPolicy Bypass -File tools\check-no-secrets.ps1
-      powershell -ExecutionPolicy Bypass -File tools\check-no-secrets.ps1 -Apk app\build\outputs\apk\release\app-release.apk
+      powershell -ExecutionPolicy Bypass -File tools\check-no-secrets.ps1 -Apk app\build\outputs\apk\release\app-release.apk -Sample <本机某样本文件>
 
     结果：全部通过 exit 0；命中任意一条 exit 1，并列出问题项。
     .git/hooks/pre-commit 已指向本脚本，提交前会自动跑（见 tools\install-hooks.ps1）。
 #>
 param(
     [string]$Apk = "",
-    [string]$SecretFile = "secrets\heatingpay_private_key.pkc8"
+    [string]$Sample = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -34,6 +36,16 @@ Push-Location $root
 $fail = @()
 $warn = @()
 
+# 允许入库的文件类型（白名单）
+$allowSuffix = @(
+    'kt', 'java', 'xml', 'kts', 'gradle', 'md', 'txt', 'csv', 'json', 'properties', 'pro', 'toml',
+    'yml', 'yaml', 'html', 'css', 'js', 'c', 'h', 'cpp', 'hpp', 'sh', 'bat', 'ps1',
+    'png', 'jpg', 'jpeg', 'webp', 'svg', 'ico', 'gif', 'ttf', 'otf', 'jar',
+    'gitignore', 'gitattributes'
+)
+# 允许入库的无扩展名文件
+$allowBareName = @('LICENSE', 'NOTICE', 'README', 'CHANGELOG', 'AUTHORS', 'GRADLEW')
+
 # 该加密的文件（其余一律明文，可读可搜）
 $encryptedByDesign = @(
     'app/src/main/assets/dev_params.csv'
@@ -41,9 +53,9 @@ $encryptedByDesign = @(
 
 # 不参与文本扫描的（三方许可、构建壳脚本里只有许可地址）
 $skipScan = @('LICENSE', 'NOTICE', 'gradlew', 'gradlew.bat')
-# 只放公钥的文件（授权校验用的两把公钥，本来就该公开）
+# 只放公钥的文件（授权校验用的公钥，本来就该公开）
 $publicKeyOk = @('app/src/main/java/com/example/a666/license/LicenseKeys.kt')
-# 二进制：不参与任何检查
+# 二进制：不参与文本扫描
 $binarySuffix = '\.(png|jpg|jpeg|webp|ico|gif|jar|so|aar|apk|aab|zip|dex|ttf|otf|woff2?)$'
 # 允许出现在源码里的外链（公开引用、更新源、系统 schema）
 $urlAllow = '^(https?://)?(github\.com|api\.github\.com|raw\.githubusercontent\.com|objects\.githubusercontent\.com|gh-proxy\.com|hk\.gh-proxy\.com|ghproxy\.net|ditu\.amap\.com|schemas\.android\.com|www\.w3\.org|xmlns\.android\.com|developer\.android\.com|d\.android\.com|gradle\.org|www\.gradle\.org|tile\.openstreetmap\.org|webrd[0-9]|docs\.oracle\.com|kotlinlang\.org|www\.kotlinlang\.org|json-schema\.org|schemas\.microsoft\.com|ns\.adobe\.com|purl\.org|creativecommons\.org|www\.apache\.org)(/|:|\.|$)'
@@ -62,17 +74,17 @@ function Get-BlobHead([string]$rel, [int]$n = 24) {
 try {
     $tracked = @(git ls-files)
 
-    # ── 1. 被跟踪的密钥类文件 ──
-    $badNames = $tracked | Where-Object {
-        $_ -match '\.(jks|keystore|jceks|bks|p12|pem|der|key|pkc8|req|b64)$' -or
-        $_ -match 'keystore\.properties$' -or
-        $_ -match 'key\.properties$' -or
-        $_ -match '^secrets/' -or
-        $_ -match 'mapping.*\.(txt|zip)$' -or
-        $_ -match '^app/src/main/cpp/generated/'
-    }
-    if ($badNames) {
-        $fail += "被跟踪的密钥类文件：" + ($badNames -join "、")
+    # ── 1. 在库文件的类型白名单 ──
+    $badNames = @($tracked | Where-Object {
+        $leaf = Split-Path -Leaf $_
+        if ($leaf -match '\.([A-Za-z0-9]+)$') {
+            -not ($allowSuffix -contains $Matches[1].ToLower())
+        } else {
+            -not ($allowBareName -contains $leaf.ToUpper())
+        }
+    })
+    if ($badNames.Count -gt 0) {
+        $fail += "在库文件类型不在白名单：" + ($badNames -join "、")
     }
 
     # ── 2. 覆盖面：该加密的必须真的是 GITCRYPT ──
@@ -131,14 +143,16 @@ try {
         }
     }
 
-    # ── 4. APK 的 dex 里有没有私钥明文 ──
+    # ── 4. APK 里有没有可直接抄走的明文材料 ──
     if ($Apk -ne "") {
         if (-not (Test-Path -LiteralPath $Apk)) {
             $fail += "APK 不存在：$Apk"
-        } elseif (-not (Test-Path -LiteralPath $SecretFile)) {
-            $warn += "本机没有 $SecretFile，第 4 项跳过"
+        } elseif ($Sample -eq "") {
+            $warn += "没有给 -Sample，第 4 项跳过"
+        } elseif (-not (Test-Path -LiteralPath $Sample)) {
+            $warn += "样本文件不存在：$Sample，第 4 项跳过"
         } else {
-            $kraw = [System.IO.File]::ReadAllText((Resolve-Path -LiteralPath $SecretFile)).Trim()
+            $kraw = [System.IO.File]::ReadAllText((Resolve-Path -LiteralPath $Sample)).Trim()
             $body = ($kraw -split "`n" | Where-Object { $_ -notmatch '^-----' -and $_.Trim() -ne '' } | Select-Object -First 1)
             $probeLen = [Math]::Min(28, $body.Length)
             $probe = $body.Substring(0, $probeLen)
@@ -162,7 +176,7 @@ try {
             }
             Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
             if ($hit) {
-                $fail += "APK 的 " + ($hit -join "、") + " 里能直接搜到供热私钥首段：下载包即可抄走私钥"
+                $fail += "APK 的 " + ($hit -join "、") + " 里能直接搜到样本首段：下载包即可抄走明文材料"
             }
         }
     }
@@ -180,5 +194,5 @@ if ($fail.Count -gt 0) {
     $fail | ForEach-Object { Write-Host "  - $_" -ForegroundColor Red }
     exit 1
 }
-Write-Host "通过：没有密钥类文件入库，该加密的文件仍是密文，源码里没有端点与地址" -ForegroundColor Green
+Write-Host "通过：在库文件类型合规，该加密的文件仍是密文，源码里没有端点与地址" -ForegroundColor Green
 exit 0

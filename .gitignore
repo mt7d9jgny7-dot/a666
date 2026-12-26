@@ -22,8 +22,7 @@ mapping*.zip
 *.apk
 *.aab
 
-# ── 构建期签名与私钥材料：本机才有，绝不入库 ──
-# 本机放 secrets/ 目录，内容与用途不外传
+# ── 本机私用目录与签名类材料：本机才有，绝不入库 ──
 /secrets/
 *.jks
 *.keystore
@@ -37,14 +36,14 @@ mapping*.zip
 *.req
 *.b64
 *.log
-# 签名 / 密钥属性的散装文件（谁写在这上面谁漏）
+# 签名相关的散装属性文件（谁写在这上面谁漏）
 keystore.properties
 key.properties
 secrets*.properties
 .env
 .env.*
 
-# git-crypt 的解锁材料同样不能进仓库
+# 解锁材料同样不能进仓库
 .git-crypt-key
 git-crypt-key*
 *.gitcryptkey
@@ -53,5 +52,5 @@ git-crypt-key*
 /.idea/
 
 
-# 构建期生成的供热签名密钥包（含私钥密文，绝不入库）
+# 构建期生成的签名相关目录（绝不入库）
 app/src/main/cpp/generated/
