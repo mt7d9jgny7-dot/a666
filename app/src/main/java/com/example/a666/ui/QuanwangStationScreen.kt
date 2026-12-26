@@ -1,6 +1,8 @@
 package com.example.a666.ui
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -24,6 +26,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.navigation.NavHostController
+import android.widget.Toast
+import com.example.a666.logic.FavStore
 import com.example.a666.logic.PlatformAccountStore
 import com.example.a666.logic.QuanwangStationReader
 import com.example.a666.logic.RezhanStore
@@ -37,6 +41,8 @@ import java.util.Date
 import java.util.Locale
 import com.example.a666.ui.ha.Button
 import com.example.a666.ui.ha.IconButton
+import com.example.a666.ui.ha.TextButton
+import com.example.a666.ui.lock.overlayAllowed
 
 /** 缓存时间戳 → 「12:31」；跨天的显示「12-14 12:31」 */
 private fun stamp(ts: Long): String {
@@ -47,6 +53,13 @@ private fun stamp(ts: Long): String {
     )
     return fmt.format(Date(ts))
 }
+
+/**
+ * 关注用的稳定 key：平台系统名（tree 的 code，含低区 / 高区，一卡一值）；
+ * 万一没有系统名，退回「站码 + 显示名」，保证同一张卡前后算同一个关注项。
+ */
+private fun cardKey(c: QuanwangStationReader.Card): String =
+    c.sysName.ifBlank { "st:" + c.stationCode + "|" + c.title + "|" + c.zone }
 
 /**
  * 全网小区页：一个换热系统（低区 / 高区分开）一张卡片，按模板版式展示 15 个点位。
@@ -84,17 +97,43 @@ fun QuanwangStationScreen(nav: NavHostController) {
     // 筛选：只留一个「小区名模糊搜索」输入框（原来的小区 / 分区两个下拉已去掉）
     var query by rememberSaveable { mutableStateOf("") }
 
+    // ── 重点关注（V1 方案）──
+    // 关注集合按「全网账号 id」隔离存；「只看关注」筛选态也记忆（退出页面、杀进程都保持）。
+    var accId by remember { mutableLongStateOf(0L) }
+    var favs by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var favMode by rememberSaveable { mutableStateOf(false) }
+    var favLoaded by remember { mutableStateOf(false) }
+    var favTarget by remember { mutableStateOf<QuanwangStationReader.Card?>(null) }
+
+    fun setFavMode(on: Boolean) {
+        favMode = on
+        FavStore.setMode(ctx, FavStore.KIND_QW, accId, on)
+    }
+
+    fun toggleFav(card: QuanwangStationReader.Card) {
+        favs = FavStore.toggle(ctx, FavStore.KIND_QW, accId, cardKey(card))
+    }
+
+    // 先按关注收窄，再按小区名模糊搜索
+    val base = remember(cards, favMode, favs) {
+        if (favMode) cards.filter { cardKey(it) in favs } else cards
+    }
+
     // 模糊匹配：小区名（不含低区/高区后缀）或完整显示名里包含关键字即命中
-    val shown = remember(cards, query) {
+    val shown = remember(base, query) {
         val q = query.trim()
-        if (q.isEmpty()) cards
-        else cards.filter {
+        if (q.isEmpty()) base
+        else base.filter {
             it.title.contains(q, ignoreCase = true) || (it.title + it.zone).contains(q, ignoreCase = true)
         }
     }
 
-    fun refresh(acc: PlatformAccountStore.Account) {
+    fun refresh(acc: PlatformAccountStore.Account, onlyFav: Boolean = false) {
         if (loading) return
+        if (onlyFav && favs.isEmpty()) {
+            Toast.makeText(ctx, "关注列表是空的，先长按卡片加入重点关注", Toast.LENGTH_SHORT).show()
+            return
+        }
         loading = true
         error = ""
         done = 0
@@ -119,14 +158,27 @@ fun QuanwangStationScreen(nav: NavHostController) {
                         cfgDone = d
                         cfgTotal = t
                     },
-                    allSystems = includeAll
+                    allSystems = includeAll,
+                    // 关注态：只请求关注的那几个系统（几百个系统里只取关注的）
+                    onlySystems = if (onlyFav) favs else null
                 )
                 // 刷新出来的卡片同样要补上采暖类型 / 温度加权（这两项来自平台配置缓存）
-                cards = SystemConfigStore.enrichAsync(ctx, snap.cards)
-                // 只有专业及以上才写全量快照；标准不能把全量结果落盘，也不能读它
-                if (includeAll) {
-                    val at = runCatching { RezhanStore.save(ctx, snap.cards) }.getOrDefault(0L)
-                    if (at > 0) snapAt = at
+                val fresh = SystemConfigStore.enrichAsync(ctx, snap.cards)
+                if (onlyFav) {
+                    // 只刷了关注小区：把刷到的结果合并回现有列表，其余卡片保持原样不动。
+                    // 这一轮**不写 all_rezhan 快照**——快照只能由全量刷新写，只刷一部分写下去会变成残缺的一份。
+                    val merged = LinkedHashMap<String, QuanwangStationReader.Card>()
+                    cards.forEach { merged[cardKey(it)] = it }
+                    fresh.forEach { merged[cardKey(it)] = it }
+                    cards = merged.values.toList()
+                    if (snap.cards.isEmpty()) error = "关注的小区这次没取到数据（平台可能暂无上报）"
+                } else {
+                    cards = fresh
+                    // 只有专业及以上才写全量快照；标准不能把全量结果落盘，也不能读它
+                    if (includeAll) {
+                        val at = runCatching { RezhanStore.save(ctx, snap.cards) }.getOrDefault(0L)
+                        if (at > 0) snapAt = at
+                    }
                 }
             } catch (e: QuanwangClient.CredentialError) {
                 // 平台明确拒绝：只显示原话，不自动重试（连续错密码会锁号）
@@ -152,7 +204,31 @@ fun QuanwangStationScreen(nav: NavHostController) {
         }
         val acc = PlatformAccountStore.selected(ctx, PlatformAccountStore.ALL_NET)
         account = acc
-        if (acc != null) refresh(acc)
+        accId = acc?.id ?: 0L
+        if (!favLoaded) {
+            favs = FavStore.load(ctx, FavStore.KIND_QW, accId)
+            favMode = FavStore.mode(ctx, FavStore.KIND_QW, accId)
+            favLoaded = true
+        }
+        // 关注筛选态会记忆：进来就只刷关注的那几个小区，不再整站跑一遍
+        if (acc != null) refresh(acc, onlyFav = favMode)
+    }
+
+    // 「★ 关注 N」胶囊：平时描边，处于关注筛选态时实心主色
+    val favChip: @Composable () -> Unit = {
+        androidx.compose.material3.OutlinedButton(
+            onClick = { setFavMode(!favMode) },
+            colors = if (favMode) androidx.compose.material3.ButtonDefaults.outlinedButtonColors(
+                containerColor = MaterialTheme.colorScheme.primary,
+                contentColor = Color.White
+            ) else androidx.compose.material3.ButtonDefaults.outlinedButtonColors()
+        ) {
+            Text(
+                if (favMode) "★ 关注 ${favs.size}" else "★ 关注",
+                fontSize = 12.sp,
+                maxLines = 1
+            )
+        }
     }
 
     Scaffold(
@@ -202,7 +278,7 @@ fun QuanwangStationScreen(nav: NavHostController) {
                 }
                 Spacer(Modifier.height(8.dp))
                 Button(
-                    onClick = { account?.let { refresh(it) } },
+                    onClick = { account?.let { refresh(it, onlyFav = favMode) } },
                     enabled = !loading && account != null
                 ) {
                     Text(if (loading) "刷新中…" else "刷新")
@@ -228,7 +304,7 @@ fun QuanwangStationScreen(nav: NavHostController) {
                     )
                     Spacer(Modifier.width(12.dp))
                     Button(
-                        onClick = { account?.let { refresh(it) } },
+                        onClick = { account?.let { refresh(it, onlyFav = favMode) } },
                         enabled = !loading && account != null
                     ) {
                         Text(if (loading) "刷新中…" else "刷新")
@@ -296,6 +372,20 @@ fun QuanwangStationScreen(nav: NavHostController) {
                     Spacer(Modifier.width(10.dp))
                     Text("${shown.size} 个", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
                 }
+                Spacer(Modifier.height(4.dp))
+            }
+            // 关注筛选：与室温查询同一颗胶囊、同一套长按确认框；有账号就一直显示，不必等有数据
+            if (account != null) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    favChip()
+                    Spacer(Modifier.weight(1f))
+                    if (favMode) {
+                        Text(
+                            "只刷新关注 ${favs.size} 个 · 不写快照",
+                            fontSize = 11.sp, color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
                 Spacer(Modifier.height(6.dp))
             }
         }   // 顶部功能区（固定）
@@ -325,13 +415,46 @@ fun QuanwangStationScreen(nav: NavHostController) {
         } else {
             // 只有屏幕内几张卡片参与组合：几百个小区也能秒开，滚动不卡
             items(shown) { card ->
-                if (card.source == QuanwangStationReader.Card.SRC_RT) RoomTempCard(card)
-                else StationCard(card)
+                val isFav = cardKey(card) in favs
+                val onLong: () -> Unit = { favTarget = card }
+                if (card.source == QuanwangStationReader.Card.SRC_RT) {
+                    RoomTempCard(card, isFav = isFav, onLongPress = onLong)
+                } else {
+                    StationCard(card, isFav = isFav, onLongPress = onLong)
+                }
             }
         }
         item(key = "tail") { Spacer(Modifier.height(6.dp)) }
         }   // LazyColumn
         }   // 外层 Column（顶部功能区 + 列表）
+    }
+
+    // ── 重点关注确认框（长按小区卡片；已关注问是否取消） ──
+    favTarget?.let { card ->
+        if (overlayAllowed()) {
+            val on = cardKey(card) in favs
+            val label = (card.title + card.zone).trim()
+            AlertDialog(
+                onDismissRequest = { favTarget = null },
+                title = { Text(if (on) "取消重点关注" else "重点关注", fontSize = 16.sp) },
+                text = {
+                    Text(
+                        if (on) "「$label」已在重点关注里，确定移出？\n移出后仍可在全部小区里正常查看。"
+                        else "把「$label」加入重点关注？\n加入后可在筛选里只看重点关注，刷新也只刷新关注的小区。",
+                        fontSize = 13.sp
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        toggleFav(card)
+                        favTarget = null
+                    }) { Text(if (on) "取消关注" else "加入") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { favTarget = null }) { Text("取消") }
+                }
+            )
+        }
     }
 }
 
@@ -350,10 +473,17 @@ private val inkDim: Color
 /** 阀门两行共用的标签文字：GD 行显示它，FK 行用同字同字号的透明占位，两行数值起始 x 因此必然一致。 */
 private const val VALVE_LABEL = "电调阀："
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun StationCard(card: QuanwangStationReader.Card) {
+private fun StationCard(
+    card: QuanwangStationReader.Card,
+    isFav: Boolean = false,
+    onLongPress: () -> Unit = {}
+) {
     Card(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .combinedClickable(onClick = {}, onLongClick = onLongPress),
         shape = RoundedCornerShape(12.dp),
         colors = CardDefaults.cardColors(containerColor = cardBg)
     ) {
@@ -368,6 +498,10 @@ private fun StationCard(card: QuanwangStationReader.Card) {
                 if (card.zone.isNotEmpty()) {
                     Spacer(Modifier.width(6.dp))
                     Text(card.zone, fontSize = 10.5.sp, color = inkDim, modifier = Modifier.padding(bottom = 3.dp))
+                }
+                if (isFav) {
+                    Spacer(Modifier.width(6.dp))
+                    Text("★", fontSize = 12.sp, color = Color(0xFFE8A33D), modifier = Modifier.padding(bottom = 3.dp))
                 }
             }
             Spacer(Modifier.height(8.dp))
@@ -484,10 +618,17 @@ private fun MetricLine(
 }
 
 /** 5300 补来的卡片：没有 15 个点位，就按「有多少显示多少」两列排小字 */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun RoomTempCard(card: QuanwangStationReader.Card) {
+private fun RoomTempCard(
+    card: QuanwangStationReader.Card,
+    isFav: Boolean = false,
+    onLongPress: () -> Unit = {}
+) {
     Card(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .combinedClickable(onClick = {}, onLongClick = onLongPress),
         shape = RoundedCornerShape(12.dp),
         colors = CardDefaults.cardColors(containerColor = cardBg)
     ) {
@@ -501,6 +642,10 @@ private fun RoomTempCard(card: QuanwangStationReader.Card) {
                 if (card.zone.isNotEmpty()) {
                     Spacer(Modifier.width(6.dp))
                     Text(card.zone, fontSize = 10.5.sp, color = inkDim, modifier = Modifier.padding(bottom = 3.dp))
+                }
+                if (isFav) {
+                    Spacer(Modifier.width(6.dp))
+                    Text("★", fontSize = 12.sp, color = Color(0xFFE8A33D), modifier = Modifier.padding(bottom = 3.dp))
                 }
             }
             Spacer(Modifier.height(8.dp))

@@ -169,16 +169,23 @@ object QuanwangStationReader {
         /** 采暖配置的查询进度（每次刷新都全查一遍） */
         onCfg: (done: Int, total: Int) -> Unit = { _, _ -> },
         /** true：all 版（含被屏蔽系统，专业及以上）；false：有权限版（标准） */
-        allSystems: Boolean = true
+        allSystems: Boolean = true,
+        /**
+         * 非 null 时只刷这批换热系统（= [Card.sysName]，含低区 / 高区），其余系统不请求。
+         * 「重点关注」筛选态下的刷新走这里：几百个系统里只取用户关注的那几个。
+         */
+        onlySystems: Set<String>? = null
     ): Snapshot = withContext(Dispatchers.IO) {
         val session = Session(ctx, account)
         // 专业及以上走 all 版：连本账号看不到（被屏蔽 / 隐藏）的系统也一起列出来；
         // 标准走有权限版，只列平台允许本账号看到的系统。
-        val systems = session.call(
+        val treeAll = session.call(
             if (allSystems) "api/tree/all/statsrcbyheatnet" else "api/tree/statsrcbyheatnet",
             "statsrcType=0",
             "[\"" + escape(NET) + "\"]"
         ) { tree(it) }
+        // 关注态只留关注的那几个系统；系统名（tree 的 code）就是卡片上的 sysName
+        val systems = if (onlySystems == null) treeAll else treeAll.filter { it.name in onlySystems }
         if (systems.isEmpty()) return@withContext Snapshot(emptyList(), 0, 0)
 
         // 三条线并行跑，谁先办好谁先落地：

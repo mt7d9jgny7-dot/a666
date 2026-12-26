@@ -2,7 +2,9 @@ package com.example.a666.ui
 
 import android.net.Uri
 import android.widget.Toast
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -29,6 +31,7 @@ import androidx.compose.ui.unit.sp
 import androidx.navigation.NavHostController
 import com.example.a666.data.AppDatabase
 import com.example.a666.data.DbTarget
+import com.example.a666.logic.FavStore
 import com.example.a666.logic.PlatformAccountStore
 import com.example.a666.logic.RoomTempBrowser
 import com.example.a666.logic.RoomTempQueryRunner
@@ -96,11 +99,40 @@ fun RoomTempQueryScreen(nav: NavHostController) {
     var communityMenu by remember { mutableStateOf(false) }
     var payMenu by remember { mutableStateOf(false) }
 
+    // ── 重点关注（V1 方案）──
+    // 关注集合按「室温账号 id」隔离存（换账号不会把 A 的关注带到 B）；
+    // 「只看关注」这个筛选态也一起记住：退出页面、杀进程再进来都还是当时的样子。
+    var roomAccountId by remember { mutableLongStateOf(0L) }
+    var favs by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var favMode by rememberSaveable { mutableStateOf(false) }
+    var favLoaded by remember { mutableStateOf(false) }
+    /** 关注态点「更新数据」：登录拉到小区后自动只查关注小区，不弹勾选框 */
+    var favPickOnly by remember { mutableStateOf(false) }
+    /** 长按卡片弹出的确认框目标 */
+    var favTarget by remember { mutableStateOf<RoomTempBrowser.Row?>(null) }
+
+    fun setFavMode(on: Boolean) {
+        favMode = on
+        FavStore.setMode(ctx, FavStore.KIND_RT, roomAccountId, on)
+    }
+
+    fun toggleFav(r: RoomTempBrowser.Row) {
+        favs = FavStore.toggle(ctx, FavStore.KIND_RT, roomAccountId, r.cardNo)
+    }
+
     // 进页面读账号 + 读库；每次查询结束（running 落回 false）再读一次库，新数据立刻出现。
     // 可见范围：专业及以上全量；标准只读本账号可见小区，没缓存时为空（不退化全量）。
     LaunchedEffect(snap.running, license.level) {
         if (!snap.running) {
-            account = PlatformAccountStore.selectedUsername(ctx, PlatformAccountStore.ROOM)
+            val acc = PlatformAccountStore.selected(ctx, PlatformAccountStore.ROOM)
+            account = acc?.username.orEmpty()
+            roomAccountId = acc?.id ?: 0L
+            // 关注集合与筛选态每次进页面读一次（之后由界面自己维护并即时落盘）
+            if (!favLoaded) {
+                favs = FavStore.load(ctx, FavStore.KIND_RT, roomAccountId)
+                favMode = FavStore.mode(ctx, FavStore.KIND_RT, roomAccountId)
+                favLoaded = true
+            }
             val visible = RoomTempScopeStore.visibleFor(ctx, license.level)
             rows = RoomTempBrowser.load(ctx, visible)
         }
@@ -110,17 +142,43 @@ fun RoomTempQueryScreen(nav: NavHostController) {
     LaunchedEffect(snap.running, snap.picker, snap.error) {
         if (pendingPick && !snap.running) {
             if (snap.picker.isNotEmpty()) {
-                checked = emptySet()
-                pickFilter = ""
-                showPicker = true
+                if (favPickOnly) {
+                    // 关注态：只把关注卡片所在的小区勾上，直接开查，不再弹勾选框
+                    val targets = rows.filter { it.cardNo in favs }
+                        .map { it.community.ifBlank { "（无小区）" } }
+                        .toSet()
+                    val keys = snap.picker.filter { it.name in targets && it.queryable }
+                        .map { it.key }.toSet()
+                    if (keys.isEmpty()) {
+                        Toast.makeText(
+                            ctx,
+                            "关注的卡片所在的小区不在可查询列表里，这次没有查询",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    } else {
+                        RoomTempQueryRunner.querySelected(ctx, keys)
+                    }
+                } else {
+                    checked = emptySet()
+                    pickFilter = ""
+                    showPicker = true
+                }
             }
             pendingPick = false
+            favPickOnly = false
         }
     }
 
     val communities = remember(rows) { RoomTempBrowser.communities(rows) }
-    val shown = remember(rows, community, pay) {
-        RoomTempBrowser.apply(rows, RoomTempBrowser.Filter(community, pay))
+    // 关注态下参与更新的卡片（不受小区 / 缴费筛选影响，只认关注集合）
+    val favRows = remember(rows, favs) { rows.filter { it.cardNo in favs } }
+    val favCommunities = remember(favRows) {
+        favRows.map { it.community.ifBlank { "（无小区）" } }.distinct()
+    }
+    val shown = remember(rows, community, pay, favMode, favs) {
+        val base = RoomTempBrowser.apply(rows, RoomTempBrowser.Filter(community, pay))
+        // 关注筛选与小区 / 缴费可叠加：先按关注收窄，再按小区、缴费过滤
+        if (favMode) base.filter { it.cardNo in favs } else base
     }
 
     // 从矩阵返回：等列表读库完成（shown 有内容）再滚回双击的那一条，太早滚会因为还没有 item 而停在顶部。
@@ -175,15 +233,41 @@ fun RoomTempQueryScreen(nav: NavHostController) {
         }
     }
 
-    /** 更新数据：拉小区列表（登录 + 站点树） */
+    /** 更新数据：拉小区列表（登录 + 站点树）；关注态下自动只查关注卡片所在的小区 */
     fun startUpdate() {
         if (busy) return
         if (account.isBlank()) {
             Toast.makeText(ctx, "还没有可用的室温平台账号，请到「设置 → 平台账号管理」录入", Toast.LENGTH_SHORT).show()
             return
         }
+        if (favMode) {
+            if (favRows.isEmpty()) {
+                Toast.makeText(ctx, "关注列表是空的，先长按卡片加入重点关注", Toast.LENGTH_SHORT).show()
+                return
+            }
+            favPickOnly = true
+        } else {
+            favPickOnly = false
+        }
         pendingPick = true
         RoomTempQueryRunner.login(ctx, includeAll = includeAll)
+    }
+
+    // 「★ 关注 N」胶囊：平时是描边，处于关注筛选态时变成实心主色
+    val favChip: @Composable () -> Unit = {
+        OutlinedButton(
+            onClick = { setFavMode(!favMode) },
+            colors = if (favMode) ButtonDefaults.outlinedButtonColors(
+                containerColor = MaterialTheme.colorScheme.primary,
+                contentColor = Color.White
+            ) else ButtonDefaults.outlinedButtonColors()
+        ) {
+            Text(
+                if (favMode) "★ 关注 ${favs.size}" else "★ 关注",
+                fontSize = 12.sp,
+                maxLines = 1
+            )
+        }
     }
 
     Scaffold(
@@ -234,6 +318,16 @@ fun RoomTempQueryScreen(nav: NavHostController) {
                 if (rows.isNotEmpty()) {
                     Text("库内 ${rows.size} 户", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
                 }
+            }
+
+            // 关注态：把「这次更新只动关注那几户」直接写在按钮下面，点之前就知道范围
+            if (favMode) {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "只更新关注 ${favRows.size} 户 · 涉及 ${favCommunities.size} 个小区",
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.primary
+                )
             }
 
             if (snap.phase.isNotBlank()) {
@@ -324,18 +418,38 @@ fun RoomTempQueryScreen(nav: NavHostController) {
                         }
                     }
                 }
-                Spacer(Modifier.weight(1f))
-                if (community.isNotBlank() || pay != RoomTempBrowser.PayFilter.ALL) {
-                    TextButton(onClick = {
-                        community = ""
-                        payName = RoomTempBrowser.PayFilter.ALL.name
-                    }) { Text("清空筛选", fontSize = 12.sp) }
+                // 系统字体放大时三颗按钮挤不下：关注胶囊另起一行（见下面 isLargeFont 分支）
+                if (!isLargeFont()) {
+                    Spacer(Modifier.width(8.dp))
+                    favChip()
+                }
+            }
+
+            if (isLargeFont()) {
+                favChip()
+            }
+
+            // 「清空筛选」单独一行右对齐：三颗胶囊占满宽度时不再被挤成竖排
+            if (community.isNotBlank() || pay != RoomTempBrowser.PayFilter.ALL || favMode) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    TextButton(
+                        onClick = {
+                            community = ""
+                            payName = RoomTempBrowser.PayFilter.ALL.name
+                            if (favMode) setFavMode(false)
+                        },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                    ) { Text("清空筛选", fontSize = 12.sp) }
                 }
             }
 
             Text(
-                if (rows.isEmpty()) "库里还没有室温记录，点「更新数据」从平台取一次"
-                else "显示 ${shown.size} 户 / 共 ${rows.size} 户（双击卡号可看大楼房间）",
+                when {
+                    rows.isEmpty() -> "库里还没有室温记录，点「更新数据」从平台取一次"
+                    favMode && shown.isEmpty() -> "还没有关注的卡片：长按卡片可加入重点关注"
+                    favMode -> "显示 ${shown.size} 户（关注 ${favs.size} 户）· 双击卡号可看大楼房间"
+                    else -> "显示 ${shown.size} 户 / 共 ${rows.size} 户（双击卡号可看大楼房间）"
+                },
                 fontSize = 12.sp, color = MaterialTheme.colorScheme.outline
             )
             }
@@ -344,7 +458,12 @@ fun RoomTempQueryScreen(nav: NavHostController) {
             Spacer(Modifier.height(6.dp))
             LazyColumn(Modifier.fillMaxWidth().weight(1f), state = listState) {
                 itemsIndexed(shown, key = { _, r -> r.cardNo }) { _, r ->
-                    TempCard(r, onDoubleTapCardNo = { openMatrix(r) })
+                    TempCard(
+                        r = r,
+                        isFav = r.cardNo in favs,
+                        onDoubleTapCardNo = { openMatrix(r) },
+                        onLongPress = { favTarget = r }
+                    )
                 }
                 item { Spacer(Modifier.height(12.dp)) }
             }
@@ -437,6 +556,33 @@ fun RoomTempQueryScreen(nav: NavHostController) {
             }
         )
     }
+
+    // ── 重点关注确认框（长按卡片触发；已关注的卡片问是否取消） ──
+    favTarget?.let { r ->
+        if (overlayAllowed()) {
+            val on = r.cardNo in favs
+            AlertDialog(
+                onDismissRequest = { favTarget = null },
+                title = { Text(if (on) "取消重点关注" else "重点关注", fontSize = 16.sp) },
+                text = {
+                    Text(
+                        if (on) "${r.cardNo} 已在重点关注里，确定移出？\n移出后仍可在全部卡片里正常查看。"
+                        else "把 ${r.cardNo} 加入重点关注？\n加入后可在筛选里只看重点关注，更新数据也只更新这些卡片。",
+                        fontSize = 13.sp
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        toggleFav(r)
+                        favTarget = null
+                    }) { Text(if (on) "取消关注" else "加入") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { favTarget = null }) { Text("取消") }
+                }
+            )
+        }
+    }
 }
 
 private val BUILDING_NO_HEAD = Regex("^[#＃]?\\s*(\\d+)")
@@ -454,11 +600,23 @@ private fun buildingNo(name: String): Int? =
     DIGITS_ONLY.findAll(name).lastOrNull()?.value?.toIntOrNull()
 
 /** 一条室温记录的用户卡片（卡号后带是否缴费，读数为设备上报时间） */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun TempCard(r: RoomTempBrowser.Row, onDoubleTapCardNo: () -> Unit = {}) {
+private fun TempCard(
+    r: RoomTempBrowser.Row,
+    isFav: Boolean = false,
+    onDoubleTapCardNo: () -> Unit = {},
+    onLongPress: () -> Unit = {}
+) {
     val c = appColors()
     val tempText = if (r.temp > 0) String.format("%.1f℃", r.temp) else "—"
-    Card(Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
+    // 长按整张卡片 → 加入 / 取消重点关注；卡号上的双击跳矩阵仍然留在里面那层
+    Card(
+        Modifier
+            .fillMaxWidth()
+            .padding(vertical = 3.dp)
+            .combinedClickable(onClick = {}, onLongClick = onLongPress)
+    ) {
         Column(Modifier.padding(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 // 1.3.49 起不再显示户名（库里也不存），卡号就是这一户的唯一标识；
@@ -479,6 +637,10 @@ private fun TempCard(r: RoomTempBrowser.Row, onDoubleTapCardNo: () -> Unit = {})
                     color = if (r.paid) c.ok else c.bad
                 )
                 Spacer(Modifier.weight(1f))
+                if (isFav) {
+                    Text("★", fontSize = 14.sp, color = Color(0xFFE8A33D))
+                    Spacer(Modifier.width(4.dp))
+                }
                 Text(
                     tempText,
                     fontSize = 18.sp,
