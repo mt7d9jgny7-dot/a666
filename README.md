@@ -56,7 +56,12 @@
 
 ### 2. 源码与签名
 
-仓库内提交的是**密文源码**（文件头 `GITCRYPT`），克隆后需在本机先解锁再编译；解锁材料与正式包签名配置由本地保管，不随仓库分发。缺少解锁材料时无法编译；缺少签名配置时 `assembleRelease` 仍可成功，但产物是未签名包（仅用于验证编译）。
+源码以**明文**提交，可直接阅读、检索、评审。两类内容不随仓库分发：
+
+- **端点与平台标识**：供热平台基址、公众号 ID、机构号、OA 表单标识、属地、热网名等，构建期从本机 `secrets/endpoints.properties` 读入并生成 `BuildConfig` 字段；该文件不入库。
+- **签名与密钥材料**：`secrets/` 下的签名库、请求签名私钥、符号文件。
+
+缺少 `secrets/` 时仍可编译、可运行、可读全部逻辑，只是所有请求发不出去（相关字段为空串）；缺少签名配置时 `assembleRelease` 也可成功，产物是未签名包。
 
 ### 3. 命令
 
@@ -128,8 +133,11 @@ app/src/main/cpp/       NDK 加固（字符串与校验逻辑下沉 native，Ant
 
 ## 六、常见问题
 
-**Q：克隆下来源码是乱码 / 文件头是 `GITCRYPT`？**
-A：源码是密文提交，需在本机解锁后再编译，解锁材料不随仓库分发。
+**Q：为什么克隆下来能直接读源码，但请求全都失败？**
+A：源码是明文，接口地址与平台标识在构建期从本机 `secrets/endpoints.properties` 注入，仓库里没有这些值；补齐后重新构建即可。
+
+**Q：参数台账 `dev_params.csv` 打不开？**
+A：该文件与 `docs/*.md` 仍以密文（`GITCRYPT`）提交，属于有意保留的例外。
 
 **Q：`assembleRelease` 出了个 `app-release-unsigned.apk`？**
 A：本地缺签名配置；`assembleRelease` 仍能成功，产物仅用于验证编译。
@@ -142,5 +150,63 @@ A：本仓库还没有任何 Release，或 tag 不是 `a666-v*` 格式；按「�
 
 **Q：检查更新报 `HTTP 403`？**
 A：GitHub 匿名 API 限流（每小时 60 次）。稍后再试；频繁检查可考虑把检查间隔拉长。
+
+---
+
+## 七、许可与复用
+
+### 1. 仓库地址
+
+<https://github.com/mt7d9jgny7-dot/a666>
+
+### 2. 许可
+
+本仓库以 **GNU General Public License v3.0** 发布，全文见 [`LICENSE`](LICENSE)。含义按实际使用归纳：
+
+| 你可以 | 你必须 |
+| --- | --- |
+| 阅读、检索、克隆、编译、修改、自用、内部分发 | 分发时随附本许可与版权声明 |
+| 商用（含收费分发） | 分发修改版时以 GPLv3 公开完整对应源码 |
+| 把其中的算法、数据层、UI 组件用于自己的工程 | 不得对接收方追加额外限制，不得闭源再分发 |
+
+若你的场景只需「保留版权声明即可任意使用」，可自行改判为 MIT 或 Apache-2.0（两者与本仓库依赖——AndroidX、Room、SQLCipher Community Edition——均兼容）；若希望禁止商用，GPLv3 不能达到该目的，需改用 PolyForm Noncommercial 一类的「源码可见但非开源」许可。
+
+### 3. 复用步骤
+
+```bash
+git clone https://github.com/mt7d9jgny7-dot/a666.git
+cd a666
+```
+
+1. 装 JDK 17、Android SDK（compileSdk 35）、NDK 27.2.12479018、CMake 3.22.1。
+2. 在本机建 `secrets/endpoints.properties`（该目录已被 `.gitignore` 忽略，不要提交），按下面键名填你自己的平台值：
+
+   | 键 | 用途 |
+   | --- | --- |
+   | `hp.api` / `hp.web` | 供热平台接口基址 / 网页基址 |
+   | `hp.payQuery` / `hp.roomInfo` / `hp.getUser` | 缴费查询、房间信息、用户信息接口路径 |
+   | `hp.oauth` / `hp.wechatId` / `hp.company` / `hp.wxReferer` | 授权入口、公众号 ID、公司名、Referer |
+   | `oi.base` / `oi.orgId` | 全网平衡平台基址 / 机构号 |
+   | `qw.host` / `qw.port` / `qw.prefix` | 热网数据主机、端口、接口前缀 |
+   | `qw.netName` / `qw.sourceId` | 本公司热网名、热源号 |
+   | `oa.base` / `oa.province` / `oa.city` | OA 基址、属地省市 |
+   | `oa.templateId` / `oa.processId` / `oa.formId` / `oa.formRightId` / `oa.viewId` / `oa.outingType` / `oa.outingTitle` | OA 表单、流程、视图标识与外出单名 |
+
+3. 请求签名私钥、签名库按你自己的主体另配（仓库不提供，`secrets/heatingpay_private_key.pkc8` 与 `secrets/*.jks` 均为本机文件）。
+4. 参数台账 `app/src/main/assets/dev_params.csv` 是密文提交，且内容与你自己平台无关——用自己的表格替换即可，或保持空文件（参数台账页会显示为空）。
+
+```bash
+gradlew.bat assembleRelease            # 正式包（arm64-v8a）
+gradlew.bat assembleRelease -PwithX86=true   # 追加 x86_64 供模拟器
+```
+
+### 4. 不随仓库分发的东西
+
+签名库与口令、请求签名私钥、符号文件、平台端点与后台标识、参数台账。这些缺一不影响阅读与二次开发，只影响「能否真的发出请求」。
+
+### 5. 授权体系
+
+`license/` 下的六级授权（基础 / 标准 / 专业 / 内测 / 开发者 / 所有者）与密钥生成端是两条独立链路：客户端只带公钥、由离线端签发 `.key`。**公钥可以公开，私钥不在本仓库**；若你的复用不需要分级，直接删掉 `license/` 与各级别守卫逻辑即可，其余模块不依赖它。
+
 
 
