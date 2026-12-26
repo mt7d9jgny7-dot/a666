@@ -14,3 +14,9 @@
 *.json       filter=git-crypt diff=git-crypt
 *.html       filter=git-crypt diff=git-crypt
 *.txt        filter=git-crypt diff=git-crypt
+*.csv        filter=git-crypt diff=git-crypt
+*.py         filter=git-crypt diff=git-crypt
+*.gradle     filter=git-crypt diff=git-crypt
+
+# 文档里带全库字段说明与内部命名，同样密文入库；README 保持可读，作为仓库门面。
+docs/*.md    filter=git-crypt diff=git-crypt

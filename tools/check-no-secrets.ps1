@@ -1,12 +1,14 @@
 ﻿<#
-    公开仓库密钥体检（发布前跑一遍）
+    公开仓库密钥体检（发布前 / 每次提交前跑一遍）
 
-    做四件事：
-      1. 看被跟踪的文件里有没有密钥类后缀（jks / pkc8 / pem / mapping …）；
-      2. 看 git-crypt 是否漏了文件（明文入库）；
-      3. 扫未被 git-crypt 加密的文本文件，找密钥特征串；
+    做五件事：
+      1. 看被跟踪的文件里有没有密钥类文件（jks / pkc8 / pem / keystore.properties / mapping …）；
+      2. 看每个文本文件是不是真的以密文入库（git-crypt 覆盖面）——
+         这一项专门防「.gitattributes 少写一个后缀，整份文件裸奔」；
+      3. 扫明文入库的文件，找密钥特征串、外部地址、IPv4、长数字 ID；
       4. 给了 -Apk 时，把 APK 里的 dex 拆出来，用本机供热私钥的首段做比对，
-         确认产物里没有可直接抄走的私钥明文。
+         确认产物里没有可直接抄走的私钥明文；
+      5. 反查：密文文件在库里不应该是明文，明文文件里不该出现端点。
 
     用法：
       powershell -ExecutionPolicy Bypass -File tools\check-no-secrets.ps1
@@ -31,56 +33,91 @@ Push-Location $root
 $fail = @()
 $warn = @()
 
+# 明文入库是故意的文件（仓库门面、构建脚本、本脚本自己）
+$plainByDesign = @(
+    '.gitattributes', '.gitignore', 'app/.gitignore', 'README.md',
+    'gradlew', 'gradlew.bat', 'LICENSE', 'NOTICE',
+    'tools/check-no-secrets.ps1', 'tools/install-hooks.ps1'
+)
+# 二进制：不参与密文检查
+$binarySuffix = '\.(png|jpg|jpeg|webp|ico|gif|jar|so|aar|apk|aab|zip|dex|ttf|otf|woff2?)$'
+# 允许出现在明文里的外链（引用、更新源、系统 schema）
+$urlAllow = '^(https?://)?(github\.com|api\.github\.com|raw\.githubusercontent\.com|gh-proxy\.com|hk\.gh-proxy\.com|ghproxy\.net|ditu\.amap\.com|schemas\.android\.com|www\.w3\.org|xmlns\.android\.com)(/|:|$)'
+
+function Get-BlobHead([string]$rel, [int]$n = 24) {
+    $tmp = Join-Path $env:TEMP ("blob_" + [Guid]::NewGuid().ToString("N").Substring(0, 8) + ".bin")
+    $q = "git cat-file -p `":$rel`" > `"$tmp`" 2>nul"
+    cmd /c $q
+    if (-not (Test-Path -LiteralPath $tmp)) { return $null }
+    $b = [System.IO.File]::ReadAllBytes($tmp)
+    Remove-Item -LiteralPath $tmp -Force
+    if ($b.Length -le 9) { return "" }
+    return [System.Text.Encoding]::ASCII.GetString($b, 1, 8)
+}
+
 try {
-    # ── 1. 被跟踪文件里的密钥类后缀 ──
     $tracked = @(git ls-files)
+
+    # ── 1. 被跟踪的密钥类文件 ──
     $badNames = $tracked | Where-Object {
         $_ -match '\.(jks|keystore|jceks|bks|p12|pem|der|key|pkc8|req|b64)$' -or
         $_ -match 'keystore\.properties$' -or
         $_ -match 'key\.properties$' -or
         $_ -match '^secrets/' -or
-        $_ -match 'mapping.*\.(txt|zip)$'
+        $_ -match 'mapping.*\.(txt|zip)$' -or
+        $_ -match '^app/src/main/cpp/generated/'
     }
     if ($badNames) {
         $fail += "被跟踪的密钥类文件：" + ($badNames -join "、")
     }
 
-    # ── 2. git-crypt 有没有漏文件（明文入库） ──
-    if (Get-Command git-crypt -ErrorAction SilentlyContinue) {
-        $unenc = @(git-crypt status -e 2>$null)
-        $unencFiles = $unenc | Where-Object { $_ -match 'not encrypted' } |
-            ForEach-Object { ($_ -replace '.*?\s+', '').Trim() } |
-            Where-Object { $_ -and ($_ -notmatch '\.(md|yml|yaml|sh|ps1|gradle|gitignore|gitattributes|png|jpg|webp)$') }
-        if ($unencFiles) {
-            $warn += "git-crypt 未加密但被跟踪（确认里面没密钥）：" + ($unencFiles -join "、")
-        }
-    } else {
-        $warn += "本机没装 git-crypt，第 2 项跳过"
+    # ── 2. 密文覆盖面：文本文件必须真的是 GITCRYPT ──
+    $leakPlain = @()
+    foreach ($f in $tracked) {
+        if ($f -match $binarySuffix) { continue }
+        if ($plainByDesign -contains $f) { continue }
+        $head = Get-BlobHead $f
+        if ($null -eq $head) { continue }
+        if ($head -ne "GITCRYPT") { $leakPlain += $f }
+    }
+    if ($leakPlain) {
+        $fail += "明文入库（应为密文）：" + (($leakPlain | Select-Object -First 12) -join "、") +
+                 $(if ($leakPlain.Count -gt 12) { " …共 $($leakPlain.Count) 个" } else { "" }) +
+                 "；把这几个后缀补进 .gitattributes 后 git add --renormalize ."
     }
 
-    # ── 3. 明文文本文件里的密钥特征 ──
-    # 走 git-crypt 的类型（kt/kts/xml/json/properties/pro/json/txt/html/java/c/cpp/h/toml）跳过；
-    # 剩下的（md/yml/sh/gradle/无后缀…）是明文入库的，必须自我审查。
-    $plain = $tracked | Where-Object {
-        $_ -notmatch '\.(kt|kts|xml|json|properties|pro|toml|html|java|c|cpp|h|txt)$' -and
-        $_ -notmatch '\.(png|jpg|jpeg|webp|so|jar|aar|apk|aab|dex|zip)$'
-    }
-    $patterns = @(
+    # ── 3. 明文文件里的密钥特征 / 外部地址 / 长 ID ──
+    $keyPatterns = @(
         'BEGIN [A-Z ]{0,20}PRIVATE KEY',
         'ghp_[A-Za-z0-9]{20,}',
         'github_pat_[A-Za-z0-9_]{20,}',
         'AKIA[0-9A-Z]{16}',
         'sk-[A-Za-z0-9]{24,}',
-        'xox[baprs]-[A-Za-z0-9-]{10,}'
+        'xox[baprs]-[A-Za-z0-9-]{10,}',
+        'MII[BK][A-Za-z0-9+/]{60,}'
     )
-    foreach ($f in $plain) {
+    $plainFiles = @($tracked | Where-Object {
+        ($plainByDesign -contains $_) -and
+        ($_ -ne 'tools/check-no-secrets.ps1') -and
+        ($_ -notmatch $binarySuffix)
+    })
+    foreach ($f in $plainFiles) {
         if (-not (Test-Path -LiteralPath $f)) { continue }
-        $size = (Get-Item -LiteralPath $f).Length
-        if ($size -gt 2MB) { continue }
+        if ((Get-Item -LiteralPath $f).Length -gt 2MB) { continue }
         $text = Get-Content -LiteralPath $f -Raw -ErrorAction SilentlyContinue
         if ($null -eq $text) { continue }
-        foreach ($p in $patterns) {
+        foreach ($p in $keyPatterns) {
             if ($text -match $p) { $fail += "$f 命中密钥特征：$p" }
+        }
+        foreach ($m in [regex]::Matches($text, 'https?://[A-Za-z0-9\.\-/:%_=&?]+')) {
+            $u = $m.Value -replace '^https?://', ''
+            if ($u -notmatch $urlAllow) { $warn += "$f 里有外部地址：$($m.Value)" }
+        }
+        foreach ($m in [regex]::Matches($text, '\b\d{1,3}(\.\d{1,3}){3}(:\d{2,5})?\b')) {
+            if ($m.Value -notmatch '^0\.0\.0\.0$') { $fail += "$f 里有 IP：$($m.Value)" }
+        }
+        foreach ($m in [regex]::Matches($text, '\b\d{15,}\b')) {
+            $warn += "$f 里有长数字 ID：$($m.Value)"
         }
     }
 
@@ -133,5 +170,5 @@ if ($fail.Count -gt 0) {
     $fail | ForEach-Object { Write-Host "  - $_" -ForegroundColor Red }
     exit 1
 }
-Write-Host "通过：仓库与产物里没有发现密钥明文" -ForegroundColor Green
+Write-Host "通过：仓库与产物里没有发现密钥明文，也没有明文入库的文本文件" -ForegroundColor Green
 exit 0
