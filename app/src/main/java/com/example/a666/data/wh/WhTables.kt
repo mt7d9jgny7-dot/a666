@@ -7,6 +7,7 @@ import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.PrimaryKey
 import androidx.room.Query
+import kotlinx.coroutines.flow.Flow
 
 /**
  * 物化库（wh_heating.db / wh_quanwang.db）的表结构。两库结构完全对称，换一个文件就是另一套业务。
@@ -77,6 +78,14 @@ interface WhDao {
 
     @Query("SELECT * FROM wh_meta WHERE id = 0 LIMIT 1")
     suspend fun meta(): WhMeta?
+
+    /**
+     * 订阅库级版本号：任何一次 [com.example.a666.logic.WhMaterializer.invalidate]（查询收尾、
+     * 更新室温、标记违规、导入、清空）都会把它 +1，界面据此原地重算矩阵，
+     * 不用退出重进页面才看到新数据。
+     */
+    @Query("SELECT ver FROM wh_meta WHERE id = 0 LIMIT 1")
+    fun observeVer(): Flow<Long?>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun putMeta(meta: WhMeta)

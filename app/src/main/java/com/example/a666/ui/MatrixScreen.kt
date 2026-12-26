@@ -230,7 +230,7 @@ fun MatrixScreen(
 
                 b == null -> WarmRankHost(
                     community = c, minTotal = prefs.rankMinTotal, db = db,
-                    refreshKey = warmRefreshKey,
+                    refreshKey = warmRefreshKey, dataVer = vm.dataVer,
                     onDoubleClickBuilding = { vm.onRankBuildingDoubleClick(it) },
                     modifier = Modifier.weight(1f)
                 )
@@ -309,7 +309,7 @@ fun MatrixScreen(
             var buildingWarm by remember(c, b) { mutableStateOf<WarmStatRow?>(null) }
             var unitWarm by remember(c, b) { mutableStateOf<List<WarmStatRow>>(emptyList()) }
             var warmLoading by remember(c, b) { mutableStateOf(true) }
-            LaunchedEffect(c, b) {
+            LaunchedEffect(c, b, vm.dataVer) {
                 warmLoading = true
                 val snap = WarmStatReader.load(ctx, db, c, b)
                 communityWarm = snap.community
@@ -341,12 +341,13 @@ private fun WarmRankHost(
     minTotal: Int,
     db: AppDatabase,
     refreshKey: Int = 0,
+    dataVer: Long? = null,
     onDoubleClickBuilding: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
-    var snapshot by remember(community, minTotal, refreshKey) { mutableStateOf<RankSnapshot?>(null) }
-    var loading by remember(community, minTotal, refreshKey) { mutableStateOf(true) }
-    LaunchedEffect(community, minTotal, refreshKey) {
+    var snapshot by remember(community, minTotal, refreshKey, dataVer) { mutableStateOf<RankSnapshot?>(null) }
+    var loading by remember(community, minTotal, refreshKey, dataVer) { mutableStateOf(true) }
+    LaunchedEffect(community, minTotal, refreshKey, dataVer) {
         loading = true
         snapshot = runCatching { WarmRankLoader.load(db, community, minTotal) }.getOrNull()
         loading = false

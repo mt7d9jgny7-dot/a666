@@ -254,39 +254,61 @@ fun MatrixTable(
                 }
                 .onSizeChanged { contentSize = it }.padding(8.dp)
         ) {
-            val groupedHeaders = remember(matrix.columns) {
-                val list = mutableListOf<Pair<String, Int>>()
-                var currentUnit = ""; var count = 0
-                matrix.columns.forEach { col ->
-                    if (col.unit == currentUnit) count++ else {
-                        if (count > 0) list.add(currentUnit to count)
-                        currentUnit = col.unit; count = 1
+            // 单元分组：列是按单元排好的，这里把「第几个单元、从第几列起、几列」算出来，
+            // 表头按单元合并，每一层再按单元画一圈黑色外框——隔着几个单元一眼能分清。
+            val unitGroups = remember(matrix.columns) {
+                val list = mutableListOf<UnitGroup>()
+                matrix.columns.forEachIndexed { idx, col ->
+                    val last = list.lastOrNull()
+                    if (last != null && last.unit == col.unit) {
+                        list[list.lastIndex] = last.copy(count = last.count + 1)
+                    } else {
+                        list.add(UnitGroup(col.unit, idx, 1))
                     }
                 }
-                if (count > 0) list.add(currentUnit to count)
                 list
             }
+            // 只有一个单元时不需要分界框，画上去反而像个大黑框
+            val frameUnits = unitGroups.size > 1
+            val unitFrameColor = if (isSystemInDarkTheme()) Color(0xFFF2F2F2) else Color.Black
+            val unitFrameWidth = 1.5.dp
 
             Row {
                 HeaderCell("楼层", currentFloorWidth, currentCellHeight, currentFontSize)
-                groupedHeaders.forEach { (unit, count) ->
-                    HeaderCell("${unit}单元", currentCellWidth * count, currentCellHeight, currentFontSize)
+                unitGroups.forEach { g ->
+                    val w = currentCellWidth * g.count
+                    if (frameUnits) {
+                        Box(Modifier.border(unitFrameWidth, unitFrameColor)) {
+                            HeaderCell("${g.unit}单元", w, currentCellHeight, currentFontSize)
+                        }
+                    } else {
+                        HeaderCell("${g.unit}单元", w, currentCellHeight, currentFontSize)
+                    }
                 }
             }
 
             matrix.floors.forEach { floor ->
+                val rowCells = cellLookup[floor]
                 Row {
                     HeaderCell(floor, currentFloorWidth, currentCellHeight, currentFontSize)
-                    cellLookup[floor]?.forEach { cell ->
-                        MatrixCell(
-                            cell = cell,
-                            look = if (cell == null) EMPTY_LOOK
-                            else looks[cell.status.ordinal][if (cell.forbidden) 1 else 0],
-                            cellWidth = currentCellWidth, cellHeight = currentCellHeight,
-                            fontSize = currentFontSize, cardFontSize = currentCardFontSize,
-                            onLongClick = onLongClickCell,
-                            highlighted = highlightCardNo != null && cell?.cardNo?.trim() == highlightCardNo.trim()
-                        )
+                    unitGroups.forEach { g ->
+                        val groupModifier = if (frameUnits) {
+                            Modifier.border(unitFrameWidth, unitFrameColor)
+                        } else Modifier
+                        Row(groupModifier) {
+                            for (i in g.start until g.start + g.count) {
+                                val cell = rowCells?.getOrNull(i)
+                                MatrixCell(
+                                    cell = cell,
+                                    look = if (cell == null) EMPTY_LOOK
+                                    else looks[cell.status.ordinal][if (cell.forbidden) 1 else 0],
+                                    cellWidth = currentCellWidth, cellHeight = currentCellHeight,
+                                    fontSize = currentFontSize, cardFontSize = currentCardFontSize,
+                                    onLongClick = onLongClickCell,
+                                    highlighted = highlightCardNo != null && cell?.cardNo?.trim() == highlightCardNo.trim()
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -401,9 +423,11 @@ private fun LegendBox(color: Color) {
     Box(Modifier.size(16.dp).background(color).border(1.dp, appColors().gridLine))
 }
 
+/** 一个单元的列区段：单元名、起始列下标、占几列 */
+private data class UnitGroup(val unit: String, val start: Int, val count: Int)
+
 @Composable
-private fun HeaderCell(text: String, width: Dp, height: Dp, fontSize: TextUnit) {
-    Box(
+private fun HeaderCell(text: String, width: Dp, height: Dp, fontSize: TextUnit) {    Box(
         Modifier.width(width).height(height)
             .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant)
             .background(MaterialTheme.colorScheme.surfaceVariant),

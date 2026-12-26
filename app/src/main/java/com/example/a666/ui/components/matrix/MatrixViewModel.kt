@@ -11,6 +11,7 @@ import com.example.a666.data.RtisDatabase
 import com.example.a666.data.ViolationDatabase
 import com.example.a666.data.entity.InspectionStatusEntity
 import com.example.a666.data.entity.UserProfile
+import com.example.a666.data.wh.WhHeatingDatabase
 import com.example.a666.logic.BuildingMatrix
 import com.example.a666.logic.RoomCell
 import com.example.a666.logic.UserQueryHelper
@@ -162,12 +163,17 @@ class MatrixViewModel(
             if (community != null && building != null) violationDb.violationUserDao().observeByBuilding(community!!, building!!) else flowOf(emptyList())
         }.collectAsStateWithLifecycle(emptyList())
 
+        // 物化库版本号：查询 / 更新室温 / 标记违规 / 导入 / 清空 收尾都会 +1，
+        // 界面订阅到它就原地重算当前这栋楼的矩阵——不必退出重进，也不必再点一次查询。
+        val whVer by remember { WhHeatingDatabase.get(app).whDao().observeVer() }
+            .collectAsStateWithLifecycle(initialValue = null)
+
         // 禁止缴费不再单订一份卡号流：状态码 10 已在本栋楼的户上（矩阵重建时会带上）
 
         // 有室温记录的卡号：`room_temp` 已在 quanwang_rtis.db，跨库没法 JOIN 用户信息表，
         // 这里只取全表卡号集合（两千级），建矩阵时拿本栋楼的卡号做存在性判断
         var tempCardSet by remember { mutableStateOf<Set<String>>(emptySet()) }
-        LaunchedEffect(community, building, visibleCommunities) {
+        LaunchedEffect(community, building, visibleCommunities, whVer) {
             tempCardSet = if (community != null && building != null) {
                 val all = runCatching { rtisDb.roomTempDao().cardCommunities() }.getOrDefault(emptyList())
                 val visible = visibleCommunities
@@ -228,21 +234,33 @@ class MatrixViewModel(
             }
         }
 
-        LaunchedEffect(community, building, violations, tempCardSet, visibleCommunities) {
+        LaunchedEffect(community, building, violations, tempCardSet, visibleCommunities, whVer) {
             val c = community; val b = building
             if (c == null || b == null) { matrix = null; loading = false; return@LaunchedEffect }
-            loading = true
+            // 换小区/换楼才转圈；只是数据变动（查询收尾、标记违规、更新室温）就地换掉旧矩阵，界面不闪
+            val switching = c != lastCommunity || b != lastBuilding
+            if (switching || matrix == null) loading = true
             // 矩阵改为读「物化库」wh_heating.db：一次哈希定位 + 一次解密 + 一次 JSON 解析；
-            // 版本落后（刚导入/刚查询/刚更新室温）时由 WhMaterializer 就地重算并写回，
+            // 版本落后（刚导入/刚查询/刚更新室温/刚标记违规）时由 WhMaterializer 就地重算并写回，
             // 界面这里不再关心重算细节，也没有 4 张表 + 跨库卡号集合的内存匹配
             // visibleCommunities 非 null 时（标准/基础）不走全量物化行，现场按可见范围重算，避免串数据。
             matrix = WhMaterializer.loadMatrix(app, db, violationDb, rtisDb, c, b, visibleCommunities)
+            lastCommunity = c; lastBuilding = b
             loading = false
         }
 
         _communities.value = communities
         _buildings.value = buildings
+        _dataVer.value = whVer
     }
+
+    private val _dataVer = mutableStateOf<Long?>(null)
+    /** 物化库版本号（界面把它当「数据变了」的信号，排行 / 用暖率跟着刷新） */
+    val dataVer: Long? by _dataVer
+
+    /** 上一次真正算过的小区 / 大楼：用来区分「换楼」与「数据变了」 */
+    private var lastCommunity: String? = null
+    private var lastBuilding: String? = null
 
     private val _communities = mutableStateOf(emptyList<String>())
     val communitiesList: List<String> by _communities
