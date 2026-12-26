@@ -131,9 +131,13 @@ object ExcelShareInbox {
         flow.value = Signal.NeedPick
     }
 
+    /** 只看一眼不取走：类型对不上时留给真正该接它的页面 */
+    fun peek(): Signal? = flow.value
+
     fun take(): Signal? {
         val signal = flow.value
         if (signal != null) flow.value = null
         return signal
     }
 }
+

@@ -55,5 +55,10 @@ data class UserProfile(
     /** 设备上报时间，形如 `2026-12-14 05:05:41` */
     val tempTime: String = "",
     /** 在线 / 离线 */
-    val tempOnline: String = ""
+    val tempOnline: String = "",
+    /**
+     * 用暖状态栈（`user_info.season`，32 位）：`[状态码2位][30 季季度位]`，栈顶在右。
+     * 用户卡片据此显示「最近用暖季 / 共计几季 / 完整用暖记录」，与矩阵颜色同源。
+     */
+    val season: String = ""
 )

@@ -52,7 +52,7 @@ fun AppNavigation(prefsManager: PrefsManager) {
         val route = when (val s = pendingExcel) {
             null -> return@LaunchedEffect
             is com.example.a666.excel.ExcelShareInbox.Signal.FileReady ->
-                if (s.kind == com.example.a666.excel.ImportKind.OWE) "owe_import" else "data_import"
+                if (s.kind == com.example.a666.excel.ImportKind.OWE) "import_owe" else "import_users"
             com.example.a666.excel.ExcelShareInbox.Signal.NeedPick -> "data_import"
         }
         nav.navigate(route) { launchSingleTop = true }
@@ -98,9 +98,10 @@ fun AppNavigation(prefsManager: PrefsManager) {
             composable("platform_accounts") { Gate(LicenseFeature.PLATFORM_ACCOUNTS, nav) { PlatformAccountScreen(nav) } }
             composable("display_settings") { DisplaySettingsScreen(nav, prefsManager) } // 显示设置独立页
             composable("online_query") { OnlineQueryScreen(nav, prefsManager) }
-            // 数据导入（首页工具区第一行）：采暖用户信息表 / 往年欠费表
-            composable("data_import") { DataImportScreen(nav) }
-            composable("owe_import") { OweSeasonImportScreen(nav) }
+            // 导入中心（首页工具区第一行）：两张同级任务卡 → 同一套骨架的任务页
+            composable("data_import") { ImportCenterScreen(nav) }
+            composable("import_users") { ImportTaskScreen(nav, com.example.a666.excel.ImportMode.USERS) }
+            composable("import_owe") { ImportTaskScreen(nav, com.example.a666.excel.ImportMode.OWE) }
             composable("database_edit") { DatabaseEditScreen(nav) }
             composable("about") { AboutScreen(nav) }
             // 后台运行向导：通知 / 精确闹钟 / 电池白名单 / 自启动，全级别可见
@@ -162,5 +163,6 @@ private fun Gate(feature: LicenseFeature, nav: NavHostController, content: @Comp
         }
     }
 }
+
 
 

@@ -18,10 +18,12 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.a666.data.SeasonStack
 import com.example.a666.data.entity.UserProfile
 import com.example.a666.data.entity.shortAddressOf
 import com.example.a666.logic.Fmt
 import com.example.a666.logic.MatrixCellStatus
+import com.example.a666.logic.SeasonNamer
 import com.example.a666.ui.ha.Button
 import com.example.a666.ui.ha.TextButton
 import com.example.a666.ui.lock.overlayAllowed
@@ -52,6 +54,8 @@ fun UserCard(
     temp: Double = 0.0,
     tempTime: String = "",
     tempOnline: String = "",
+    /** 用暖状态栈（user_info.season）：卡片下方显示最近用暖季 / 共计几季 / 完整用暖记录 */
+    season: String = "",
     fixedHeight: Dp? = null,
     onCopy: () -> Unit,
     onMarkViolation: (() -> Unit)? = null
@@ -150,6 +154,24 @@ fun UserCard(
             )
             Text("供暖应收: ${moneyText(receivable)} 元", fontSize = 12.sp, color = textColor)
 
+            // 用暖状态（全级别可见）：最近一次用暖季 + 共计几季 + 完整用暖记录。
+            // 数据与矩阵同源，都读 user_info.season；本季只认在线查询结果，这里不做推断。
+            val seasonStart = remember { SeasonNamer.currentSeasonStart() }
+            val warmOffsets = remember(season) { SeasonStack.warmOffsets(season) }
+            val warmLabels = remember(season, seasonStart) {
+                if (seasonStart == null || warmOffsets.isEmpty()) emptyList()
+                else warmOffsets.map { SeasonNamer.labelOf(seasonStart - it) }
+            }
+            Spacer(Modifier.height(2.dp))
+            Text(
+                if (warmLabels.isEmpty()) "用暖: 暂无记录"
+                else "用暖: 最近 ${warmLabels.first()} · 共 ${warmLabels.size} 季",
+                fontSize = 12.sp, color = textColor
+            )
+            if (warmLabels.isNotEmpty()) {
+                Text("用暖记录: " + warmLabels.joinToString("、"), fontSize = 12.sp, color = textColor)
+            }
+
             // 室温记录（温度抓包导入的最新一条）；没有记录就不显示这一行
             if (temp > 0.0 || tempTime.isNotBlank()) {
                 Spacer(Modifier.height(2.dp))
@@ -238,6 +260,7 @@ fun UserCard(
         temp = profile.temp,
         tempTime = profile.tempTime,
         tempOnline = profile.tempOnline,
+        season = profile.season,
         fixedHeight = fixedHeight,
         onCopy = onCopy,
         onMarkViolation = onMarkViolation

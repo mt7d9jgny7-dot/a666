@@ -54,7 +54,9 @@ object UserQueryHelper {
         forbidden = userInfo.stateCode == SeasonStack.CODE_BLOCKED,
         temp = temp?.temp ?: 0.0,
         tempTime = temp?.dataTime ?: "",
-        tempOnline = temp?.online ?: ""
+        tempOnline = temp?.online ?: "",
+        // 用暖记录与矩阵同源：都读 user_info.season 这一个字段
+        season = userInfo.season
     )
 
     /**
@@ -146,3 +148,4 @@ object UserQueryHelper {
         return out
     }
 }
+

@@ -127,7 +127,7 @@ fun MainScreen(nav: NavHostController) {
                 }
 
                 SectionLabel("工具")
-                RowEntry("数据导入", "采暖用户信息表 / 往年欠费表") { nav.navigate("data_import") }
+                RowEntry("导入中心", "采暖用户信息表 / 往年欠费表 · 导入记录") { nav.navigate("data_import") }
                 if (AccessPolicy.allows(level, LicenseFeature.TOKEN_VAULT)) {
                     RowEntry("Token 库", "手工录入 Token，加密保存") { nav.navigate("token_vault") }
                 }
@@ -241,3 +241,4 @@ private fun SmallButton(text: String, modifier: Modifier, dot: Boolean = false, 
         }
     }
 }
+
