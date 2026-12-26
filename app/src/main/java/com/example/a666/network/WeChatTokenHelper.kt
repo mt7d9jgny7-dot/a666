@@ -22,7 +22,7 @@ object WeChatTokenHelper {
 
     private const val WECHAT_PKG = "com.tencent.mm"
 
-    /** URL 里的 token 参数，例如 .../#/index?token=BD426CF6...&wechatid=39 */
+    /** URL 查询串里的 token 参数（32 位十六进制，大小写不敏感） */
     private val TOKEN_IN_URL = Regex("[?&#]token=([0-9A-Fa-f]{32})")
 
     /** 纯 token 文本 */

@@ -1,6 +1,7 @@
 package com.example.a666.logic
 
 import android.content.Context
+import com.example.a666.BuildConfig
 import com.example.a666.network.OpengisClient
 import com.example.a666.network.QuanwangClient
 import kotlinx.coroutines.Dispatchers
@@ -20,24 +21,24 @@ import java.util.Locale
  * 「全网小区」卡片的数据源（全网平衡平台 + 供热运营平台）。
  *
  * 接口（抓包 + 平台 swagger 确认）：
- *  1. POST api/tree/all/statsrcbyheatnet?statsrcType=0  body 是「热网名数组」，如 ["永恒热网"]
+ *  1. POST api/tree/all/statsrcbyheatnet?statsrcType=0  body 是「热网名数组」，如 ["<热网名>"]
  *     （body 是字符串数组 netNames，必填；传 {} 这类对象平台直接回 HTTP 400）
  *     返回 热网 → 换热站（type=0，code 是站号）→ 换热系统（type=11，code 是系统名）
  *     **用 all 版而不是有权限版**：有权限版（api/tree/statsrcbyheatnet）只给本账号能看到的
  *     80 个系统，all 版把被屏蔽 / 隐藏的系统也列出来（实测 693 个）。
- *  2. POST api/data/station/realdatabysystem?netName=永恒热网&pageModule=2&retDataFormat=3
+ *  2. POST api/data/station/realdatabysystem?netName=…&pageModule=2&retDataFormat=3
  *     body 是系统名数组（一次可传多个，平台按数组返回），每条自带 100+ 个点位
- *  3. 2 取不到的系统，退到供热运营平台（5300）：
+ *  3. 2 取不到的系统，退到供热运营平台：
  *     POST /opengis/dataManagement/temperature/getStationTree          运营部 → 小区（含 deviceNum）
  *     POST /opengis/dataManagement/temperature/getRealRoomTempSummary  单个小区的室温汇总
- *     5300 能给什么就显示什么（多数被隐藏的小区在 5300 只是登记过、没有室温表）。
+ *     运营平台能给什么就显示什么（多数被隐藏的小区在那边只是登记过、没有室温表）。
  *
  * 卡片只取模板上那 15 个点位，其余点位解析完全跳过，不做多余对象分配。
  */
 object QuanwangStationReader {
 
-    /** 热网名（本公司换热站都挂在永恒热网下） */
-    private const val NET = "永恒热网"
+    /** 热网名：本公司换热站都挂在同一个热网下，具体名字由构建期注入 */
+    private val NET = BuildConfig.QW_NET_NAME
 
     /**
      * 一次批量提交多少个子系统：实测平台对 48 个一批的响应仍是几百毫秒

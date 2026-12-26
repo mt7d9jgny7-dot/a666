@@ -30,9 +30,9 @@ object MockStore {
     private const val K_OV_Y = "overlay_y"
     private const val K_LOG = "run_log"
 
-    /** 默认坐标：山东菏泽（本机现场所在城市），只是占位，随时可改 */
-    const val DEFAULT_LAT = 35.2333
-    const val DEFAULT_LON = 115.4800
+    /** 默认坐标：与业务城市无关的占位点，进入模拟后可随时在地图上改 */
+    const val DEFAULT_LAT = 39.9087
+    const val DEFAULT_LON = 116.3975
 
     private fun sp(ctx: Context) = ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE)
 

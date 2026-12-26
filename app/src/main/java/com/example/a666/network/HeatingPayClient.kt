@@ -42,7 +42,7 @@ sealed interface PayQueryResult {
 /**
  * 热付通缴费查询客户端（平台地址由构建期注入，源码内不留域名）。
  *
- * 接口：POST /apis/heatingpay/payment/NewPayQuery
+ * 接口：POST 缴费查询（主机与路径都由构建期注入，源码不留）
  * 签名：Sign = Base64(RSA-PKCS1v1.5-SHA256(cardnum + Timestamp))
  * 注意：token 来自微信端静默授权，过期后需重新获取，接口返回 errcode==2。
  */

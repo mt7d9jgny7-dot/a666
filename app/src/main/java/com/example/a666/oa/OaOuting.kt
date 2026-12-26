@@ -11,7 +11,7 @@ import java.util.Locale
 import java.util.TimeZone
 
 /**
- * OA「外出报告单（永恒热力）」自动提交。
+ * OA「外出报告单」自动提交（单据标题由构建期注入）。
  *
  * 申请人固定为当前登录人：登录后由 /cmporgnization4M3/currentUser 取 id/name，
  * **不支持代他人提交**——表单 rightId 的可选人范围与考勤额度都绑在登录账号上，
@@ -40,6 +40,7 @@ object OaOuting {
     val FORM_RIGHT_ID = BuildConfig.OA_FORM_RIGHT_ID
     val VIEW_ID = BuildConfig.OA_VIEW_ID
     private val OUTING_TYPE = BuildConfig.OA_OUTING_TYPE
+    private val OUTING_TITLE = BuildConfig.OA_OUTING_TITLE
     private const val FORM_TYPE_ID = "2"
     private val TZ: TimeZone = TimeZone.getTimeZone("Asia/Shanghai")
 
@@ -532,7 +533,7 @@ object OaOuting {
             put("contentTemplateId", ctx.formAppid)
             put("contentType", "20")
             put("moduleId", ctx.summaryId)
-            put("title", "外出报告单（永恒热力）")
+            put("title", OUTING_TITLE)
             put("rightId", FORM_RIGHT_ID)
             put("viewId", ctx.viewId)
             put("moduleType", "1")

@@ -25,7 +25,7 @@ val generatedSecretsDir = layout.buildDirectory.dir("generated/secrets/kotlin")
 /**
  * 构建期把供热平台签名私钥打成「native 密钥包」，dex 里不再出现私钥。
  *
- * 私钥原文只在本机 `secrets/heatingpay_private_key.pkc8`（Base64 PKCS#8，已 gitignore）。
+ * 私钥原文只在本机 secrets 目录（已 gitignore，不进仓库）。
  * 这里在配置期就把它算成三样东西：
  *  1. `build/generated/a666key/a666_key_blob.c`：48 段分片 + 每段 8 字节掩码 + 乱序置换的密文包，
  *     交给 CMake 编进 liba666guard.so 的只读段；签名只在 native 完成，私钥不进 Java 堆；
@@ -292,6 +292,9 @@ android {
         buildConfigField("String", "OA_OUTING_TYPE", ep("oa.outingType"))
         buildConfigField("String", "OA_PROVINCE", ep("oa.province"))
         buildConfigField("String", "OA_CITY", ep("oa.city"))
+        buildConfigField("String", "OA_OUTING_TITLE", ep("oa.outingTitle"))
+        buildConfigField("String", "QW_NET_NAME", ep("qw.netName"))
+        buildConfigField("String", "QW_SOURCE_ID", ep("qw.sourceId"))
         // 供热签名密钥包由 CMakeLists.txt 按源树相对路径（src/main/cpp/generated/）引用，
         // 不走命令行传绝对路径：工程目录含中文时 CMake 会把它转成 '???'，ninja 直接找不到文件。
         // 原生加固（D1）：C++ 自己解析 APK 签名块、反调试、注入扫描
@@ -320,7 +323,7 @@ android {
      * 正式包签名：签名库与口令都不进仓库。
      *
      * 本机用 `secrets/keystore.properties`（含 storeFile/storePassword/keyAlias/keyPassword，
-     * 指向 secrets/AaAaAa.jks）。没有这个文件时 release 出未签名包——这样公共仓库别人 clone
+     * 指向 secrets 目录里的签名库）。没有这个文件时 release 出未签名包——这样公共仓库别人 clone
      * 下来也能编译验证，但装不上、也签不出能覆盖安装的正式包。
      */
     val ksProps = Properties().apply {

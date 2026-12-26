@@ -33,7 +33,7 @@ internal object HeatingPaySigner {
     private var verified = false
 
     private const val MISSING_KEY =
-        "缺少供热签名私钥：请把 secrets/heatingpay_private_key.pkc8 放到工程根目录后重新构建"
+        "缺少供热签名材料：请先把签名材料放到本机 secrets 目录后重新构建"
 
     /**
      * 返回 Base64(Sign)，口径与平台前端一致：SHA256withRSA，PKCS#1 v1.5。

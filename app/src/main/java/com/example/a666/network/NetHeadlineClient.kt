@@ -1,17 +1,19 @@
 package com.example.a666.network
 
+import com.example.a666.BuildConfig
+
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import org.json.JSONObject
 import java.net.URLEncoder
 
 /**
- * 标题下方滚动条的数据源（全网平衡平台 8543）。
+ * 标题下方滚动条的数据源（平衡平台）。
  *
  * 两个接口，一次刷新各打一次，拼出 9 个指标：
- *  1. GET  api/data/net/realdata?netName=永恒热网&pageModule=2&retDataFormat=3
+ *  1. GET  api/data/net/realdata?netName=…&pageModule=2&retDataFormat=3
  *     全网级：tagtemp 全网目标温度 / tagtempcal 计算值 / tagtempcaladj 修正值（单位 ℃ 或空）
- *  2. POST api/data/source/realdatabysystem?netName=…&pageModule=2&retDataFormat=3  body ["R001A"]
+ *  2. POST api/data/source/realdatabysystem?netName=…&pageModule=2&retDataFormat=3  body ["<热源号>"]
  *     热源级：shunshireliang 瞬时热量 / gongshuiwendu 供水温度 / huishuiwendu 回水温度
  *            gongshuishunshi 供水流量 / huishuishunshi 回水流量 / bushuishunshi 补水瞬时流量
  *
@@ -20,9 +22,9 @@ import java.net.URLEncoder
  */
 object NetHeadlineClient {
 
-    /** 本公司换热站都挂在永恒热网下；热源只有一路 R001A（热源一） */
-    private const val NET = "永恒热网"
-    private const val SOURCE = "R001A"
+    /** 本公司换热站挂在同一个热网下；热源只有一路。名字与热源号都由构建期注入 */
+    private val NET = BuildConfig.QW_NET_NAME
+    private val SOURCE = BuildConfig.QW_SOURCE_ID
 
     data class Snapshot(
         val temp: String?,

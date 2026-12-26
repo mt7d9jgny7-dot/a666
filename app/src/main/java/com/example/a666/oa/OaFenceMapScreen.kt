@@ -57,7 +57,8 @@ fun OaFenceMapScreen(nav: NavHostController) {
     var autoAddress by remember { mutableStateOf("") }
     var addressByUser by remember { mutableStateOf(false) }
 
-    val start = points.firstOrNull() ?: OaPoint(35.224126005905525, 115.5086831426308)
+    // 没有围栏点时给个与业务无关的视野占位点，用户自己在地图上选点
+    val start = points.firstOrNull() ?: OaPoint(39.9087, 116.3975)
     // WebView 的 onPageFinished 闭包只创建一次，必须读最新状态，否则围栏从库里读出来
     // 晚于页面加载完成时，仍然用空多边形和默认点初始化
     val startNow = rememberUpdatedState(start)
