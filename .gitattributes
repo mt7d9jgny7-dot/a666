@@ -1,22 +1,7 @@
-# git-crypt：本仓库公开可见，源码以密文入库（文件内容是 GITCRYPT 二进制）。
+# git-crypt：本仓库公开可见。源码以明文入库（可直接阅读、搜索、Code/Issue 引用）。
+# 仅“指纹类”文件加密：构筑后端的真实地址、机构号、公司名等运行期标识都在这些文件里。
 # 解锁材料不随仓库分发，需在本机准备。
-# 未解锁时 clone 下来只能看到文件名与目录结构，看不到任何源码。
-*.kt         filter=git-crypt diff=git-crypt
-*.kts        filter=git-crypt diff=git-crypt
-*.java       filter=git-crypt diff=git-crypt
-*.c          filter=git-crypt diff=git-crypt
-*.cpp        filter=git-crypt diff=git-crypt
-*.h          filter=git-crypt diff=git-crypt
-*.xml        filter=git-crypt diff=git-crypt
-*.toml       filter=git-crypt diff=git-crypt
-*.pro        filter=git-crypt diff=git-crypt
-*.properties filter=git-crypt diff=git-crypt
-*.json       filter=git-crypt diff=git-crypt
-*.html       filter=git-crypt diff=git-crypt
-*.txt        filter=git-crypt diff=git-crypt
-*.csv        filter=git-crypt diff=git-crypt
-*.py         filter=git-crypt diff=git-crypt
-*.gradle     filter=git-crypt diff=git-crypt
+app/src/main/assets/dev_params.csv filter=git-crypt diff=git-crypt
 
 # 文档里带全库字段说明与内部命名，同样密文入库；README 保持可读，作为仓库门面。
-docs/*.md    filter=git-crypt diff=git-crypt
+docs/*.md filter=git-crypt diff=git-crypt
