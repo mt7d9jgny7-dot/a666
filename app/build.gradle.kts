@@ -290,6 +290,8 @@ android {
         buildConfigField("String", "OA_FORM_RIGHT_ID", ep("oa.formRightId"))
         buildConfigField("String", "OA_VIEW_ID", ep("oa.viewId"))
         buildConfigField("String", "OA_OUTING_TYPE", ep("oa.outingType"))
+        buildConfigField("String", "OA_PROVINCE", ep("oa.province"))
+        buildConfigField("String", "OA_CITY", ep("oa.city"))
         // 供热签名密钥包由 CMakeLists.txt 按源树相对路径（src/main/cpp/generated/）引用，
         // 不走命令行传绝对路径：工程目录含中文时 CMake 会把它转成 '???'，ninja 直接找不到文件。
         // 原生加固（D1）：C++ 自己解析 APK 签名块、反调试、注入扫描

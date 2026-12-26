@@ -21,7 +21,7 @@ import kotlin.math.sqrt
  * 围栏打卡地址（OA 的 sign_address）自动生成。
  *
  * OA 现有记录里的格式是「省 + 市 + 区 + 街道 + 小区」，
- * 例如：山东省菏泽市牡丹区丹阳街道星月绿城小区。
+ * 例如：某省某市某区某街道某小区。
  *
  * 这里不依赖高德 Android SDK，也不把任何 Key 写进代码：
  *  - 高德网页逆地理接口给省/市/区，以及「在××小区附近」这类点位描述；
@@ -309,7 +309,7 @@ object OaAddress {
             val p = clean(raw)
             if (p.isBlank()) continue
             if (out.endsWith(p)) continue
-            // 某些系统会给“山东省菏泽市”，与省段重复，只保留更完整的一段。
+            // 某些系统会把省和市连在一起返回，与省段重复，只保留更完整的一段。
             if (out.isNotEmpty() && p.startsWith(out.toString())) {
                 out.setLength(0)
                 out.append(p)

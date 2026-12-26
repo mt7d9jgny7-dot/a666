@@ -65,8 +65,9 @@ object OaClient {
             "login_validatePwdStrength" to "4",
             "authorization" to "",
             "login.timezone" to "Asia/Shanghai",
-            "province" to "山东省",
-            "city" to "菏泽市",
+            // 属地两个字段是账号所在机构的属地，属于「指纹」，值由构建期注入
+            "province" to BuildConfig.OA_PROVINCE,
+            "city" to BuildConfig.OA_CITY,
             "rectangle" to "",
             "fontSize" to "12",
             "screenWidth" to "1080",

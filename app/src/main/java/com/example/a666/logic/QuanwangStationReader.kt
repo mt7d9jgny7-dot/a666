@@ -113,17 +113,17 @@ object QuanwangStationReader {
         val dataTime: String,
         /** 只放 [FIELDS] 里的值，已经带好单位 */
         val values: Map<String, String>,
-        /** 数据来源：[SRC_QW] 全网平衡平台（15 个点位）/ [SRC_RT] 供热运营平台（有几个显示几个） */
+        /** 数据来源：[SRC_QW] 平衡平台（15 个点位）/ [SRC_RT] 运营平台（有几个显示几个） */
         val source: String = SRC_QW,
-        /** [SRC_RT] 的指标：标签 → 值（5300 只给这些，没有的不显示） */
+        /** [SRC_RT] 的指标：标签 → 值（该平台只给这些，没有的不显示） */
         val extra: List<Pair<String, String>> = emptyList(),
-        /** [SRC_RT] 的补充说明，例如「5300 未登记」「未配置室温账号」 */
+        /** [SRC_RT] 的补充说明，例如「平台未登记」「未配置室温账号」 */
         val note: String = "",
         /** 循环泵频率一行（已排好版，如「1# 38.24  2# 42.96」）；没有泵数据是空串 */
         val pump: String = "",
-        /** [pump] 的来源：8543 / 5300 / 空 */
+        /** [pump] 的来源标签：平衡平台 / 运营平台 / 空 */
         val pumpSrc: String = "",
-        /** 反馈全是 0（先把「全停」显示出来，随后由 5300 复核） */
+        /** 反馈全是 0（先把「全停」显示出来，随后由运营平台复核） */
         val pumpSuspect: Boolean = false,
         /** 平台系统名（tree 的 code / realdatabysystem 请求里的 name），用来和配置表对齐 */
         val sysName: String = "",
