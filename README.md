@@ -197,7 +197,7 @@ cd a666
    | `oa.base` / `oa.province` / `oa.city` | OA 基址、属地省市 |
    | `oa.templateId` / `oa.processId` / `oa.formId` / `oa.formRightId` / `oa.viewId` / `oa.outingType` / `oa.outingTitle` | OA 表单、流程、视图标识与外出单名 |
 
-3. 请求签名私钥、签名库按你自己的主体另配（仓库不提供，`secrets/heatingpay_private_key.pkc8` 与 `secrets/*.jks` 均为本机文件）。
+3. 签名材料与签名库按你自己的主体另配（仓库不提供，本机私用目录 `secrets/` 下的材料一律不入库）。
 4. 参数台账 `app/src/main/assets/dev_params.csv` 是密文提交，且内容与你自己平台无关——用自己的表格替换即可，或保持空文件（参数台账页会显示为空）。
 
 ```bash

@@ -14,13 +14,13 @@ add_library(a666guard SHARED
     hpa_core.c
 )
 
-# 供热平台签名私钥包：构建期由 app/build.gradle.kts 生成到 src/main/cpp/generated/（.gitignore 已排除）。
-# 没有本机 secrets 里的签名材料时（别人 clone 下来编译）这里补一个 0 长度 stub，
-# 照样能编译链接，只是运行期供热查询会明确报「缺少供热签名私钥」。
+# 签名材料包：构建期由 app/build.gradle.kts 生成到 src/main/cpp/generated/（.gitignore 已排除）。
+# 本机没有放入签名材料时（别人 clone 下来编译）这里补一个 0 长度 stub，
+# 照样能编译链接，只是运行期查询会明确报「缺少签名材料」。
 set(A666_KEY_BLOB "${CMAKE_CURRENT_SOURCE_DIR}/generated/a666_key_blob.c")
 if(NOT EXISTS "${A666_KEY_BLOB}")
     file(WRITE "${A666_KEY_BLOB}"
-        "/* stub：本机没有供热私钥时自动生成，长度 0，签名调用会失败并给出明确文案 */\n"
+        "/* stub：本机没有签名材料时自动生成，长度 0，签名调用会失败并给出明确文案 */\n"
         "const unsigned char a666_key_blob[1] = {0};\n"
         "const unsigned a666_key_blob_len = 0;\n")
 endif()

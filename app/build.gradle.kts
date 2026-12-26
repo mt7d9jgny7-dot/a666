@@ -48,9 +48,15 @@ val a666KeyKotlinDir = a666KeyDir.get().dir("kotlin").asFile
 /** 供热平台公钥模数（Base64），配置期算好交给 [genHeatingPayPub] 写文件 */
 var a666KeyModulusB64 = ""
 
+/** 本机私用材料目录（已在 .gitignore 里，绝不入库）：这里只按扩展名找，文件名不写进公开脚本 */
+val a666SecretDir = rootProject.file("secrets")
+
+fun a666SecretFiles(ext: String): List<File> =
+    a666SecretDir.listFiles { f -> f.isFile && f.extension.equals(ext, ignoreCase = true) }
+        ?.sortedBy { it.name } ?: emptyList()
+
 run {
-    val keySrc = rootProject.file("secrets/heatingpay_private_key.pkc8")
-    val keyB64 = if (keySrc.isFile) keySrc.readText().trim() else ""
+    val keyB64 = a666SecretFiles("pkc8").firstOrNull()?.readText()?.trim().orEmpty()
     a666KeyDir.get().asFile.mkdirs()
     a666KeyKotlinDir.mkdirs()
 
@@ -135,7 +141,7 @@ run {
     }
     a666KeyBlobFile.parentFile.mkdirs()
     a666KeyBlobFile.writeText(
-        "/* 构建期生成，勿手改。来源：secrets/heatingpay_private_key.pkc8（不在仓库内）。 */\n$hexLine"
+        "/* 构建期生成，勿手改。来源：本机私用材料目录（不在仓库内）。 */\n$hexLine"
     )
     a666KeyModulusB64 = modulusB64
 }
@@ -158,7 +164,7 @@ val genHeatingPayPub = tasks.register("genHeatingPayPub") {
             buildString {
                 appendLine("package com.example.a666.network")
                 appendLine()
-                appendLine("/** 构建期生成，勿手改。供热平台签名私钥的公开模数（公钥部分，可用于验签自检）。 */")
+                appendLine("/** 构建期生成，勿手改。签名材料的公开模数（公钥部分，可用于验签自检）。 */")
                 appendLine("internal object HeatingPayPub {")
                 appendLine("    const val MODULUS_B64 = \"$modulus\"")
                 appendLine("    const val EXPONENT = 65537")
@@ -174,35 +180,37 @@ val genHeatingPayPub = tasks.register("genHeatingPayPub") {
  * 于是 LicenseKeys 的 `ifBlank { 正式常量 }` 原样生效——正式包字节不变。
  * 只有同时满足下面两条，才会把本地文件里的公钥注入进去：
  *  1. 命令行显式 `-PtestKeygen=true`（不加这个参数，文件在不在都不影响）；
- *  2. 本机存在 `secrets/keygen_test_pub.json`（secrets/ 已在 .gitignore，绝不入库）。
+ *  2. 本机私用材料目录里存在那份测试公钥文件（该目录已在 .gitignore，绝不入库）。
  * 换句话说：有人 clone 公共仓库、或本机构建正式包，都拿不到这套覆盖。
  */
 val useTestKeygen = (project.findProperty("testKeygen") as String?)?.toBoolean() ?: false
-val keygenTestPubFile = rootProject.file("secrets/keygen_test_pub.json")
+val keygenTestPubFile = a666SecretFiles("json").firstOrNull { f ->
+    runCatching { f.readText().contains("signPub") }.getOrDefault(false)
+}
 val genKeygenPubSecret = tasks.register("genKeygenPubSecret") {
     val outDir = generatedSecretsDir
     val useOverride = useTestKeygen
     val pubFile = keygenTestPubFile
     inputs.property("useTestKeygen", useOverride.toString())
-    inputs.files(pubFile).optional()
+    pubFile?.let { inputs.files(it).optional() }
     outputs.dir(outDir)
     doLast {
         var sign = ""
         var unwrap = ""
-        if (useOverride && pubFile.isFile) {
+        if (useOverride && pubFile != null && pubFile.isFile) {
             val text = pubFile.readText()
             Regex("\"signPub\"\\s*:\\s*\"([^\"]+)\"").find(text)?.let { sign = it.groupValues[1].replace("\\/", "/") }
             Regex("\"unwrapPub\"\\s*:\\s*\"([^\"]+)\"").find(text)?.let { unwrap = it.groupValues[1].replace("\\/", "/") }
         }
         val dir = outDir.get().asFile
         dir.mkdirs()
-        // 1.9.18 起供热私钥改成 native 密钥包，旧的明文常量文件必须清掉（避免残留进 dex）
+        // 1.9.18 起签名材料改成 native 密钥包，旧的明文常量文件必须清掉（避免残留进 dex）
         dir.resolve("HeatingPaySecret.kt").takeIf { it.isFile }?.delete()
         dir.resolve("KeygenPubSecret.kt").writeText(
             buildString {
                 appendLine("package com.example.a666.license")
                 appendLine()
-                appendLine("/** 构建期生成，勿手改。来源：secrets/keygen_test_pub.json（仅 -PtestKeygen=true 时注入）。 */")
+                appendLine("/** 构建期生成，勿手改。来源：本机私用材料目录（仅 -PtestKeygen=true 时注入）。 */")
                 appendLine("internal object KeygenPubSecret {")
                 appendLine("    const val SIGN_PUB = \"$sign\"")
                 appendLine("    const val UNWRAP_PUB = \"$unwrap\"")
@@ -322,13 +330,15 @@ android {
     /**
      * 正式包签名：签名库与口令都不进仓库。
      *
-     * 本机用 `secrets/keystore.properties`（含 storeFile/storePassword/keyAlias/keyPassword，
-     * 指向 secrets 目录里的签名库）。没有这个文件时 release 出未签名包——这样公共仓库别人 clone
+     * 本机用私用材料目录里的 `*.properties`（含 storeFile/storePassword/keyAlias/keyPassword，
+     * 指向同目录里的签名库）。没有这个文件时 release 出未签名包——这样公共仓库别人 clone
      * 下来也能编译验证，但装不上、也签不出能覆盖安装的正式包。
      */
     val ksProps = Properties().apply {
-        val f = rootProject.file("secrets/keystore.properties")
-        if (f.isFile) f.inputStream().use { load(it) }
+        val f = a666SecretFiles("properties").firstOrNull { p ->
+            runCatching { p.readText().contains("storeFile") }.getOrDefault(false)
+        }
+        if (f != null) f.inputStream().use { load(it) }
     }
 
     signingConfigs {
