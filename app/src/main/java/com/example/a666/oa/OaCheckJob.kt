@@ -72,6 +72,8 @@ object OaCheckJob {
             if (OaLogStore.hasSuccessToday(ctx, w.index)) continue
             val r = OaCheckinRunner.run(ctx, w.index, budgetMs = budgetMs)
             if (r.success) return w.index
+            // 这个时段已经有别的路径在跑（闹钟那一路刚触发），本轮不再插手
+            if (r.errcode == "BUSY") return null
         }
         return null
     }

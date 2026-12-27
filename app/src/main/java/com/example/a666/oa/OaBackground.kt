@@ -414,7 +414,8 @@ class OaCheckinService : Service() {
         notifyProgress(notification(false, plannedAt, "执行中"))
         val result = runCatching { OaCheckinRunner.run(this, index, plannedAt = plannedAt) }
             .getOrElse { OaRunResult(false, it.message ?: "执行异常", "EXCEPTION", it.message.orEmpty()) }
-        notifyResult(result)
+        // 同一时段已有别的路径在跑（抢不到执行门锁）：这一次跳过，不发成功/失败通知，免得吓人
+        if (result.errcode != "BUSY") notifyResult(result)
         runCatching { OaAlarmScheduler.scheduleAll(this) }
         release()
     }

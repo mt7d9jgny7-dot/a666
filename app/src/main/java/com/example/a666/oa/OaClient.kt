@@ -117,6 +117,11 @@ object OaClient {
         }
     )
 
+    /**
+     * 打卡提交：**不允许自动重登后重发**（`retryOnDead=false`）。
+     * 打一次卡是「写」操作，会话被判失效时如果自动换会话再提交一次，很可能服务端第一次其实已经记上了，
+     * 结果同一分钟留下两条打卡记录。这里只提交一次，结果不确定时交给调用方先复查 status 再决定。
+     */
     suspend fun checkIn(
         session: Session,
         memberId: String,
@@ -139,42 +144,57 @@ object OaClient {
             put("sign_address", signAddress)
             put("latitude", lat)
             put("longitude", lon)
-        }
+        },
+        retryOnDead = false
     )
 
-    suspend fun att(session: Session, manager: String, method: String, params: JSONObject): JSONObject =
-        withSession(session) {
-            withContext(Dispatchers.IO) {
-                val body = JSONObject().apply {
-                    put("managerName", manager)
-                    put("methodName", method)
-                    put("params", params)
-                }.toString()
-                val conn = open("$BASE$ATT_PATH", "POST").apply {
-                    doOutput = true
-                    connectTimeout = 20_000
-                    readTimeout = 45_000
-                    setRequestProperty("Cookie", session.cookie)
-                    setRequestProperty("Content-Type", "application/json; charset=utf-8")
-                    setRequestProperty("Accept", "application/json; charset=utf-8")
-                    setRequestProperty("User-Agent", "seeyon-m3/5.0.9")
-                    setRequestProperty("accessm3-scheme", "http")
-                }
-                val bytes = body.toByteArray(Charsets.UTF_8)
-                conn.setFixedLengthStreamingMode(bytes.size)
-                conn.outputStream.use { it.write(bytes) }
-                val code = conn.responseCode
-                val text = runCatching { readAll(conn) }.getOrDefault("")
-                conn.disconnect()
-                if (code !in 200..299) {
-                    if (sessionDeadHttp(code, text)) throw SessionDeadException("HTTP $code（$manager.$method）")
-                    error("HTTP $code（$manager.$method）：${text.take(200)}")
-                }
-                val obj = parseJson(text)
-                if (sessionDeadBody(obj)) throw SessionDeadException(sessionDeadText(obj))
-                obj
-            }
+    suspend fun att(
+        session: Session,
+        manager: String,
+        method: String,
+        params: JSONObject,
+        /** 会话失效时是否自动换会话重发；写操作（打卡）传 false，避免重复提交 */
+        retryOnDead: Boolean = true
+    ): JSONObject {
+        val call: suspend () -> JSONObject = { attRaw(session, manager, method, params) }
+        return if (retryOnDead) withSession(session) { call() } else call()
+    }
+
+    private suspend fun attRaw(
+        session: Session,
+        manager: String,
+        method: String,
+        params: JSONObject
+    ): JSONObject = withContext(Dispatchers.IO) {
+        val body = JSONObject().apply {
+            put("managerName", manager)
+            put("methodName", method)
+            put("params", params)
+        }.toString()
+        val conn = open("$BASE$ATT_PATH", "POST").apply {
+            doOutput = true
+            connectTimeout = 20_000
+            readTimeout = 45_000
+            setRequestProperty("Cookie", session.cookie)
+            setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            setRequestProperty("Accept", "application/json; charset=utf-8")
+            setRequestProperty("User-Agent", "seeyon-m3/5.0.9")
+            setRequestProperty("accessm3-scheme", "http")
         }
+        val bytes = body.toByteArray(Charsets.UTF_8)
+        conn.setFixedLengthStreamingMode(bytes.size)
+        conn.outputStream.use { it.write(bytes) }
+        val code = conn.responseCode
+        val text = runCatching { readAll(conn) }.getOrDefault("")
+        conn.disconnect()
+        if (code !in 200..299) {
+            if (sessionDeadHttp(code, text)) throw SessionDeadException("HTTP $code（$manager.$method）")
+            error("HTTP $code（$manager.$method）：${text.take(200)}")
+        }
+        val obj = parseJson(text)
+        if (sessionDeadBody(obj)) throw SessionDeadException(sessionDeadText(obj))
+        obj
+    }
 
     fun memberId(status: JSONObject): String =
         status.optJSONObject("data")?.optString("member_id").orEmpty()

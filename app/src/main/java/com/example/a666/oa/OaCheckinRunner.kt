@@ -5,7 +5,9 @@ package com.example.a666.oa
 import android.content.Context
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
+import java.util.concurrent.ConcurrentHashMap
 
 data class OaRunResult(
     val success: Boolean,
@@ -41,6 +43,21 @@ object OaCheckinRunner {
     /** 单次尝试的结果（成功 / 失败 + 错误码 + 文案） */
     private class Try(val ok: Boolean, val code: String, val msg: String)
 
+    /**
+     * 同一个时段的执行门锁。主闹钟、窗口结束前核对、15 分钟核对补跑、页面手动测试
+     * 都可能在同一分钟内撞到一起，两路同时「查完发现没打」就会各提交一次（OA 那边就成了两条）。
+     * 抢不到锁的一路直接退出，把这一次交给正在跑的那一路。
+     */
+    private val gates = ConcurrentHashMap<String, Mutex>()
+
+    private fun gateFor(windowIndex: Int, manual: Boolean): Mutex {
+        val today = OaTime.dateKey()
+        // 只留当天的门锁，别让昨天的 key 一直堆着
+        gates.keys.removeAll { !it.startsWith("$today#") }
+        val key = "$today#${if (manual) "manual" else "w$windowIndex"}"
+        return gates.getOrPut(key) { Mutex() }
+    }
+
     suspend fun run(
         ctx: Context,
         windowIndex: Int,
@@ -48,6 +65,22 @@ object OaCheckinRunner {
         plannedAt: Long = 0L,
         /** >0 时给这一轮加个总时长上限（JobScheduler 补跑用：job 本身不能跑太久） */
         budgetMs: Long = 0L
+    ): OaRunResult {
+        val gate = gateFor(windowIndex, manual)
+        if (!gate.tryLock()) return OaRunResult(false, "本时段已有一次执行在进行，本次跳过", "BUSY", "")
+        return try {
+            runImpl(ctx, windowIndex, manual, plannedAt, budgetMs)
+        } finally {
+            gate.unlock()
+        }
+    }
+
+    private suspend fun runImpl(
+        ctx: Context,
+        windowIndex: Int,
+        manual: Boolean,
+        plannedAt: Long,
+        budgetMs: Long
     ): OaRunResult =
         withContext(Dispatchers.IO) {
             val now = System.currentTimeMillis()
@@ -62,11 +95,29 @@ object OaCheckinRunner {
                 else -> now
             }
 
+            // 判重用的时间窗：自动打卡是本时段窗口；手动测试取「当前时刻所在的那个窗口」（不在任何窗口就不判重）
+            val windows = OaWindows.all(ctx)
+            val guardStart: Long
+            val guardEnd: Long
+            if (!manual && windowIndex in windows.indices) {
+                guardStart = OaTime.start(OaTime.today(), windows[windowIndex])
+                guardEnd = OaTime.end(OaTime.today(), windows[windowIndex])
+            } else if (manual) {
+                val hit = windows.firstOrNull {
+                    now in OaTime.start(OaTime.today(), it)..OaTime.end(OaTime.today(), it)
+                }
+                guardStart = if (hit != null) OaTime.start(OaTime.today(), hit) else 0L
+                guardEnd = if (hit != null) OaTime.end(OaTime.today(), hit) else 0L
+            } else {
+                guardStart = 0L
+                guardEnd = 0L
+            }
+
             // 重试截止时间：自动打卡严格到本时段窗口结束（不留容差，窗口外一律不打）；
             // 手动测试 2 分钟；传了 budgetMs 的再夹一层，保证补跑任务能在系统给的执行窗口内收尾
             var deadline =
-                if (!manual && windowIndex in OaWindows.all(ctx).indices) {
-                    OaTime.end(OaTime.today(), OaWindows.all(ctx)[windowIndex])
+                if (!manual && windowIndex in windows.indices) {
+                    OaTime.end(OaTime.today(), windows[windowIndex])
                 } else {
                     now + MANUAL_RETRY_LIMIT_MS
                 }
@@ -143,6 +194,16 @@ object OaCheckinRunner {
                     if (statusCode != "0") {
                         return Try(false, statusCode, "会话/状态失败：${OaClient.errmsg(status)}")
                     }
+                    // 提交之前先看 OA 当天的打卡流水：本时段窗口里已经有一条，就说明这个卡打过了
+                    // （可能是另一条触发路径刚打的，也可能是用户自己在 OA 里打的），直接算成功、不再提交。
+                    // 这一步必须放在 check_in_able 之前：已经打过卡时 OA 会把 check_in_able 置 0，
+                    // 放后面就会被当成「不可打卡」去换点重试，正是重复打卡的来源之一。
+                    if (guardEnd > 0L) {
+                        val dup = runCatching { OaSigns.hitInWindow(status, guardStart, guardEnd) }.getOrNull()
+                        if (dup != null) {
+                            return Try(true, "ALREADY", "本时段 OA 已有打卡（$dup），不重复提交")
+                        }
+                    }
                     val memberId = OaClient.memberId(status)
                     if (memberId.isBlank()) return Try(false, "NO_MEMBER", "没有取到 member_id")
                     val data = status.optJSONObject("data")
@@ -152,9 +213,15 @@ object OaCheckinRunner {
                         return Try(false, "NOT_ABLE", "当前 OA 状态不可打卡：$why")
                     }
 
-                    val resp = OaClient.checkIn(
-                        session, memberId, account.deviceNo, f.address, gcj.first, gcj.second, OaClient.nowText()
-                    )
+                    // 提交是一次「写」操作：会话失效时不自动重发（OaClient.checkIn 传了 retryOnDead=false）。
+                    // 这一次的结果不可知，交给下一轮先查 status 的打卡流水再决定，避免同一分钟打两次。
+                    val resp = try {
+                        OaClient.checkIn(
+                            session, memberId, account.deviceNo, f.address, gcj.first, gcj.second, OaClient.nowText()
+                        )
+                    } catch (e: OaClient.SessionDeadException) {
+                        return Try(false, "SESSION", "提交时会话失效，下一轮先复查是否已打上")
+                    }
                     val code = OaClient.errcode(resp)
                     val errmsg = OaClient.errmsg(resp)
                     val ok = code == "0"
