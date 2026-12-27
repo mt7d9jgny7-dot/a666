@@ -119,7 +119,7 @@ fun OaCheckinScreen(nav: NavHostController) {
                                 if (fences.isEmpty()) "还没有围栏" else "${fences.size} 个围栏 · ${fences.count { it.enabled }} 个启用",
                                 fontSize = 15.sp, fontWeight = FontWeight.Bold
                             )
-                            Text("每次随机抽一个启用围栏，再在围栏内随机取点。", fontSize = 11.sp, color = MaterialTheme.colorScheme.outline)
+                            Text("每个时段固定选一个启用围栏、固定一个点，重试不换点；四个时段各自独立抽。", fontSize = 11.sp, color = MaterialTheme.colorScheme.outline)
                         }
                         TextButton(onClick = {
                             Haptics.key(view)
@@ -145,7 +145,7 @@ fun OaCheckinScreen(nav: NavHostController) {
                     Spacer(Modifier.height(4.dp))
                     // 口径说明：只在时段窗口内打，成功一次即止，窗口外一律不打
                     Text(
-                        "每个时段只在窗口内打卡，成功一次即止；窗口外（含提前）一律不打卡",
+                        "每个时段只在窗口内打卡，成功一次即止；提交后会回查 OA 确认，窗口外（含提前）一律不打卡",
                         fontSize = 10.sp, color = MaterialTheme.colorScheme.outline
                     )
                     Spacer(Modifier.height(4.dp))
@@ -158,6 +158,10 @@ fun OaCheckinScreen(nav: NavHostController) {
                         }
                         m
                     }
+                    // 各时段今天抽到的计划时刻：没执行前就显示出来，方便核对「计划 vs 实际」
+                    val planTimes = remember(today, windows) {
+                        windows.associate { it.index to OaPlanStore.plannedAt(ctx, it.index) }
+                    }
                     windows.forEachIndexed { i, w ->
                         val log = logByWindow[w.index]
                         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
@@ -166,11 +170,13 @@ fun OaCheckinScreen(nav: NavHostController) {
                                 Text(OaTime.windowText(w), fontSize = 10.sp, color = MaterialTheme.colorScheme.outline)
                             }
                             val state = when {
-                                // 成功的时段直接带上实际执行时间，和下面「当日执行记录」对得上
+                                // 成功的时段直接带上 OA 确认的时间，和下面「当日执行记录」对得上
                                 log != null && log.success ->
-                                    if (log.firedAt > 0) "成功 ${log.firedText}" else "成功"
+                                    if (log.oaTime.isNotBlank()) "成功 ${log.oaTime}"
+                                    else if (log.successAt > 0) "成功 ${log.successText}" else "成功"
                                 log != null -> "失败：${log.errmsg}"
                                 OaPlanStore.isFired(ctx, today, w.index) -> "已触发"
+                                (planTimes[w.index] ?: 0L) > 0L -> "计划 ${OaTime.format(planTimes[w.index] ?: 0L)}"
                                 else -> "等待执行"
                             }
                             Text(
@@ -290,10 +296,21 @@ fun OaCheckinScreen(nav: NavHostController) {
                         Row(verticalAlignment = Alignment.Top, modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
                             Column(Modifier.weight(1f)) {
                                 Text(label, fontSize = 12.sp)
+                                // 计划 / 提交 / 成功三个时刻分开记：哪个环节拖了时间一眼能看出来
                                 Text(
-                                    "计划 ${l.plannedText} · 执行 ${l.firedText}",
+                                    "计划 ${l.plannedText} · 提交 ${l.submittedText}",
                                     fontSize = 10.sp, color = MaterialTheme.colorScheme.outline
                                 )
+                                if (l.success) {
+                                    val oa = if (l.oaTime.isNotBlank()) "（OA ${l.oaTime}）" else ""
+                                    Text(
+                                        "成功 ${l.successText}$oa",
+                                        fontSize = 10.sp, color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                                if (l.address.isNotBlank()) {
+                                    Text("地点 ${l.address}", fontSize = 10.sp, color = MaterialTheme.colorScheme.outline)
+                                }
                                 // 偏得明显就直说偏了多少，方便判断是不是系统压住了闹钟
                                 val lateSec = if (l.firedAt > 0 && l.plannedAt > 0) (l.firedAt - l.plannedAt) / 1000L else 0L
                                 if (lateSec >= 30L) {

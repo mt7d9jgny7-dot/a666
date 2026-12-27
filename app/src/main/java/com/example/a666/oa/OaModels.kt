@@ -17,12 +17,17 @@ data class OaWindow(
     val endMinute: Int
 )
 
-/** 四个窗口的出厂时段（用户没自定义过就用这套）。 */
+/**
+ * 四个窗口的出厂时段（用户没自定义过就用这套）。
+ * 1.9.31 起口径放宽到「整个上下班区间」，只要求落在这个区间内：
+ * 上午上班 06:00–08:29、上午下班 12:01–12:59、下午上班 13:01–13:59、下午下班 20:30–22:30。
+ * 每个窗口仍可在「自定义打卡时段」里单独改起止。
+ */
 val OA_WINDOWS: List<OaWindow> = listOf(
-    OaWindow(0, "上午上班", 7, 0, 8, 25),
-    OaWindow(1, "上午下班", 12, 5, 12, 50),
-    OaWindow(2, "下午上班", 13, 5, 13, 50),
-    OaWindow(3, "下午下班", 20, 35, 20, 55)
+    OaWindow(0, "上午上班", 6, 0, 8, 29),
+    OaWindow(1, "上午下班", 12, 1, 12, 59),
+    OaWindow(2, "下午上班", 13, 1, 13, 59),
+    OaWindow(3, "下午下班", 20, 30, 22, 30)
 )
 
 /**
@@ -31,9 +36,26 @@ val OA_WINDOWS: List<OaWindow> = listOf(
  */
 object OaWindows {
     private const val FILE = "oa_windows"
+    private const val K_VER = "ver"
+
+    /** 出厂时段版本：1.9.31 把四个窗口改宽了，老安装要一次性切到新默认值 */
+    private const val VER_NOW = 2
+
     private fun sp(ctx: Context) = ctx.applicationContext.getSharedPreferences(FILE, Context.MODE_PRIVATE)
 
+    /**
+     * 出厂时段换版时把旧的自定义值清掉一次，之后用户再改照旧保留。
+     * 放在 [all] 的入口，任何读时段的地方都会先过这一步，不会出现「升级了还在用老时段」。
+     */
+    private fun ensureDefaultsOnce(ctx: Context) {
+        val p = sp(ctx)
+        if (p.getInt(K_VER, 0) >= VER_NOW) return
+        p.edit().clear().putInt(K_VER, VER_NOW).commit()
+        OaPlanStore.clearPlans(ctx)
+    }
+
     fun all(ctx: Context): List<OaWindow> {
+        ensureDefaultsOnce(ctx)
         val p = sp(ctx)
         return OA_WINDOWS.map { def ->
             val s = hm(p.getString("start:${def.index}", null), def.startHour, def.startMinute)
@@ -56,7 +78,8 @@ object OaWindows {
     }
 
     fun reset(ctx: Context) {
-        sp(ctx).edit().clear().commit()
+        // 清自定义值，但把「已切到新出厂时段」的版本号写回去，避免下次读时段又被判成老库
+        sp(ctx).edit().clear().putInt(K_VER, VER_NOW).commit()
     }
 
     /** 是否已经改成自定义时段 */
@@ -119,10 +142,20 @@ data class OaLog(
     val longitude: Double,
     val success: Boolean,
     val errcode: String,
-    val errmsg: String
+    val errmsg: String,
+    /** 首次真正把请求发给 OA 的时刻（同一次执行重试多次也只记第一次） */
+    val submittedAt: Long = 0L,
+    /** OA 上查到本时段记录、确认成功的时刻（就这一次，成功即锁定） */
+    val successAt: Long = 0L,
+    /** 打卡地点（所用围栏的地址） */
+    val address: String = "",
+    /** OA 侧记录的打卡时间 HH:mm:ss */
+    val oaTime: String = ""
 ) {
     val plannedText: String get() = OaTime.format(plannedAt)
     val firedText: String get() = if (firedAt > 0) OaTime.format(firedAt) else "—"
+    val submittedText: String get() = if (submittedAt > 0) OaTime.format(submittedAt) else "—"
+    val successText: String get() = if (successAt > 0) OaTime.format(successAt) else "—"
 }
 
 object OaTime {

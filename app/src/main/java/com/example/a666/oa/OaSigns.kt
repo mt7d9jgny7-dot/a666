@@ -37,16 +37,24 @@ object OaSigns {
     }
 
     /**
-     * 本时段窗口 [startMs, endMs] 内是否已经有打卡记录；命中返回那条记录的时间文本（HH:mm:ss）。
-     * 返回非空即代表「这个时段的卡已经打过了」。
+     * 本时段窗口 [startMs, endMs] 内的打卡记录（HH:mm:ss）。
+     * 空 = 这个时段还没打过；1 条 = 正常；多于 1 条 = OA 上已经重复，界面要提示出来。
      */
-    fun hitInWindow(status: JSONObject, startMs: Long, endMs: Long): String? {
-        if (endMs <= 0L || endMs < startMs) return null
+    fun hitsInWindow(status: JSONObject, startMs: Long, endMs: Long): List<String> {
+        if (endMs <= 0L || endMs < startMs) return emptyList()
         val day = OaTime.today()
+        val out = ArrayList<String>(4)
         for (p in punches(status)) {
             val at = OaTime.at(day, p.hour, p.minute) + p.second * 1000L
-            if (at in startMs..endMs) return "%02d:%02d:%02d".format(p.hour, p.minute, p.second)
+            if (at in startMs..endMs) out += "%02d:%02d:%02d".format(p.hour, p.minute, p.second)
         }
-        return null
+        return out
     }
+
+    /**
+     * 本时段窗口里是否已经有打卡记录；命中返回最早那条的时间文本（HH:mm:ss）。
+     * 返回非空即代表「这个时段的卡已经打过了」。
+     */
+    fun hitInWindow(status: JSONObject, startMs: Long, endMs: Long): String? =
+        hitsInWindow(status, startMs, endMs).firstOrNull()
 }

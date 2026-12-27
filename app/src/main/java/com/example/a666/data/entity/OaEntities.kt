@@ -35,7 +35,8 @@ data class OaFenceEntity(
 
 /**
  * 每个账号、每天、每个窗口只允许一条记录（唯一索引）。
- * 后台执行前先查这条记录，避免同一窗口重复提交。
+ * 一条记录就是该时段的「结果卡」：计划时刻、首次提交时刻、OA 确认成功时刻、打卡地点都挂在这上面，
+ * 同一次执行里的多次重试用 REPLACE 覆盖同一条，跨时段、跨天互不影响。
  */
 @Entity(
     tableName = "oa_checkin_log",
@@ -53,5 +54,13 @@ data class OaCheckinLogEntity(
     @ColumnInfo(name = "longitude") val longitude: Double = 0.0,
     @ColumnInfo(name = "success") val success: Boolean = false,
     @ColumnInfo(name = "errcode") val errcode: String = "",
-    @ColumnInfo(name = "errmsg") val errmsg: String = ""
+    @ColumnInfo(name = "errmsg") val errmsg: String = "",
+    /** 首次提交给 OA 的时刻 */
+    @ColumnInfo(name = "submit_at") val submittedAt: Long = 0,
+    /** OA 回查确认成功的时刻 */
+    @ColumnInfo(name = "success_at") val successAt: Long = 0,
+    /** 打卡地点（围栏地址） */
+    @ColumnInfo(name = "address") val address: String = "",
+    /** OA 侧记录的打卡时间 HH:mm:ss */
+    @ColumnInfo(name = "oa_time") val oaTime: String = ""
 )

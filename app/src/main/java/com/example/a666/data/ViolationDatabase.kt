@@ -34,8 +34,9 @@ import com.example.a666.data.entity.ViolationUserEntity
  *  - v7 token_vault 加 note；
  *  - v8 violation_user 补 (community, building) 索引；
  *  - v9 OA 自动打卡三表（oa_user / oa_fence / oa_checkin_log）；
- *  - v10 移除 token_vault（Token 只在 user_token_all.db 里）。
- * 现存安装都是从 1.8.13 起步，库早就是 v9，故只保留 v9→v10 这一条收尾迁移；
+ *  - v10 移除 token_vault（Token 只在 user_token_all.db 里）；
+ *  - v11 oa_checkin_log 补 submit_at / success_at / address / oa_time（计划·提交·成功·地点）。
+ * 现存安装都是从 1.8.13 起步，库早就是 v9，故只保留 v9 之后的收尾迁移；
  * 低于 v9 的老库（1.8.12 及更早）不再支持。
  */
 @Database(
@@ -43,7 +44,7 @@ import com.example.a666.data.entity.ViolationUserEntity
         ViolationUserEntity::class, PlatformAccountEntity::class,
         OaUserEntity::class, OaFenceEntity::class, OaCheckinLogEntity::class
     ],
-    version = 10,
+    version = 11,
     exportSchema = false
 )
 abstract class ViolationDatabase : RoomDatabase() {
@@ -66,6 +67,16 @@ abstract class ViolationDatabase : RoomDatabase() {
             }
         }
 
+        /** v10 → v11：打卡记录补「提交时间 / 成功时间 / 地点 / OA 时间」四列，历史行取默认值 */
+        val MIGRATION_10_11 = object : Migration(10, 11) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `oa_checkin_log` ADD COLUMN `submit_at` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `oa_checkin_log` ADD COLUMN `success_at` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `oa_checkin_log` ADD COLUMN `address` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `oa_checkin_log` ADD COLUMN `oa_time` TEXT NOT NULL DEFAULT ''")
+            }
+        }
+
         @Volatile private var INSTANCE: ViolationDatabase? = null
 
         fun get(context: Context): ViolationDatabase =
@@ -75,7 +86,7 @@ abstract class ViolationDatabase : RoomDatabase() {
                 )
                     // 整库加密：口令来自 DbKey（每台设备一把本机密钥）
                     .openHelperFactory(DbKey.factory(context.applicationContext, DB_NAME))
-                    .addMigrations(MIGRATION_9_10)
+                    .addMigrations(MIGRATION_9_10, MIGRATION_10_11)
                     // OA / 热源 / 设置共用这个小库；独立线程池，在线查询跑批时不跟它排队
                     .setQueryExecutor(DbExecutors.query("violation", 2))
                     .setTransactionExecutor(DbExecutors.transaction("violation", 1))

@@ -292,21 +292,112 @@ object OaFenceStore {
     }.getOrDefault(emptyList())
 }
 
+/**
+ * 每个时段固定「一个围栏 + 一个点」。
+ *
+ * 口径：同一个时段不管重试几次，始终只在同一个围栏里的同一个点提交——不再每次换围栏换点。
+ * 抽一次就按日期 + 时段落盘（`oa_pin`），进程重启、闹钟重排都复用同一个点；
+ * 围栏被删/停用或点跑到围栏外时，才重新抽一个并覆盖。
+ */
+object OaPinStore {
+    private const val FILE = "oa_pin"
+
+    private fun sp(ctx: Context) = ctx.applicationContext.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+    private fun keyOf(date: String, index: Int) = "pin:$date:$index"
+
+    /** 本时段今天固定用的围栏与坐标 */
+    data class Pin(val fenceId: Long, val address: String, val point: OaPoint)
+
+    fun pinFor(ctx: Context, index: Int, fences: List<OaFence>): Pin? = synchronized(this) {
+        val date = OaTime.dateKey()
+        val key = keyOf(date, index)
+        val saved = sp(ctx).getString(key, null).orEmpty()
+        if (saved.isNotBlank()) {
+            val parts = saved.split('|')
+            if (parts.size == 3) {
+                val fenceId = parts[0].toLongOrNull() ?: 0L
+                val lat = parts[1].toDoubleOrNull()
+                val lon = parts[2].toDoubleOrNull()
+                val fence = fences.firstOrNull { it.id == fenceId && it.enabled && it.points.size >= 3 }
+                if (lat != null && lon != null && fence != null &&
+                    OaGeo.contains(OaPoint(lat, lon), fence.points)
+                ) {
+                    return@synchronized Pin(fence.id, fence.address, OaPoint(lat, lon))
+                }
+            }
+        }
+        // 没有可用存档：抽一个启用围栏 + 围栏内随机点，立刻落盘，后面所有重试都用它
+        val fence = fences.filter { it.enabled && it.points.size >= 3 }.randomOrNull()
+            ?: return@synchronized null
+        val point = OaGeo.randomPoint(fence.points) ?: return@synchronized null
+        sp(ctx).edit().putString(key, "${fence.id}|${point.lat}|${point.lon}").commit()
+        Pin(fence.id, fence.address, point)
+    }
+
+    /** 清掉非今天的固定点，库里只留当天 */
+    fun pruneOtherDays(ctx: Context) {
+        val p = sp(ctx)
+        val today = OaTime.dateKey()
+        val stale = p.all.keys.filter { it.startsWith("pin:") && !it.startsWith("pin:$today:") }
+        if (stale.isEmpty()) return
+        val e = p.edit()
+        stale.forEach { e.remove(it) }
+        e.commit()
+    }
+
+    /** 改时段 / 改围栏后作废今天的固定点，下一轮按新围栏重抽 */
+    fun clearToday(ctx: Context) {
+        val p = sp(ctx)
+        val today = OaTime.dateKey()
+        val e = p.edit()
+        p.all.keys.filter { it.startsWith("pin:$today:") }.forEach { e.remove(it) }
+        e.commit()
+    }
+}
+
 /** 执行记录（oa_checkin_log）。只保留当天：界面只看今天，跨天自动清空。 */
 object OaLogStore {
     suspend fun insert(ctx: Context, log: OaLog) = withContext(Dispatchers.IO) {
+        runCatching { ViolationDatabase.get(ctx).oaCheckinLogDao().insert(toEntity(log)) }
+        Unit
+    }
+
+    /**
+     * 写一次尝试的结果。唯一索引保证一个时段只有一行：
+     * - 这一行已经成功过：后面任何失败/重复成功都不覆盖（成功一次即止，界面与判重都以它为准）；
+     * - 这一行还没成功：合并写入，提交时刻取最早那次，地点/OA 时间沿用已有值。
+     */
+    suspend fun insertAttempt(ctx: Context, log: OaLog) = withContext(Dispatchers.IO) {
         runCatching {
-            ViolationDatabase.get(ctx).oaCheckinLogDao().insert(
-                OaCheckinLogEntity(
-                    accountId = log.accountId, date = log.date, windowIndex = log.windowIndex,
-                    plannedAt = log.plannedAt, firedAt = log.firedAt, fenceId = log.fenceId,
-                    latitude = log.latitude, longitude = log.longitude,
-                    success = log.success, errcode = log.errcode, errmsg = log.errmsg
-                )
+            val dao = ViolationDatabase.get(ctx).oaCheckinLogDao()
+            val old = dao.find(log.accountId, log.date, log.windowIndex)
+            if (old != null && old.success) return@runCatching
+            val merged = log.copy(
+                submittedAt = when {
+                    log.submittedAt > 0 && old != null && old.submittedAt in 1 until log.submittedAt ->
+                        old.submittedAt
+                    log.submittedAt > 0 -> log.submittedAt
+                    old != null -> old.submittedAt
+                    else -> 0L
+                },
+                successAt = if (log.success) log.successAt else 0L,
+                address = log.address.ifBlank { old?.address.orEmpty() },
+                oaTime = log.oaTime.ifBlank { old?.oaTime.orEmpty() },
+                plannedAt = if (log.plannedAt <= 0L && old != null) old.plannedAt else log.plannedAt
             )
+            dao.insert(toEntity(merged))
         }
         Unit
     }
+
+    private fun toEntity(l: OaLog) = OaCheckinLogEntity(
+        accountId = l.accountId, date = l.date, windowIndex = l.windowIndex,
+        plannedAt = l.plannedAt, firedAt = l.firedAt, fenceId = l.fenceId,
+        latitude = l.latitude, longitude = l.longitude,
+        success = l.success, errcode = l.errcode, errmsg = l.errmsg,
+        submittedAt = l.submittedAt, successAt = l.successAt,
+        address = l.address, oaTime = l.oaTime
+    )
 
     /** 当日记录：查询条件就带日期，跨天后旧记录自然不再出现。 */
     fun observeToday(ctx: Context, limit: Int = 30): Flow<List<OaLog>> =
@@ -336,7 +427,9 @@ object OaLogStore {
         id = e.id, accountId = e.accountId, date = e.date, windowIndex = e.windowIndex,
         plannedAt = e.plannedAt, firedAt = e.firedAt, fenceId = e.fenceId,
         latitude = e.latitude, longitude = e.longitude,
-        success = e.success, errcode = e.errcode, errmsg = e.errmsg
+        success = e.success, errcode = e.errcode, errmsg = e.errmsg,
+        submittedAt = e.submittedAt, successAt = e.successAt,
+        address = e.address, oaTime = e.oaTime
     )
 }
 
