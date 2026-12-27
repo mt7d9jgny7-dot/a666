@@ -63,8 +63,12 @@ object OaCheckJob {
         val now = System.currentTimeMillis()
         val today = OaTime.today()
         for (w in OaWindows.all(ctx)) {
+            val start = OaTime.start(today, w)
+            // 窗口还没开始就不是「漏打」：这一层原来只挡了「窗口已结束」，结果 15 分钟核对
+            // 会在上午就把下午、晚上的时段提前打掉（OA 对提前打卡是放行的）。
+            if (now < start - OaCheckinRunner.EARLY_GRACE_MS) continue
             val end = OaTime.end(today, w)
-            if (now > end + 90_000L) continue              // 窗口已结束，补也没用（OA 会拒）
+            if (now > end) continue                         // 窗口已结束，窗口外不打卡
             if (OaLogStore.hasSuccessToday(ctx, w.index)) continue
             val r = OaCheckinRunner.run(ctx, w.index, budgetMs = budgetMs)
             if (r.success) return w.index

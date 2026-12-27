@@ -32,6 +32,12 @@ object OaCheckinRunner {
     /** 手动测试没有时间窗，给 2 分钟上限，别让测试按钮在后台无限跑 */
     private const val MANUAL_RETRY_LIMIT_MS = 2 * 60_000L
 
+    /**
+     * 自动打卡的时间窗是闭区间 [时段开始, 时段结束]，早一秒、晚一秒都不打。
+     * 这里不留任何提前容差：口径就是「必须在规定时段内」。
+     */
+    const val EARLY_GRACE_MS = 0L
+
     /** 单次尝试的结果（成功 / 失败 + 错误码 + 文案） */
     private class Try(val ok: Boolean, val code: String, val msg: String)
 
@@ -56,11 +62,11 @@ object OaCheckinRunner {
                 else -> now
             }
 
-            // 重试截止时间：自动打卡到本时间窗结束（留 90 秒容差），手动测试 2 分钟；
-            // 传了 budgetMs 的再夹一层，保证补跑任务能在系统给的执行窗口内收尾
+            // 重试截止时间：自动打卡严格到本时段窗口结束（不留容差，窗口外一律不打）；
+            // 手动测试 2 分钟；传了 budgetMs 的再夹一层，保证补跑任务能在系统给的执行窗口内收尾
             var deadline =
                 if (!manual && windowIndex in OaWindows.all(ctx).indices) {
-                    OaTime.end(OaTime.today(), OaWindows.all(ctx)[windowIndex]) + 90_000L
+                    OaTime.end(OaTime.today(), OaWindows.all(ctx)[windowIndex])
                 } else {
                     now + MANUAL_RETRY_LIMIT_MS
                 }
@@ -87,7 +93,16 @@ object OaCheckinRunner {
                 return@withContext failWith(account.id, "没有启用的电子围栏", "NO_FENCE")
             }
             if (now > deadline && !manual) {
-                return@withContext failWith(account.id, "已超过本时间窗", "LATE")
+                return@withContext failWith(account.id, "已过本时段，窗口外不打卡", "LATE")
+            }
+            // 反过来也得拦：窗口还没开始就不是「漏打」，不能提前把卡打了。
+            // OA 服务端对提前打卡是放行的（check_in_able 仍为 1），漏了这一层就会出现
+            // 「13:05 的时段在 11:02 打成功」这种记录，一天看起来打了一堆、时间全乱。
+            if (!manual && windowIndex in OaWindows.all(ctx).indices) {
+                val start = OaTime.start(OaTime.today(), OaWindows.all(ctx)[windowIndex])
+                if (now < start - EARLY_GRACE_MS) {
+                    return@withContext failWith(account.id, "还没到本时段窗口", "EARLY")
+                }
             }
 
             // ── 重试循环：失败就换随机围栏 / 随机点，5 秒后再来，直到成功或用完时间窗 ──
@@ -160,7 +175,25 @@ object OaCheckinRunner {
                     )
                 )
 
-                if (t.ok) return@withContext OaRunResult(true, t.msg, t.code, "")
+                if (t.ok) {
+                    // 手动测试落在某个时段窗口内：这一下就是该时段的真实打卡，
+                    // 额外记一条挂到这个时段名下，自动打卡看到「已成功」就不会再来一次（成功一次即止）
+                    if (manual) {
+                        val at = System.currentTimeMillis()
+                        val hit = OaWindows.all(ctx).firstOrNull { w ->
+                            at in OaTime.start(OaTime.today(), w)..OaTime.end(OaTime.today(), w)
+                        }
+                        if (hit != null) {
+                            OaLogStore.insert(
+                                ctx, OaLog(
+                                    0, account.id, date, hit.index, planned, startedAt,
+                                    fenceId, point.lat, point.lon, true, t.code, t.msg
+                                )
+                            )
+                        }
+                    }
+                    return@withContext OaRunResult(true, t.msg, t.code, "")
+                }
 
                 lastMsg = t.msg
                 lastCode = t.code

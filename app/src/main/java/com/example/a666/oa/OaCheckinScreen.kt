@@ -143,9 +143,9 @@ fun OaCheckinScreen(nav: NavHostController) {
                         }) { Text(if (OaWindows.isCustom(ctx)) "自定义" else "改时段") }
                     }
                     Spacer(Modifier.height(4.dp))
-                    // 兜底说明：每个时段结束前 2 分钟会自己核一次，没打成/打失败都会当场再补一次
+                    // 口径说明：只在时段窗口内打，成功一次即止，窗口外一律不打
                     Text(
-                        "每个时段结束前 2 分钟自动核对一次，没打成或打失败会当场补打",
+                        "每个时段只在窗口内打卡，成功一次即止；窗口外（含提前）一律不打卡",
                         fontSize = 10.sp, color = MaterialTheme.colorScheme.outline
                     )
                     Spacer(Modifier.height(4.dp))
