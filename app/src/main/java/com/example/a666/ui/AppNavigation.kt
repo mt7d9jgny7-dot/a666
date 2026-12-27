@@ -104,6 +104,8 @@ fun AppNavigation(prefsManager: PrefsManager) {
             composable("import_owe") { ImportTaskScreen(nav, com.example.a666.excel.ImportMode.OWE) }
             composable("database_edit") { DatabaseEditScreen(nav) }
             composable("about") { AboutScreen(nav) }
+            // 崩溃记录：最后一次闪退的栈（真机不开 USB 调试也能取到），开发者及以上可见
+            composable("crash_log") { Gate(LicenseFeature.DEV_MODE, nav) { CrashLogScreen(nav) } }
             // 后台保活向导：系统开关 + 增强/高权限/高代价保活项，内测及以上可见
             composable("bg_guide") { Gate(LicenseFeature.BG_GUIDE, nav) { BackgroundGuideScreen(nav) } }
         composable("update") { UpdateScreen(nav) } // 在线更新（GitHub Releases）

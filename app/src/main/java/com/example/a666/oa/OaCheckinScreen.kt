@@ -39,7 +39,8 @@ fun OaCheckinScreen(nav: NavHostController) {
     var account by remember { mutableStateOf<OaAccountItem?>(null) }
     var fences by remember { mutableStateOf<List<OaFence>>(emptyList()) }
     var busy by remember { mutableStateOf(false) }
-    val logs by remember { OaLogStore.observeToday(ctx, 20) }.collectAsState(initial = emptyList())
+    var logs by remember { mutableStateOf<List<OaLog>>(emptyList()) }
+    var dbError by remember { mutableStateOf<String?>(null) }
     val today = OaTime.dateKey()
     // 四个时段可在弹窗里改，改完立刻按新时段重抽并重排闹钟
     var windows by remember { mutableStateOf(OaWindows.all(ctx)) }
@@ -50,6 +51,14 @@ fun OaCheckinScreen(nav: NavHostController) {
         fences = OaFenceStore.list(ctx)
         // 进页面先把前几天的记录清掉，只显示当天
         OaLogStore.pruneOtherDays(ctx)
+    }
+
+    // 打卡记录挪出组合期：开库是阻塞 IO（还是加密库），组合期做主线程会卡甚至崩
+    LaunchedEffect(today) {
+        OaLogStore.observeTodaySafe(ctx, 20).collect { list ->
+            logs = list
+            dbError = OaDbHealth.lastError
+        }
     }
 
     val allowed = OaDeviceCode.allowed(ctx)
@@ -81,6 +90,22 @@ fun OaCheckinScreen(nav: NavHostController) {
                     }
                 }
                 return@Column
+            }
+
+            // 本机加密库打不开：页面照常可用，只把原因写在这里（不再整页闪退）
+            dbError?.let { err ->
+                Card(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(14.dp)) {
+                        Text("本地打卡记录读不出来", fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                        Spacer(Modifier.height(4.dp))
+                        Text(err, fontSize = 10.5.sp, color = MaterialTheme.colorScheme.outline)
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            "定时提交本身不受影响；要彻底处理请到 设置 → 崩溃记录 复制这条错误。",
+                            fontSize = 10.5.sp, color = MaterialTheme.colorScheme.outline
+                        )
+                    }
+                }
             }
 
             Card(Modifier.fillMaxWidth()) {
@@ -350,7 +375,7 @@ fun OaCheckinScreen(nav: NavHostController) {
                 editWindows = false
                 Toast.makeText(ctx, "已恢复默认时段", Toast.LENGTH_SHORT).show()
             },
-            onSave = { list ->
+            onSave = { _ ->
                 OaPlanStore.clearPlans(ctx)
                 windows = OaWindows.all(ctx)
                 OaAlarmScheduler.scheduleAll(ctx)

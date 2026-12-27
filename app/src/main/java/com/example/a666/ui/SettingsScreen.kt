@@ -21,6 +21,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -51,6 +52,7 @@ fun SettingsScreen(
     prefs: PrefsManager
 ) {
     val scrollState = rememberScrollState()
+    val context = LocalContext.current
     val license by LicenseStore.state.collectAsStateWithLifecycle()
     val level = license.level
 
@@ -109,6 +111,12 @@ fun SettingsScreen(
                 PlatformAccountEntry { nav.navigate("platform_accounts") }
             }
 
+            // 崩溃记录（开发者及以上）：真机闪退的栈在这里看、复制、分享，不用连电脑
+            if (AccessPolicy.allows(level, LicenseFeature.DEV_MODE)) {
+                HorizontalDivider()
+                PlatformAccountEntry(title = "崩溃记录", summary = crashSummary(context)) { nav.navigate("crash_log") }
+            }
+
             Spacer(Modifier.height(8.dp))
         }
     }
@@ -139,18 +147,23 @@ private fun SecurityEntry(onClick: () -> Unit) {
     }
 }
 
-/** 设置页 → 平台账号管理 的入口行（放最下方） */@Composable
-private fun PlatformAccountEntry(onClick: () -> Unit) {
+/** 设置页 → 普通入口行（标题 + 一行说明 + 箭头）：平台账号管理 / 崩溃记录共用 */
+@Composable
+private fun PlatformAccountEntry(
+    title: String = "平台账号管理",
+    summary: String = "录入并选择「智慧供热管理」「全网平衡」平台的登录账号，密码加密存储",
+    onClick: () -> Unit
+) {
     Card(Modifier.fillMaxWidth()) {
         Row(
             Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 14.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Column(Modifier.weight(1f)) {
-                Text("平台账号管理", fontSize = 15.sp)
+                Text(title, fontSize = 15.sp)
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    "录入并选择「智慧供热管理」「全网平衡」平台的登录账号，密码加密存储",
+                    summary,
                     fontSize = 11.sp, color = MaterialTheme.colorScheme.outline
                 )
             }
@@ -161,6 +174,11 @@ private fun PlatformAccountEntry(onClick: () -> Unit) {
         }
     }
 }
+
+/** 崩溃记录入口的副标题：有记录就直接说出来，没记录也讲清这页是干什么的 */
+private fun crashSummary(ctx: android.content.Context): String =
+    if (com.example.a666.security.CrashLog.has(ctx)) "有一次闪退记录 · 点此查看崩溃栈"
+    else "最近没有闪退 · 闪退的栈会显示在这里"
 
 @Composable
 private fun DisplaySettingsEntry(prefs: PrefsManager, onClick: () -> Unit) {

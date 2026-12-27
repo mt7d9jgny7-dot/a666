@@ -8,12 +8,29 @@ import com.example.a666.data.entity.OaFenceEntity
 import com.example.a666.data.entity.OaUserEntity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.time.LocalDate
 import java.util.Random
+
+/** 本机加密库打不开时，最后的错误摘要（页面据此给用户一句话，不再闪退）。 */
+object OaDbHealth {
+    @Volatile
+    var lastError: String? = null
+        private set
+
+    fun record(e: Throwable) {
+        lastError = "${e.javaClass.simpleName}: ${e.message}".take(300)
+    }
+
+    fun clear() {
+        lastError = null
+    }
+}
 
 /** 自动打卡总开关。 */
 object OaPrefs {
@@ -403,6 +420,26 @@ object OaLogStore {
     fun observeToday(ctx: Context, limit: Int = 30): Flow<List<OaLog>> =
         ViolationDatabase.get(ctx).oaCheckinLogDao().observeByDate(OaTime.dateKey(), limit)
             .map { rows -> rows.map(::toLog) }
+
+    /**
+     * 页面专用版：开库失败 / 查询失败都不抛，改成空列表 + 记一条 [OaDbHealth.lastError]。
+     *
+     * 本库是加密库（口令来自 Keystore），真机上「设备密钥失效、库文件损坏、迁移链对不上」
+     * 都会让开库直接抛。其它页面早就各自 runCatching 吞掉了，只有「OA 自动打卡」原来在
+     * Compose 组合期同步开库，于是整页闪退——这里补上兜底：页面照常渲染，只是打卡记录空着，
+     * 顶部把原因写成一行字给用户看。
+     */
+    fun observeTodaySafe(ctx: Context, limit: Int = 30): Flow<List<OaLog>> = flow {
+        val src = runCatching { observeToday(ctx, limit) }.getOrElse { e ->
+            OaDbHealth.record(e)
+            emit(emptyList())
+            return@flow
+        }
+        src.catch { e ->
+            OaDbHealth.record(e)
+            emit(emptyList())
+        }.collect { emit(it) }
+    }
 
     /** 这一天这个时段是否已经成功打过：兜底核对据此决定要不要补一次 */
     suspend fun hasSuccessToday(ctx: Context, windowIndex: Int): Boolean = withContext(Dispatchers.IO) {

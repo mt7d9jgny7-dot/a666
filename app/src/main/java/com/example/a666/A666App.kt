@@ -42,6 +42,9 @@ class A666App : Application() {
     override fun onCreate() {
         super.onCreate()
         INSTANCE = this
+        // 崩溃落盘要最先装：后面这些初始化任何一步抛异常，也要能在应用内看到栈
+        runCatching { com.example.a666.security.CrashLog.install(this) }
+            .onFailure { Log.w("A666App", "崩溃抓取安装失败", it) }
         // 授权镜像先于开发者初始化：非开发者级别不排 OA/脚本闹钟
         runCatching { com.example.a666.license.LicenseStore.bootstrap(this) }
             .onFailure { Log.e("A666App", "授权镜像读取失败", it) }
