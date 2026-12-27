@@ -88,8 +88,6 @@ object WhCrypto {
         return deviceKeyCache
     }
 
-    /** 是否已经切到「按设备派生」 */
-    val deviceDerived: Boolean get() = currentKey() != null
 
     // ───────────────── 字段级加密 ─────────────────
 
@@ -170,6 +168,4 @@ object WhCrypto {
         return hex.toString()
     }
 
-    /** 给界面/日志看的密钥指纹，确认各库用的是同一套派生参数 */
-    fun keyFingerprint(): String = FieldKeys.fingerprint()
 }

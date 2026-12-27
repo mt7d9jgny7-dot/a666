@@ -32,7 +32,9 @@ import com.example.a666.data.Sec
 @Entity(
     tableName = "user_info",
     // season 上前缀索引：本季欠费 / 本季未查 / 禁缴这类「状态码前缀」查询原来是 substr() 全表扫，
-    // 全网库三万行时每次都要把整表过一遍；改成 `season LIKE 'xx%'` + 前缀索引后走区间扫描。
+    // 全网库三万行时每次都要把整表过一遍。注意 SQLite 的 LIKE 只能命中 NOCASE 索引，BINARY 索引下
+    // `season LIKE 'xx%'` 仍然是整段索引扫；所以 DAO 里统一写成 `season >= 'xx' AND season < 'xy'`
+    // 的半开区间，执行计划是 SEARCH ... USING INDEX (范围定位)。
     indices = [Index("h_comm", "h_bld"), Index("h_card"), Index("season")]
 )
 data class UserInfoEntity(
@@ -104,19 +106,12 @@ data class UserInfoEntity(
     val cardNo: String get() = pCard ?: Sec.dec(cCard).also { pCard = it }
     val roomId: String get() = pRoomId ?: Sec.dec(cRoomId).also { pRoomId = it }
     val note: String get() = pNote ?: Sec.dec(cNote).also { pNote = it }
-    val curStatusText: String get() = pCurStatus ?: Sec.dec(curStatus).also { pCurStatus = it }
-    val curPayDateText: String get() = pCurPayDate ?: Sec.dec(curPayDate).also { pCurPayDate = it }
-    val lastStatusText: String get() = pLastStatus ?: Sec.dec(lastStatus).also { pLastStatus = it }
-    val lastPayDateText: String get() = pLastPayDate ?: Sec.dec(lastPayDate).also { pLastPayDate = it }
     val queryNote: String get() = pQNote ?: Sec.dec(qNote).also { pQNote = it }
 
     /** 本季状态码：00 已缴 / 01 未缴 / 10 禁止 / 11 未查 */
     val stateCode: String get() = com.example.a666.data.SeasonStack.code(season)
     val checked: Boolean get() = com.example.a666.data.SeasonStack.isChecked(season)
-    val stateText: String get() = com.example.a666.data.SeasonStack.statusText(season)
 
-    /** 配上一个合法 season（构造/迁移时用） */
-    fun withSeason(value: String): UserInfoEntity = copy(season = com.example.a666.data.SeasonStack.normalize(value))
 
     companion object {
         fun of(

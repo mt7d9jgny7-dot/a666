@@ -127,7 +127,4 @@ object SeasonNamer {
         return if (off in 1 until 30) off else null
     }
 
-    /** 偏移 → 季标签 */
-    fun labelAt(fromTop: Int, currentStartYear: Int?): String =
-        if (currentStartYear == null) "" else labelOf(currentStartYear - fromTop)
 }

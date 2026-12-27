@@ -253,12 +253,4 @@ object Updater {
         }.getOrDefault(false)
     }
 
-    /** 清掉已下载但校验不过的旧包，下次重新下 */
-    fun clearCache(ctx: Context, version: String? = null) {
-        val dir = File(ctx.cacheDir, "update")
-        if (!dir.isDirectory) return
-        dir.listFiles()?.forEach { f ->
-            if (version == null || f.name.contains(version)) f.delete()
-        }
-    }
 }

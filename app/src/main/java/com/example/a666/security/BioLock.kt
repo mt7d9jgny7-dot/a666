@@ -119,9 +119,6 @@ object BioKey {
         false
     }
 
-    /** 密钥是否已被系统作废（新录指纹 / 关掉全部生物识别） */
-    fun invalidatedByEnrollment(e: Throwable?): Boolean =
-        e is KeyPermanentlyInvalidatedException || (e?.cause is KeyPermanentlyInvalidatedException)
 }
 
 /**

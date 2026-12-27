@@ -41,14 +41,6 @@ object DevCfg {
     fun enabled(ctx: Context): Boolean = p(ctx).getBoolean(K_ENABLED, false)
     fun setEnabled(ctx: Context, on: Boolean) = p(ctx).edit().putBoolean(K_ENABLED, on).apply()
 
-    fun allowScreenCapture(ctx: Context): Boolean = p(ctx).getBoolean(K_SHOT, false)
-    fun setAllowScreenCapture(ctx: Context, on: Boolean) =
-        p(ctx).edit().putBoolean(K_SHOT, on).apply()
-
-    fun allowScreenRecord(ctx: Context): Boolean = p(ctx).getBoolean(K_REC, false)
-    fun setAllowScreenRecord(ctx: Context, on: Boolean) =
-        p(ctx).edit().putBoolean(K_REC, on).apply()
-
     /** 合并后的单一开关：截屏与录屏一起放开 / 一起禁止 */
     fun allowScreenBoth(ctx: Context): Boolean =
         p(ctx).getBoolean(K_SHOT, false) || p(ctx).getBoolean(K_REC, false)

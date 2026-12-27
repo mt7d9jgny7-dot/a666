@@ -255,10 +255,4 @@ object MockOverlay {
             return true
         }
     }
-
-    /** 业务侧关掉悬浮按钮时调用；Activity 不必参与 */
-    fun attachIfEnabled(activity: Activity) {
-        val c = activity.applicationContext
-        if (MockStore.overlayCache(c) && canDraw(c) && !showing) show(c)
-    }
 }

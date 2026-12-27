@@ -303,11 +303,4 @@ object MockEngine {
         }
     }
 
-    /** 粗判：注入的位置和手机真实位置差多远（用来提示"看着没变"其实是缓存） */
-    fun driftMeters(ctx: Context, lat: Double, lon: Double): Double? {
-        val lm = runCatching { ctx.getSystemService(LocationManager::class.java) }.getOrNull() ?: return null
-        val real = runCatching { lm.getLastKnownLocation("gps") }.getOrNull() ?: return null
-        if (abs(real.latitude) < 0.0001 && abs(real.longitude) < 0.0001) return null
-        return Geo.distance(real.latitude, real.longitude, lat, lon)
-    }
 }

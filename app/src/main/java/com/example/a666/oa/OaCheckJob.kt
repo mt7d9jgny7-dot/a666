@@ -70,6 +70,11 @@ object OaCheckJob {
             val end = OaTime.end(today, w)
             if (now > end) continue                         // 窗口已结束，窗口外不打卡
             if (OaLogStore.hasSuccessToday(ctx, w.index)) continue
+            // 1.9.39：到计划时刻才补跑。计划时刻是当天在窗口内随机抽的（OaPlanStore 落盘，重启不重抽），
+            // 15 分钟核对若恰好在「窗口开始 ~ 计划时刻」之间醒来，原来会当场打卡——等于把随机时间
+            // 拉回到窗口起点，每天打卡时间都贴着窗口开始。没到计划时刻就继续交给主闹钟。
+            val planned = OaPlanStore.today(ctx).times.getOrNull(w.index) ?: 0L
+            if (planned > 0L && now < planned) continue
             val r = OaCheckinRunner.run(ctx, w.index, budgetMs = budgetMs)
             if (r.success) return w.index
             // 这个时段已经有别的路径在跑（闹钟那一路刚触发），本轮不再插手

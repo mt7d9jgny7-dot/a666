@@ -50,8 +50,6 @@ object Fmt {
     /** 2026-12-13 17:19:03（违规记录等要存库的时间） */
     fun fullTime(millis: Long): String = FULL_TIME.format(local(millis))
 
-    /** 2026年12月13日（导入时填的「今天」） */
-    fun todayCn(millis: Long = System.currentTimeMillis()): String = CN_DATE.format(local(millis))
 
     /** #A1B2C3 */
     fun hex(argb: Int): String = String.format(Locale.US, "#%06X", argb and 0xFFFFFF)
@@ -72,10 +70,6 @@ object Fmt {
             .atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
     }.getOrNull()
 
-    /** `Fri, 12 Dec 2026 09:19:03 GMT` → 毫秒；解析不了返回 null */
-    fun parseRfc1123(s: String): Long? = runCatching {
-        ZonedDateTime.parse(s, PARSE_RFC1123).toInstant().toEpochMilli()
-    }.getOrNull()
 
     private fun local(millis: Long) = Instant.ofEpochMilli(millis).atZone(ZoneId.systemDefault())
 }

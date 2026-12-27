@@ -37,8 +37,6 @@ abstract class WhHeatingDatabase : RoomDatabase() {
         /** 物化库文件名（单库后固定，不再跟「选中的用户库」走） */
         const val DB_NAME = "wh_heating.db"
 
-        fun dbNameOf(@Suppress("UNUSED_PARAMETER") context: Context): String = DB_NAME
-
         /** 界面展示用的中文名 */
         fun aliasNow(@Suppress("UNUSED_PARAMETER") context: Context): String = "部门物化"
 

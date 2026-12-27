@@ -103,70 +103,6 @@ class ExcelParser {
         )
     }
 
-    // ── 旧路径（当天缴费导入）用到的整表读取 ───────────────────────────────
-
-    data class RowData(val rowNum: Int, val cells: Map<Int, String>)
-
-    /** 整表读进内存（当天缴费/退费表一般只有几百行），解析走同一个 [XlsStreamScanner] */
-    fun readExcelToMap(
-        file: File,
-        sheetFilter: ((String) -> Boolean)? = null
-    ): Map<String, List<RowData>> {
-        var names: List<String> = emptyList()
-        val map = LinkedHashMap<String, MutableList<RowData>>()
-        try {
-            XlsStreamScanner(file).scan(
-                onNames = { list ->
-                    names = list
-                    for (n in list) if (sheetFilter == null || sheetFilter(n)) map.getOrPut(n) { mutableListOf() }
-                },
-                wantSheet = { sheet -> sheetFilter == null || sheetFilter(sheet.name) },
-                onRow = { index, row, cells ->
-                    val sheetName = names.getOrNull(index) ?: return@scan
-                    val rows = map[sheetName] ?: return@scan
-                    val cellsMap = LinkedHashMap<Int, String>(cells.size * 2)
-                    for (i in cells.indices) {
-                        val v = cells[i]
-                        if (v.isNotEmpty()) cellsMap[i] = v
-                    }
-                    if (cellsMap.isNotEmpty()) rows.add(RowData(row, cellsMap))
-                }
-            )
-        } catch (e: Exception) {
-            throw IllegalStateException("读取失败：请确保文件是真正的 .xls 格式（Excel 97-2003），且没有损坏。")
-        }
-        return map
-    }
-
-    fun parsePaidOrRefundSheet(rows: List<RowData>): List<ExcelPaidRow> {
-        if (rows.isEmpty()) return emptyList()
-        val header = rows.first().cells
-        val col = columnsOf(Array(header.keys.max() + 1) { header[it] ?: "" })
-        val knownCols = setOf(col.community, col.building, col.room, col.unit, col.floor, col.roomNo, col.card, col.date)
-            .filter { it != -1 }.toSet()
-        val list = mutableListOf<ExcelPaidRow>()
-        for (row in rows) {
-            if (row.rowNum == 0) continue
-            val c = row.cells
-            fun at(idx: Int) = if (idx >= 0) c[idx] ?: "" else ""
-            val cardNo = formatCardNo(at(col.card))
-            if (cardNo.isBlank()) continue
-            val isRefund = c.any { (idx, value) ->
-                idx !in knownCols && (value.contains("关") || value.contains("退费"))
-            }
-            list.add(
-                ExcelPaidRow(
-                    community = at(col.community), building = at(col.building),
-                    unit = (if (col.unit >= 0) cellNorm(at(col.unit)) else "").replace("单元", "").trim(),
-                    floor = if (col.floor >= 0) cellNorm(at(col.floor)) else "",
-                    roomNo = if (col.roomNo >= 0) cellNorm(at(col.roomNo)) else "",
-                    cardNo = cardNo, date = at(col.date), isRefund = isRefund
-                )
-            )
-        }
-        return list
-    }
-
     /**
      * 把用户选的文件复制到应用缓存。
      *
@@ -226,17 +162,6 @@ class ExcelParser {
     private fun errMsg(way: String, e: Throwable) = when (e) {
         is SecurityException -> "没有读取该文件的权限"
         else -> "$way 读取失败：${e.message ?: e.javaClass.simpleName}"
-    }
-
-    /** 文件名 + 大小，出错提示里带上便于核对 */
-    fun describeUri(context: Context, uri: Uri): String {
-        val name = runCatching {
-            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
-                ?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
-        }.getOrNull()
-        val size = querySize(context.contentResolver, uri)
-        val sizeText = if (size > 0) String.format("%.1f MB", size / 1048576.0) else "大小未知"
-        return "${name ?: "所选文件"}（$sizeText）"
     }
 
     private fun querySize(cr: ContentResolver, uri: Uri): Long = runCatching {

@@ -290,21 +290,6 @@ object DbRekey {
         false
     }
 
-    private fun integrityOk(file: File, key: ByteArray): Boolean = try {
-        val db = SQLiteDatabase.openDatabase(
-            file.absolutePath, key, null, SQLiteDatabase.OPEN_READWRITE,
-            null
-        )
-        val badRows = try {
-            db.rawQuery("PRAGMA cipher_integrity_check", null).use { it.count }
-        } finally {
-            db.close()
-        }
-        badRows == 0
-    } catch (e: Throwable) {
-        false
-    }
-
 
     /** 文件头是不是明文 SQLite（密文库的头 16 字节是随机 salt） */
     private fun isPlainHeader(file: File): Boolean {

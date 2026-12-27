@@ -23,8 +23,6 @@ object PlatformAccountStore {
     /** 全网类平台账号（先只做归档管理，业务侧用到时按同一套接口取） */
     const val ALL_NET = "全网"
 
-    /** 两个平台的展示顺序 */
-    val PLATFORMS = listOf(ROOM, ALL_NET)
 
     /** Keystore 不可用时的明文兜底前缀（解密时按前缀区分，正常情况永远走加密分支） */
     private const val PLAIN_PREFIX = "p:"
@@ -63,9 +61,6 @@ object PlatformAccountStore {
         currentRow(ctx, platform)?.let { Item(it.id, it.username.trim(), it.updatedAt) }
     }
 
-    /** 当前选中的账号名（只给界面显示用，拿不到给空串） */
-    suspend fun selectedUsername(ctx: Context, platform: String = ROOM): String =
-        currentItem(ctx, platform)?.username.orEmpty()
 
     /**
      * 取「当前选择」的那一行：先按 prefs 里的 id 找，找不到（被删了 / 没存过）退回最近录入的一组，

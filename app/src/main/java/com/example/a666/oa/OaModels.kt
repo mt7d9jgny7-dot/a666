@@ -177,7 +177,6 @@ data class OaLog(
     val oaTime: String = ""
 ) {
     val plannedText: String get() = OaTime.format(plannedAt)
-    val firedText: String get() = if (firedAt > 0) OaTime.format(firedAt) else "—"
     val submittedText: String get() = if (submittedAt > 0) OaTime.format(submittedAt) else "—"
     val successText: String get() = if (successAt > 0) OaTime.format(successAt) else "—"
 }
@@ -202,10 +201,7 @@ object OaTime {
 
     /** 当天分钟数：用来比较起止先后 */
     fun minutes(w: OaWindow): Int = w.startHour * 60 + w.startMinute
-    fun endMinutes(w: OaWindow): Int = w.endHour * 60 + w.endMinute
 
-    fun startText(w: OaWindow): String = OaWindows.hhmm(w.startHour, w.startMinute)
-    fun endText(w: OaWindow): String = OaWindows.hhmm(w.endHour, w.endMinute)
 
     fun windowText(w: OaWindow): String = "%02d:%02d–%02d:%02d".format(
         w.startHour, w.startMinute, w.endHour, w.endMinute

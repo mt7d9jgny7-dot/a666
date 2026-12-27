@@ -4,6 +4,9 @@ import android.content.Context
 import com.example.a666.dev.applyScreenFlag
 import com.example.a666.dev.mock.MockService
 import com.example.a666.oa.OaAlarmScheduler
+import com.example.a666.oa.OaHoldService
+import com.example.a666.oa.OaOutingScheduler
+import com.example.a666.oa.OaPersistService
 import com.example.a666.script.ScriptScheduler
 import com.example.a666.script.ScriptStore
 
@@ -27,8 +30,15 @@ object LicenseEnforcer {
     fun apply(ctx: Context, oldLevel: LicenseLevel, newLevel: LicenseLevel) {
         if (!AccessPolicy.allows(newLevel, LicenseFeature.LAB_OA)) {
             runCatching { OaAlarmScheduler.cancelAll(ctx) }
+            // 1.9.39：外出单闹钟与「窗口内常驻」服务也是 LAB_OA 能力，降级时原来没一起收口——
+            // 闹钟还留在系统里（到点被 Receiver 的级别判断拦下），常驻服务则一直占着通知栏到窗口结束。
+            runCatching { OaOutingScheduler.cancelAll(ctx) }
+            runCatching { OaHoldService.stop(ctx) }
+            runCatching { OaPersistService.stop(ctx) }
         } else {
             runCatching { OaAlarmScheduler.scheduleAll(ctx) }
+            runCatching { OaOutingScheduler.scheduleAll(ctx) }
+            runCatching { OaPersistService.start(ctx) }
         }
 
         if (!AccessPolicy.allows(newLevel, LicenseFeature.LAB_SCRIPT)) {

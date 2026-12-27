@@ -37,8 +37,6 @@ object UpdateCenter {
     private val _state = MutableStateFlow<State>(State.Idle)
     val state = _state.asStateFlow()
 
-    fun isBusy(): Boolean = running.get()
-
     fun check() {
         if (!running.compareAndSet(false, true)) return
         _state.value = State.Checking

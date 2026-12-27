@@ -27,15 +27,9 @@ object DbTarget {
 
     fun now(@Suppress("UNUSED_PARAMETER") ctx: Context): Kind = Kind.DEPT
 
-    /** 保留闸门接口：单库后没有可切的目标，这里永远为 false */
-    var busyGuard: () -> Boolean = { false }
-
-    fun switchTo(@Suppress("UNUSED_PARAMETER") ctx: Context, @Suppress("UNUSED_PARAMETER") kind: Kind): Boolean = true
 
     fun dbName(@Suppress("UNUSED_PARAMETER") ctx: Context): String = Kind.DEPT.dbName
 
     fun whName(@Suppress("UNUSED_PARAMETER") ctx: Context): String = Kind.DEPT.whName
 
-    /** 界面展示用的当前库中文名 */
-    fun titleNow(@Suppress("UNUSED_PARAMETER") ctx: Context): String = Kind.DEPT.title
 }

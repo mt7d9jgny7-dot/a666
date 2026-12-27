@@ -26,12 +26,6 @@ import javax.crypto.spec.OAEPParameterSpec
 import javax.crypto.spec.PSource
 import javax.crypto.spec.SecretKeySpec
 
-data class EciesData(
-    val ephemeralPublic: ByteArray,
-    val nonce: ByteArray,
-    val cipher: ByteArray
-)
-
 data class AesData(val nonce: ByteArray, val cipher: ByteArray)
 
 /**
@@ -146,8 +140,6 @@ object LicenseCrypto {
     fun privateKey(pkcs8: ByteArray): PrivateKey =
         KeyFactory.getInstance("EC").generatePrivate(PKCS8EncodedKeySpec(pkcs8))
 
-    fun privateKeyB64(b64: String): PrivateKey = privateKey(stdDecoder.decode(b64))
-
     fun newKeyPair(): KeyPair =
         KeyPairGenerator.getInstance("EC")
             .apply { initialize(ECGenParameterSpec("secp256r1")) }
@@ -179,33 +171,6 @@ object LicenseCrypto {
         return ka.generateSecret()
     }
 
-    fun eciesEncrypt(
-        recipient: PublicKey,
-        plain: ByteArray,
-        aad: ByteArray,
-        info: ByteArray
-    ): EciesData {
-        val ephemeral = newKeyPair()
-        val epk = encodePoint(ephemeral.public)
-        val secret = sharedSecret(ephemeral.private, recipient)
-        val key = hkdf(secret, sha256(epk), info, 32)
-        val data = aesGcmEncrypt(key, plain, aad)
-        return EciesData(epk, data.nonce, data.cipher)
-    }
-
-    fun eciesDecrypt(
-        recipientPrivate: PrivateKey,
-        ephemeralPublic: ByteArray,
-        nonce: ByteArray,
-        cipherBytes: ByteArray,
-        aad: ByteArray,
-        info: ByteArray
-    ): ByteArray {
-        val secret = sharedSecret(recipientPrivate, decodePoint(ephemeralPublic))
-        val key = hkdf(secret, sha256(ephemeralPublic), info, 32)
-        return aesGcmDecrypt(key, nonce, cipherBytes, aad)
-    }
-
     fun sign(privateKey: PrivateKey, data: ByteArray): ByteArray =
         Signature.getInstance("SHA256withECDSA").run {
             initSign(privateKey)
@@ -228,7 +193,6 @@ object LicenseCrypto {
     fun b64u(data: ByteArray): String = urlEncoder.encodeToString(data)
     fun unb64u(text: String): ByteArray = urlDecoder.decode(text)
     fun b64(data: ByteArray): String = stdEncoder.encodeToString(data)
-    fun unb64(text: String): ByteArray = stdDecoder.decode(text)
 
     private fun fixed32(v: BigInteger): ByteArray {
         val raw = v.toByteArray()

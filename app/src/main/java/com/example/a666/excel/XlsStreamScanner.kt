@@ -659,5 +659,4 @@ private object Ole2 {
         (d[at].toLong() and 0xFF) or ((d[at + 1].toLong() and 0xFF) shl 8) or
             ((d[at + 2].toLong() and 0xFF) shl 16) or ((d[at + 3].toLong() and 0xFF) shl 24)
 
-    private fun le64(d: ByteArray, at: Int): Long = le32(d, at) or (le32(d, at + 4) shl 32)
 }

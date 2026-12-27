@@ -10,9 +10,3 @@ data class ExcelOweRow(
     var community: String, var building: String, var unit: String, var floor: String,
     var roomNo: String, var cardNo: String, var status: String, var payDate: String
 )
-
-data class ExcelPaidRow(
-    val community: String, val building: String, val unit: String, val floor: String,
-    val roomNo: String, val cardNo: String, val date: String,
-    val isRefund: Boolean = false
-)

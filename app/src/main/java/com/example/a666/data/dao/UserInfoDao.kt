@@ -228,7 +228,7 @@ interface UserInfoDao {
     suspend fun rolloverAllRaw()
 
     /** 名单：本季未缴（含禁止缴费）= 当季欠费名单 */
-    @Query("SELECT c_card AS v FROM user_info WHERE (season LIKE '01%' OR season LIKE '10%')")
+    @Query("SELECT c_card AS v FROM user_info WHERE ((season >= '01' AND season < '02') OR (season >= '10' AND season < '11'))")
     suspend fun curUnpaidCardNosRaw(): List<CipherCell>
 
     /** 名单：上一季未缴 = 上年欠费名单 */
@@ -238,46 +238,24 @@ interface UserInfoDao {
     @Query("SELECT c_card AS v FROM user_info")
     suspend fun allCardNosRaw(): List<CipherCell>
 
-    @Query("SELECT COUNT(*) FROM user_info WHERE h_card = :hCard AND (season LIKE '01%' OR season LIKE '10%')")
+    @Query("SELECT COUNT(*) FROM user_info WHERE h_card = :hCard AND ((season >= '01' AND season < '02') OR (season >= '10' AND season < '11'))")
     suspend fun countUnpaidRaw(hCard: String): Int
 
     @Query("SELECT COUNT(*) FROM user_info WHERE h_card = :hCard AND substr(season, 31, 1) = '1'")
     suspend fun countLastUnpaidRaw(hCard: String): Int
 
-    @Query("SELECT c_card AS v FROM user_info WHERE h_card IN (:hCards) AND (season LIKE '01%' OR season LIKE '10%')")
-    suspend fun unpaidCardsInRaw(hCards: List<String>): List<CipherCell>
-
-    @Query("SELECT c_card AS v FROM user_info WHERE h_card IN (:hCards) AND substr(season, 31, 1) = '1'")
-    suspend fun lastUnpaidCardsInRaw(hCards: List<String>): List<CipherCell>
-
-    @Query("SELECT * FROM user_info WHERE h_comm = :hComm AND h_bld = :hBld AND (season LIKE '01%' OR season LIKE '10%')")
-    fun observeUnpaidByBuildingRaw(hComm: String, hBld: String): Flow<List<UserInfoEntity>>
-
-    @Query("SELECT * FROM user_info WHERE h_comm = :hComm AND h_bld = :hBld AND substr(season, 31, 1) = '1'")
-    fun observeLastUnpaidByBuildingRaw(hComm: String, hBld: String): Flow<List<UserInfoEntity>>
-
-    /** 禁止缴费（状态码 10）的卡号：矩阵在房间号后打「[禁]」 */
-    @Query("SELECT c_card AS v FROM user_info WHERE h_comm = :hComm AND h_bld = :hBld AND season LIKE '10%'")
-    fun observeForbiddenInBuildingRaw(hComm: String, hBld: String): Flow<List<CipherCell>>
-
-    @Query("SELECT COUNT(*) FROM user_info WHERE (season LIKE '01%' OR season LIKE '10%')")
+    @Query("SELECT COUNT(*) FROM user_info WHERE ((season >= '01' AND season < '02') OR (season >= '10' AND season < '11'))")
     suspend fun countUnpaid(): Int
 
-    @Query("SELECT COUNT(*) FROM user_info WHERE season LIKE '11%'")
-    suspend fun countUnchecked(): Int
-
     /** 待查：本季尚未查询的户（替代原来的 owe_current 待查队列） */
-    @Query("SELECT * FROM user_info WHERE season LIKE '11%'")
+    @Query("SELECT * FROM user_info WHERE (season >= '11' AND season < '12')")
     suspend fun uncheckedAllRaw(): List<UserInfoEntity>
 
-    @Query("SELECT * FROM user_info WHERE season LIKE '11%' AND h_comm IN (:hComms)")
+    @Query("SELECT * FROM user_info WHERE (season >= '11' AND season < '12') AND h_comm IN (:hComms)")
     suspend fun uncheckedInRaw(hComms: List<String>): List<UserInfoEntity>
 
-    @Query("SELECT * FROM user_info WHERE season LIKE '11%' AND h_comm IN (:hComms) AND h_bld IN (:hBlds)")
+    @Query("SELECT * FROM user_info WHERE (season >= '11' AND season < '12') AND h_comm IN (:hComms) AND h_bld IN (:hBlds)")
     suspend fun uncheckedInBldsRaw(hComms: List<String>, hBlds: List<String>): List<UserInfoEntity>
-
-    @Query("SELECT * FROM user_info WHERE (season LIKE '01%' OR season LIKE '10%')")
-    fun observeUnpaidAll(): Flow<List<UserInfoEntity>>
 
     // ── 明文接口 ───────────────────────────────────────────────────────
     /** 写一户本季查询结论：[code] ∈ 00/01/10，本季位自动按状态码推 */
@@ -313,26 +291,5 @@ interface UserInfoDao {
 
     suspend fun countUnpaid(cardNo: String): Int = countUnpaidRaw(Sec.loc(cardNo))
 
-    suspend fun countLastUnpaid(cardNo: String): Int = countLastUnpaidRaw(Sec.loc(cardNo))
 
-    suspend fun observeUnpaidByBuilding(community: String, building: String): Flow<List<UserInfoEntity>> =
-        observeUnpaidByBuildingRaw(Sec.loc(community), Sec.loc(building))
-
-    suspend fun observeLastUnpaidByBuilding(community: String, building: String): Flow<List<UserInfoEntity>> =
-        observeLastUnpaidByBuildingRaw(Sec.loc(community), Sec.loc(building))
-
-    fun observeForbiddenInBuilding(community: String, building: String): Flow<List<String>> =
-        observeForbiddenInBuildingRaw(Sec.loc(community), Sec.loc(building)).map { cells -> cells.map { Sec.dec(it.v) } }
-
-    /** 待查户（按查询范围）：null 的小区/楼栋表示不限 */
-    suspend fun unchecked(communities: List<String>?, buildings: List<String>?): List<UserInfoEntity> {
-        val hc = communities?.let { Sec.locList(it).filter { h -> h.isNotEmpty() } }
-        val hb = buildings?.let { Sec.locList(it).filter { h -> h.isNotEmpty() } }
-        return when {
-            hc == null -> uncheckedAllRaw()
-            hb == null -> uncheckedInRaw(hc)
-            hb.isEmpty() || hc.isEmpty() -> emptyList()
-            else -> uncheckedInBldsRaw(hc, hb)
-        }
-    }
 }

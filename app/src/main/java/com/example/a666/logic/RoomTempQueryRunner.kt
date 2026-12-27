@@ -3,7 +3,10 @@ package com.example.a666.logic
 import android.content.Context
 import com.example.a666.data.AppDatabase
 import com.example.a666.data.RtisDatabase
+import com.example.a666.license.AccessPolicy
+import com.example.a666.license.LicenseStore
 import com.example.a666.network.OpengisClient
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -63,6 +66,13 @@ object RoomTempQueryRunner {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var job: Job? = null
 
+    /**
+     * 登录 / 查询的抢占闸（1.9.39）：原来是 `if (_running.value) return; _running.value = true`，
+     * 「判断 + 占位」不是原子的，两个入口（比如进页面自动登录还没结束就点了查询）会各起一个
+     * 协程、共用同一个 [job] 字段——后起的把前一个的引用覆盖掉，前一个还在跑却再也停不下来。
+     */
+    private val gate = AtomicBoolean(false)
+
     private val _state = MutableStateFlow(State())
     val state: StateFlow<State> = _state.asStateFlow()
 
@@ -83,8 +93,11 @@ object RoomTempQueryRunner {
      *                   没有全网账号 / 名单为空 / 匹配不到时失败关闭，不出列表。
      */
     fun login(ctx: Context, includeAll: Boolean = false) {
-        if (_running.value) return
+        if (!gate.compareAndSet(false, true)) return
         val app = ctx.applicationContext
+        // 级别兜底：数据范围只认当前授权级别。调用方即使传了 includeAll=true，
+        // 当前级别不具备「看全量」的权限时也按标准范围收口，不靠界面自觉。
+        val full = includeAll && AccessPolicy.seesAllData(LicenseStore.currentLevel())
         _running.value = true
         _state.value = State(running = true, phase = "登录供热运营平台…")
         job = scope.launch {
@@ -101,7 +114,7 @@ object RoomTempQueryRunner {
 
                 val note: String
                 val picker: List<PickerItem>
-                if (!includeAll) {
+                if (!full) {
                     // 标准不能拿 5300 的「账号可见」当范围：实测同一账号也会返回 114 个全量。
                     // 范围只认全网账号的有权限版名单（录入时采集，室温查询直接用缓存）。
                     val allAccount = PlatformAccountStore.selected(app, PlatformAccountStore.ALL_NET)
@@ -211,6 +224,7 @@ object RoomTempQueryRunner {
             } finally {
                 _state.update { it.copy(running = false) }
                 _running.value = false
+                gate.set(false)
             }
         }
     }
@@ -274,33 +288,50 @@ object RoomTempQueryRunner {
      * [ids] 是勾选的 key 快照，页面退出后任务照这个快照往下跑。
      */
     fun querySelected(ctx: Context, ids: Set<String>) {
-        if (_running.value) return
-        val selected = _state.value.picker.filter { it.key in ids }
-        val picked = selected.filter { it.queryable && it.station != null }
-        if (selected.isEmpty()) return
+        if (!gate.compareAndSet(false, true)) return
         val app = ctx.applicationContext
+        // 勾选快照：页面退出后任务照这个快照往下跑
+        val chosen = _state.value.picker.filter { it.key in ids }
+        if (chosen.isEmpty()) {
+            gate.set(false)
+            return
+        }
         _running.value = true
         _state.update {
-            it.copy(
-                running = true, error = false, summary = "",
-                done = 0, total = picked.size,
-                phase = if (picked.isEmpty()) "所选小区都没有可查询的室温数据，已跳过"
-                else "开始查询 ${picked.size} 个小区…"
-            )
-        }
-        if (picked.isEmpty()) {
-            _state.update {
-                it.copy(
-                    running = false,
-                    summary = "所选 ${selected.size} 个小区均无可查询数据，已全部跳过",
-                    phase = "没有发起请求"
-                )
-            }
-            _running.value = false
-            return
+            it.copy(running = true, error = false, summary = "", done = 0, total = 0, phase = "准备查询…")
         }
         job = scope.launch {
             try {
+                // 级别兜底（1.9.39）：只放行「当前级别可见范围」内的小区（专业及以上 visibleFor 返回 null = 不限）。
+                // 级别在进页面之后被降级、手里还留着上一轮全量 picker 的情况，也在这里被收口。
+                val visible = RoomTempScopeStore.visibleFor(app, LicenseStore.currentLevel())
+                val selected = chosen.filter { visible == null || it.name in visible }
+                val picked = selected.filter { it.queryable && it.station != null }
+                if (selected.isEmpty()) {
+                    _state.update {
+                        it.copy(
+                            summary = "所选 ${chosen.size} 个小区不在当前账号可见范围内，已跳过",
+                            phase = "没有发起请求"
+                        )
+                    }
+                    return@launch
+                }
+                _state.update {
+                    it.copy(
+                        total = picked.size,
+                        phase = if (picked.isEmpty()) "所选小区都没有可查询的室温数据，已跳过"
+                        else "开始查询 ${picked.size} 个小区…"
+                    )
+                }
+                if (picked.isEmpty()) {
+                    _state.update {
+                        it.copy(
+                            summary = "所选 ${selected.size} 个小区均无可查询数据，已全部跳过",
+                            phase = "没有发起请求"
+                        )
+                    }
+                    return@launch
+                }
                 val account = PlatformAccountStore.selected(app, PlatformAccountStore.ROOM)
                 if (account == null) {
                     phase("还没有录入室温平台账号，请到「设置 → 平台账号管理」录入并选择账号", error = true)
@@ -355,6 +386,7 @@ object RoomTempQueryRunner {
             } finally {
                 _state.update { it.copy(running = false) }
                 _running.value = false
+                gate.set(false)
             }
         }
     }

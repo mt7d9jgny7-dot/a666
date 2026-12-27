@@ -99,9 +99,6 @@ interface WhDao {
     @Query("SELECT COUNT(*) FROM mx_building")
     suspend fun matrixCount(): Int
 
-    @Query("DELETE FROM mx_building")
-    suspend fun clearMatrix()
-
     @Query("SELECT * FROM sum_community WHERE h_comm = :hComm LIMIT 1")
     suspend fun summary(hComm: String): WhSummaryRow?
 
@@ -111,26 +108,9 @@ interface WhDao {
     @Query("SELECT COUNT(*) FROM sum_community")
     suspend fun summaryCount(): Int
 
-    @Query("DELETE FROM sum_community")
-    suspend fun clearSummary()
-
     // ───── 全网小区快照（仅 wh_quanwang.db 有这张表） ─────
 
     @Query("SELECT * FROM station_cache ORDER BY h_key")
     suspend fun stations(): List<StationCacheRow>
 
-    @Query("SELECT MAX(updated_at) FROM station_cache")
-    suspend fun stationUpdatedAt(): Long?
-
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun putStation(row: StationCacheRow)
-
-    @Query("DELETE FROM station_cache WHERE h_key NOT IN (:keys)")
-    suspend fun pruneStations(keys: List<String>)
-
-    @Query("DELETE FROM station_cache")
-    suspend fun clearStations()
-
-    @Query("SELECT COUNT(*) FROM station_cache")
-    suspend fun stationCount(): Int
 }

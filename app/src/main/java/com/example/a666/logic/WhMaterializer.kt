@@ -42,8 +42,6 @@ object WhMaterializer {
 
     // ───────────────────────── 版本 / 失效 ─────────────────────────
 
-    suspend fun currentVer(wh: WhHeatingDatabase): Long = wh.whDao().meta()?.ver ?: 0L
-
     /**
      * 数据改动后调一次：物化库版本号 +1（下次打开对应页面时自然重算）。
      *

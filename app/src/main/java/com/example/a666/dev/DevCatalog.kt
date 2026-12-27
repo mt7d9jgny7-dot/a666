@@ -160,10 +160,6 @@ object DevCatalog {
         return out
     }
 
-    fun countOf(ctx: Context, group: String): Int = when (group) {
-        "状态配色" -> 96
-        else -> readOnlyRows(ctx).count { it.group == group } + ofGroup(group).size
-    }
 
     /** 总项数 = 可改 + 96 配色 + CSV 只读行 */
     fun total(ctx: Context): Int = editable.size + 96 + readOnlyRows(ctx).size

@@ -206,43 +206,6 @@ object SystemConfigStore {
         prefs(ctx).edit().remove(KEY_ROWS).remove(KEY_NAMES).remove(KEY_VER).remove(KEY_AT).apply()
     }
 
-    /**
-     * 追加「按系统单查」拿到的配置行（键 = tree 的 code）。
-     *
-     * 批量接口 systemAll 只回本账号所属运营部的系统（实测 80 个），其余小区的配置只能用
-     * `api/stationSystem/querySystem` 一个系统一个系统地查；查到就落进来，下次刷新直接命中。
-     * 平台没配的系统也写空行占位，避免每次刷新都重复去问。
-     */
-    fun appendRows(ctx: Context, extra: List<Row>) {
-        if (extra.isEmpty()) return
-        val p = prefs(ctx)
-        val raw = p.getString(KEY_ROWS, null) ?: return
-        val arr = runCatching { JSONArray(raw) }.getOrNull() ?: return
-        val have = HashSet<String>(arr.length() * 2)
-        for (i in 0 until arr.length()) {
-            arr.optJSONArray(i)?.optString(0)?.let { if (it.isNotBlank()) have.add(it) }
-        }
-        var added = 0
-        for (r in extra) {
-            if (r.sysName.isBlank() || have.contains(r.sysName)) continue
-            have.add(r.sysName)
-            arr.put(
-                JSONArray()
-                    .put(r.sysName)
-                    .put(r.statCode)
-                    .put(r.heatNo)
-                    .put(r.heatName)
-                    .put(r.tempWeight)
-            )
-            added++
-        }
-        if (added == 0) return
-        p.edit()
-            .putString(KEY_ROWS, arr.toString())
-            .putInt(KEY_VER, VER)
-            .putLong(KEY_AT, System.currentTimeMillis())
-            .apply()
-    }
 
 
     // ───────────────────────── 给卡片补值 ─────────────────────────

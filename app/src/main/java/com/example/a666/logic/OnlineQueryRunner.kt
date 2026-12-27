@@ -276,8 +276,10 @@ object OnlineQueryRunner {
         stopRequested = true
         tokenInvalid = false
         job?.cancel()
-        job = null
-        _running.value = false
+        // 不在这里提前把 _running / job 清掉：取消是异步的，runBatch 的 finally 还要做
+        // NonCancellable 的收尾落库（flush）、放开 startGate、写阶段文案。
+        // 提前把 _running 置 false 会让界面以为已经空闲，此时再点「查询」会被还握在手里的
+        // startGate 静默拒掉（点了没反应）。统一让 finally 收尾，_running=false 时闸一定已放开。
         _paused.value = false
         prefs?.updateQueryBatchOpen(false)
         prefs?.updateQueryTokenInvalid(false)
@@ -768,6 +770,9 @@ object OnlineQueryRunner {
             prefs.updateQueryTokenInvalid(false)
             saveSnapshot(prefs)
             refresh("已结束")
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            // 手动「停止」/ 系统取消协程：不是故障，别在日志里写一条「批量查询中断：Job was cancelled」
+            throw e
         } catch (e: Exception) {
             append("批量查询中断：${e.message}", LogKind.ERROR)
         } finally {

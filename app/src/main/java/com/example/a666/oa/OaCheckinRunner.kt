@@ -68,10 +68,20 @@ object OaCheckinRunner {
      */
     private val gates = ConcurrentHashMap<String, Mutex>()
 
-    private fun gateFor(windowIndex: Int, manual: Boolean): Mutex {
+    private fun gateFor(ctx: Context, windowIndex: Int, manual: Boolean): Mutex {
         val today = OaTime.dateKey()
         gates.keys.removeAll { !it.startsWith("$today#") }
-        val key = "$today#${if (manual) "manual" else "w$windowIndex"}"
+        // 1.9.39：手动测试落在某个时段窗口内时，和这个时段共用一把锁。
+        // 原来手动固定用 "manual" 这个独立 key，于是「手动点一下」和「闹钟到点」可以同时进
+        // runImpl——两边都查到流水里没记录、各提交一次，同一时段就打出两条。
+        val effective = if (manual) {
+            val now = System.currentTimeMillis()
+            val day = OaTime.today()
+            OaWindows.all(ctx).firstOrNull {
+                now in OaTime.start(day, it)..OaTime.end(day, it)
+            }?.index ?: -1
+        } else windowIndex
+        val key = "$today#w$effective"
         return gates.getOrPut(key) { Mutex() }
     }
 
@@ -83,7 +93,7 @@ object OaCheckinRunner {
         /** >0 时给这一轮加个总时长上限（JobScheduler 补跑用：job 本身不能跑太久） */
         budgetMs: Long = 0L
     ): OaRunResult {
-        val gate = gateFor(windowIndex, manual)
+        val gate = gateFor(ctx, windowIndex, manual)
         if (!gate.tryLock()) return OaRunResult(false, "本时段已有一次执行在进行，本次跳过", "BUSY", "")
         return try {
             runImpl(ctx, windowIndex, manual, plannedAt, budgetMs)

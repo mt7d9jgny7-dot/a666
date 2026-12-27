@@ -71,9 +71,7 @@ object A666Keystore {
         return LicenseCrypto.rsaOaepDecrypt(entry.privateKey, wrapped)
     }
 
-    fun signPublicB64(): String = LicenseCrypto.b64(ensure().signPublic.encoded)
     fun unwrapPublicB64(): String = LicenseCrypto.b64(ensure().unwrapPublic.encoded)
-    fun signFingerprint(): String = ensure().signFp
     fun unwrapFingerprint(): String = ensure().unwrapFp
 
     private fun loadOrCreateEc(ks: KeyStore, alias: String): KeyStore.PrivateKeyEntry {

@@ -232,7 +232,6 @@ class PrefsManager(context: Context) {
     fun updateString(key: String, value: String) { prefs.edit().putString(key, value).apply() }
 
     // ── 通用读取（用户扫描的断点 / 快照存档用）──────────────────
-    fun getBool(key: String, def: Boolean = false): Boolean = prefs.getBoolean(key, def)
     fun getInt(key: String, def: Int = 0): Int = prefs.getInt(key, def)
     fun getString(key: String, def: String = ""): String = prefs.getString(key, def) ?: def
 }

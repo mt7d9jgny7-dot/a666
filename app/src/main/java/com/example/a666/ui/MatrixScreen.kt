@@ -92,8 +92,11 @@ fun MatrixScreen(
     var pendingFocus by remember { mutableStateOf(focusNo) }
 
     // Token 独立库里只要还有一张「有效」的票，右上角才露出「更新」按钮；默认是隐藏的
-    val vaultRows by remember(tokenDb) { tokenDb.tokenVaultDao().observeAll() }
-        .collectAsStateWithLifecycle(initialValue = emptyList())
+    // 1.9.39：只有能「更新室温」的级别（专业及以上）才去订阅 token_vault；
+    // 低级别连这条 Flow 都不起，页面里不留任何与 Token 库有关的数据流。
+    val vaultRows by remember(tokenDb, canUpdate) {
+        if (canUpdate) tokenDb.tokenVaultDao().observeAll() else kotlinx.coroutines.flow.flowOf(emptyList())
+    }.collectAsStateWithLifecycle(initialValue = emptyList())
     val hasAliveToken = vaultRows.any { it.aliveStatus == TokenEntity.ALIVE_OK }
 
     var showUpdateDialog by remember { mutableStateOf(false) }

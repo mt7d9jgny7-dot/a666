@@ -36,12 +36,6 @@ interface TokenVaultDao {
     @Query("DELETE FROM token_vault")
     suspend fun clearAll()
 
-    @Query("SELECT COUNT(*) FROM token_vault")
-    suspend fun countAll(): Long
-
-    @Query("SELECT COALESCE(MAX(id), 0) FROM token_vault")
-    suspend fun maxId(): Long
-
     @Query("SELECT * FROM token_vault WHERE id = :id")
     suspend fun sealedById(id: Long): TokenEntity?
 

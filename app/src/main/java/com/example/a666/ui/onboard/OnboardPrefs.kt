@@ -28,15 +28,10 @@ object OnboardPrefs {
 
     fun done(ctx: Context): Boolean = p(ctx).getBoolean(K_DONE, false)
 
-    /** done_v1 是否写过（写过就代表「这台机器已经做过决定」，老用户静默放行也写它） */
-    fun everDecided(ctx: Context): Boolean = p(ctx).contains(K_DONE)
 
     fun markDone(ctx: Context, level: LicenseLevel) {
         p(ctx).edit().putBoolean(K_DONE, true).putString(K_LEVEL, level.name).apply()
     }
-
-    fun doneLevel(ctx: Context): LicenseLevel? =
-        runCatching { LicenseLevel.valueOf(p(ctx).getString(K_LEVEL, null) ?: return null) }.getOrNull()
 
     fun step(ctx: Context): String? = p(ctx).getString(K_STEP, null)?.takeIf { it.isNotBlank() }
 

@@ -38,18 +38,6 @@ object DevStore {
         return v.toString()
     }
 
-    fun bool(ctx: Context, p: DevParam): Boolean =
-        (all(ctx, p) as? Boolean) ?: p.def.toBoolean()
-
-    fun number(ctx: Context, p: DevParam): Double =
-        when (val v = all(ctx, p)) {
-            is Int -> v.toDouble()
-            is Long -> v.toDouble()
-            is Float -> v.toDouble()
-            is String -> v.toDoubleOrNull() ?: p.def.toDoubleOrNull() ?: 0.0
-            else -> p.def.toDoubleOrNull() ?: 0.0
-        }
-
     fun text(ctx: Context, p: DevParam): String = all(ctx, p)?.toString() ?: p.def
 
     fun writeBool(ctx: Context, p: DevParam, v: Boolean) {

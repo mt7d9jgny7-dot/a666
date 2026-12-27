@@ -93,9 +93,6 @@ interface OaCheckinLogDao {
     @Query("DELETE FROM oa_checkin_log WHERE date <> :date")
     suspend fun deleteOtherDates(date: String): Int
 
-    @Query("SELECT * FROM oa_checkin_log WHERE account_id = :accountId AND date = :date ORDER BY window_index")
-    suspend fun byDate(accountId: Long, date: String): List<OaCheckinLogEntity>
-
     @Query(
         "SELECT * FROM oa_checkin_log WHERE account_id = :accountId AND date = :date " +
             "AND window_index = :windowIndex LIMIT 1"

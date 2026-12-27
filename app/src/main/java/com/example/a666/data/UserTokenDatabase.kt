@@ -37,7 +37,6 @@ import com.example.a666.data.entity.TokenMetaEntity
 abstract class UserTokenDatabase : RoomDatabase() {
 
     abstract fun tokenVaultDao(): TokenVaultDao
-    abstract fun tokenMetaDao(): TokenMetaDao
 
     companion object {
         /** 库文件名：所有 Token 读写都只认这个文件 */

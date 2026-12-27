@@ -57,29 +57,11 @@ object SeasonStack {
         return n[LEN - 1 - fromTop]
     }
 
-    /** 改第 [fromTop] 位（不动状态码） */
-    fun setAt(s: String?, fromTop: Int, bit: Char): String {
-        if (fromTop < 0 || fromTop >= QUARTERS) return normalize(s)
-        val n = normalize(s)
-        val idx = LEN - 1 - fromTop
-        return n.substring(0, idx) + bit + n.substring(idx + 1)
-    }
-
     /** 写本季结论：换状态码 + 换 Q30 位，其余 29 位原样 */
     fun withResult(s: String?, code: String, bit: Char = bitOfCode(code)): String {
         val n = normalize(s)
         return code + n.substring(HEAD, LEN - 1) + bit
     }
-
-    /** 换季推进：状态码重置为未查询，季度栈左移一位、补 `1` */
-    fun push(s: String?, bit: Char = '1'): String {
-        val n = normalize(s)
-        val quarters = (n.substring(HEAD) + bit).takeLast(QUARTERS)
-        return CODE_UNCHECKED + quarters
-    }
-
-    /** 清掉本季结论（重新导入 / 重新查询前） */
-    fun clearResult(s: String?): String = withResult(s, CODE_UNCHECKED, '1')
 
     /** 所有「用暖（缴费）」季离本季的偏移，从近到远 */
     fun warmOffsets(s: String?): List<Int> {
@@ -91,9 +73,4 @@ object SeasonStack {
         return out
     }
 
-    /** 共计用暖季数（只数季度位，不含状态码） */
-    fun warmCount(s: String?): Int = warmOffsets(s).size
-
-    /** 最近用暖季离本季的偏移；从未用暖返回 -1 */
-    fun recentWarmOffset(s: String?): Int = warmOffsets(s).firstOrNull() ?: -1
 }
