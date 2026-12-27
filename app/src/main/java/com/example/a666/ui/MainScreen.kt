@@ -76,11 +76,17 @@ fun MainScreen(nav: NavHostController) {
                 HeatCard(Modifier.padding(horizontal = 16.dp))
             }
 
+            // 1.9.40：热源卡钉在顶部时，下面这层是滚动视口。视口上沿原来是一条直角切线，
+            // 内容往上滑到卡片下方就被切成方的（卡片本身是 12dp 圆角，衔接处看着像被刀切了一刀）。
+            // 这里把视口按卡片同样的 12dp 顶部圆角裁一次：内容滑到卡片下沿时按圆弧收边，
+            // 与上方卡片的圆角对齐，不再出现直角切口。
             Column(
                 Modifier
                     .weight(1f)
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 16.dp),
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+                    .clip(RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp))
+                    .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 if (AccessPolicy.allows(level, LicenseFeature.HEAT_CARD) && bigFont) {
