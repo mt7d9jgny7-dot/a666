@@ -69,7 +69,7 @@ enum class LicenseFeature(val min: LicenseLevel) {
     LAB_DB(LicenseLevel.INSIDER),
     LAB_SCRIPT(LicenseLevel.INSIDER),
     LAB_MOCK(LicenseLevel.INSIDER),
-    // 后台运行向导（内测及以上）：主页实验室下方入口
+    // 后台保活向导（内测及以上）：主页实验室下方 + OA 页「OA 账号管理」下方两个入口
     BG_GUIDE(LicenseLevel.INSIDER),
 
     // 开发者：OA 自动打卡 + 开发者模式

@@ -86,6 +86,11 @@ fun OaHomeScreen(nav: NavHostController) {
                         nav.navigate("dev_oa_accounts")
                     }
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                    // 后台保活向导：和打卡相关的开关都在这里，入口紧跟账号管理，日常最容易找到
+                    OaRow("后台保活向导", "系统开关自检 · 定时核对补跑 · 高权限/高代价保活") {
+                        nav.navigate("bg_guide")
+                    }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
                     OaRow("自动打卡", "四固定时段 · 三电子围栏 · 与外出单共用登录会话") {
                         nav.navigate("dev_oa")
                     }

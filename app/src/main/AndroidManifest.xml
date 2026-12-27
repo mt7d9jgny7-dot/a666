@@ -11,6 +11,8 @@
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <!-- 后台保活：打卡窗口常驻 / 高代价保活都用 specialUse 类型（Android 14+ 需要单独声明） -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- 引导用户把本应用加入电池优化白名单（国产 ROM 还需要在系统设置里允许后台运行） -->
@@ -164,6 +166,55 @@
         <receiver
             android:name=".oa.OaAlarmReceiver"
             android:exported="false" />
+
+        <!-- 后台保活 · 打卡窗口常驻：时段前后各 30 分钟，specialUse 前台服务 -->
+        <service
+            android:name=".oa.OaHoldService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_PERMISSION"
+                android:value="打卡时段内保持进程常驻，确保四时段自动打卡与失败换点重试不被系统中断" />
+        </service>
+
+        <!-- 后台保活 · 高代价项（常驻 WakeLock / 静音音频）：默认关，仅在保活向导内可开 -->
+        <service
+            android:name=".oa.OaPersistService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_PERMISSION"
+                android:value="用户显式开启的高代价保活：保持 CPU 唤醒或循环播放静音音频，用于提高后台存留率" />
+        </service>
+
+        <!-- 后台保活 · 15 分钟核对补跑 -->
+        <service
+            android:name=".oa.OaCheckJobService"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+
+        <!-- 后台保活 · 高权限心跳（默认关）：无障碍服务，不读屏、不代点 -->
+        <service
+            android:name=".oa.KeepAliveAccService"
+            android:exported="false"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/acc_keepalive" />
+        </service>
+
+        <!-- 后台保活 · 高权限心跳（默认关）：通知监听，不读通知正文 -->
+        <service
+            android:name=".oa.NotifyWatchService"
+            android:exported="false"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
 
         <!-- OA 自动报外出单：四模板精确闹钟 + 前台服务 -->
         <service

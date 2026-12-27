@@ -1,3 +1,4 @@
 <resources>
     <string name="app_name">缴费查询</string>
+    <string name="acc_keepalive_desc">仅用于后台保活：系统重新绑定本服务时重排打卡闹钟，不读取屏幕内容、不代替点击。</string>
 </resources>

@@ -104,7 +104,7 @@ fun AppNavigation(prefsManager: PrefsManager) {
             composable("import_owe") { ImportTaskScreen(nav, com.example.a666.excel.ImportMode.OWE) }
             composable("database_edit") { DatabaseEditScreen(nav) }
             composable("about") { AboutScreen(nav) }
-            // 后台运行向导：通知 / 精确闹钟 / 电池白名单 / 自启动，全级别可见
+            // 后台保活向导：系统开关 + 增强/高权限/高代价保活项，内测及以上可见
             composable("bg_guide") { Gate(LicenseFeature.BG_GUIDE, nav) { BackgroundGuideScreen(nav) } }
         composable("update") { UpdateScreen(nav) } // 在线更新（GitHub Releases）
             // Token 库：首页「工具」区第三行进入（在线查询之下）

@@ -142,9 +142,9 @@ fun MainScreen(nav: NavHostController) {
                     RowEntry("实验室", labSub) { nav.navigate("lab") }
                 }
 
-                // 后台运行向导：内测及以上，放在实验室下方
+                // 后台保活向导：内测及以上，放在实验室下方（OA 页里还有第二个入口）
                 if (AccessPolicy.allows(level, LicenseFeature.BG_GUIDE)) {
-                    RowEntry("后台运行向导", "通知 / 精确闹钟 / 电池白名单检查") { nav.navigate("bg_guide") }
+                    RowEntry("后台保活向导", "系统开关自检 · 定时核对补跑 · 高权限/高代价保活") { nav.navigate("bg_guide") }
                 }
 
                 // 开发者模式入口：开发者 / 所有者 + 开关打开才出现

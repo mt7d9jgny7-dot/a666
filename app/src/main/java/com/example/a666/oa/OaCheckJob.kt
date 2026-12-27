@@ -1,0 +1,100 @@
+package com.example.a666.oa
+
+import android.app.job.JobInfo
+import android.app.job.JobParameters
+import android.app.job.JobScheduler
+import android.app.job.JobService
+import android.content.ComponentName
+import android.content.Context
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/**
+ * 15 分钟定时核对 + 补跑（JobScheduler，不引第三方库）。
+ *
+ * 这一层解决的是「闹钟丢了 / 进程被杀 / 手机刚重启」这类没跑到的情况：
+ * 每次唤醒只看今天还有哪些时段是「窗口还没结束、但今天没有成功记录」，补一次最靠前的那个。
+ * 系统对周期任务的下限就是 15 分钟，Doze 中还会往后推，所以它只做兜底，不当准点用。
+ */
+object OaCheckJob {
+
+    const val JOB_ID = 7701
+
+    /** JobScheduler 周期任务的最小间隔 */
+    private const val INTERVAL_MS = 15 * 60_000L
+
+    /** 单次补跑最多花多久：job 有执行时长上限，留够一次「换点重试」的时间就行 */
+    private const val FILL_BUDGET_MS = 4 * 60_000L
+
+    fun schedule(ctx: Context) {
+        runCatching {
+            val jm = ctx.getSystemService(JobScheduler::class.java) ?: return
+            if (!OaPrefs.enabled(ctx) || !OaDeviceCode.allowed(ctx) || !KeepAliveConfig.checkJob(ctx)) {
+                jm.cancel(JOB_ID)
+                return
+            }
+            val info = JobInfo.Builder(
+                JOB_ID, ComponentName(ctx, OaCheckJobService::class.java)
+            )
+                .setPeriodic(INTERVAL_MS)
+                .setPersisted(true)
+                .build()
+            jm.schedule(info)
+        }
+    }
+
+    fun cancel(ctx: Context) {
+        runCatching { ctx.getSystemService(JobScheduler::class.java)?.cancel(JOB_ID) }
+    }
+
+    fun scheduled(ctx: Context): Boolean = runCatching {
+        ctx.getSystemService(JobScheduler::class.java)?.getPendingJob(JOB_ID) != null
+    }.getOrDefault(false)
+
+    /**
+     * 找出今天最靠前的一个「还没成功、窗口没过」的时段补跑；返回成功补上的是哪个时段（没有则 null）。
+     * 一次只补一个：周期任务 15 分钟一轮，四个时段够用，也避免把 job 撑爆。
+     */
+    suspend fun fillFirstMissing(ctx: Context, budgetMs: Long = FILL_BUDGET_MS): Int? {
+        val now = System.currentTimeMillis()
+        val today = OaTime.today()
+        for (w in OaWindows.all(ctx)) {
+            val end = OaTime.end(today, w)
+            if (now > end + 90_000L) continue              // 窗口已结束，补也没用（OA 会拒）
+            if (OaLogStore.hasSuccessToday(ctx, w.index)) continue
+            val r = OaCheckinRunner.run(ctx, w.index, budgetMs = budgetMs)
+            if (r.success) return w.index
+        }
+        return null
+    }
+}
+
+class OaCheckJobService : JobService() {
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    override fun onStartJob(params: JobParameters?): Boolean {
+        val allowed = runCatching { OaDeviceCode.allowed(this) }.getOrDefault(false)
+        if (!allowed || !OaPrefs.enabled(this) || !KeepAliveConfig.checkJob(this)) {
+            jobFinished(params, false)
+            return false
+        }
+        scope.launch {
+            runCatching { OaCheckJob.fillFirstMissing(this@OaCheckJobService) }
+            withContext(Dispatchers.Main) { jobFinished(params, false) }
+            scope.cancel()
+        }
+        // 返回 true 表示还在干活，收工后自己调 jobFinished
+        return true
+    }
+
+    override fun onStopJob(params: JobParameters?): Boolean {
+        scope.cancel()
+        // 被系统叫停的话下一轮还会来，不用重排
+        return false
+    }
+}

@@ -36,9 +36,12 @@ object OaAlarmScheduler {
     private const val ACTION = "com.example.a666.oa.ALARM"
     const val ACTION_WARM = "com.example.a666.oa.WARM"
     const val ACTION_CHECK = "com.example.a666.oa.CHECK"
+    const val ACTION_HOLD = "com.example.a666.oa.HOLD"
     private const val BASE_REQUEST = 7500
     private const val WARM_REQUEST = 7600
     private const val CHECK_REQUEST = 7550
+    private const val HOLD_REQUEST = 7570
+    private const val SHOW_REQUEST = 7900
 
     /** 预热提前量：够冷启动 + 重新登录，又不至于让前台通知挂太久 */
     const val WARM_LEAD_MS = 120_000L
@@ -88,8 +91,18 @@ object OaAlarmScheduler {
                 }
                 if (at <= now) {
                     cancelWarm(ctx, w.index)
+                    cancelHold(ctx, w.index)
                     return@forEach
                 }
+
+                // 窗口常驻：时段开始前 30 分钟拉起前台服务，时段结束自己停
+                val holdAt = windowStart - OaHoldService.LEAD_MS
+                if (KeepAliveConfig.holdWindow(ctx) && !fired && holdAt > now + 20_000L && windowEnd > now) {
+                    scheduleHold(am, ctx, w.index, holdAt)
+                } else {
+                    cancelHold(ctx, w.index)
+                }
+
                 schedule(am, ctx, w.index, at)
                 val lead = if (exactAllowed(ctx)) WARM_LEAD_MS else WARM_LEAD_INEXACT_MS
                 val warmAt = at - lead
@@ -98,6 +111,8 @@ object OaAlarmScheduler {
                 val warmable = warmAt > now + 20_000L
                 if (warmable) scheduleWarm(am, ctx, w.index, at, warmAt) else cancelWarm(ctx, w.index)
             }
+            // 15 分钟核对补跑：JobScheduler 那条独立于闹钟，注册/注销都放在这里统一收口
+            OaCheckJob.schedule(ctx)
         }
     }
 
@@ -109,7 +124,9 @@ object OaAlarmScheduler {
                 am.cancel(warmPending(ctx, it.index, 0L))
                 am.cancel(checkPending(ctx, it.index, 0L, false))
                 am.cancel(checkPending(ctx, it.index, 0L, true))
+                am.cancel(holdPending(ctx, it.index))
             }
+            OaCheckJob.cancel(ctx)
         }
     }
 
@@ -122,12 +139,54 @@ object OaAlarmScheduler {
 
     private fun schedule(am: AlarmManager, ctx: Context, index: Int, at: Long) {
         val pi = pending(ctx, index, at)
+        // ① 系统闹钟级别（setAlarmClock）：Doze 下也准点、不受「每 9 分钟一次」配额限制，
+        // 代价是锁屏/状态栏会显示一个闹钟图标；开关在保活向导里，关掉就退回普通精确闹钟。
+        val exactOk = Build.VERSION.SDK_INT < Build.VERSION_CODES.S || am.canScheduleExactAlarms()
+        if (KeepAliveConfig.alarmClock(ctx) && exactOk) {
+            val show = PendingIntent.getActivity(
+                ctx, SHOW_REQUEST + index,
+                Intent(ctx, com.example.a666.MainActivity::class.java)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            val ok = runCatching { am.setAlarmClock(AlarmManager.AlarmClockInfo(at, show), pi) }.isSuccess
+            if (ok) return
+        }
+        if (!exactOk) {
+            am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pi)
+        } else {
+            runCatching { am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pi) }
+                .onFailure { am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pi) }
+        }
+    }
+
+    /** 窗口常驻的拉起闹钟：时段开始前 30 分钟 */
+    private fun scheduleHold(am: AlarmManager, ctx: Context, index: Int, at: Long) {
+        val pi = holdPending(ctx, index)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !am.canScheduleExactAlarms()) {
             am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pi)
         } else {
             runCatching { am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pi) }
                 .onFailure { am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pi) }
         }
+    }
+
+    private fun cancelHold(ctx: Context, index: Int) {
+        runCatching {
+            ctx.getSystemService(AlarmManager::class.java)?.cancel(holdPending(ctx, index, 0L))
+        }
+    }
+
+    private fun holdPending(ctx: Context, index: Int, at: Long = 0L): PendingIntent {
+        val i = Intent(ctx, OaAlarmReceiver::class.java).apply {
+            action = ACTION_HOLD
+            putExtra("window_index", index)
+            putExtra("planned_at", at)
+        }
+        return PendingIntent.getBroadcast(
+            ctx, HOLD_REQUEST + index, i,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
     }
 
     private fun scheduleWarm(am: AlarmManager, ctx: Context, index: Int, plannedAt: Long, warmAt: Long) {
@@ -214,6 +273,11 @@ class OaAlarmReceiver : BroadcastReceiver() {
         if (!OaPrefs.enabled(ctx) || !OaDeviceCode.allowed(ctx)) return
         val index = intent.getIntExtra("window_index", -1)
         if (index !in OaWindows.all(ctx).indices) return
+        if (intent.action == OaAlarmScheduler.ACTION_HOLD) {
+            // 窗口常驻：只在开关打开、且这个时段今天还没成功时拉起
+            if (KeepAliveConfig.holdWindow(ctx)) OaHoldService.start(ctx, index)
+            return
+        }
         val plannedAt = intent.getLongExtra("planned_at", 0L)
         val warm = intent.action == OaAlarmScheduler.ACTION_WARM
         val check = intent.action == OaAlarmScheduler.ACTION_CHECK
@@ -240,9 +304,13 @@ class OaBootReceiver : BroadcastReceiver() {
                 ) {
                     OaAlarmScheduler.scheduleAll(ctx)
                     OaOutingScheduler.scheduleAll(ctx)
+                    // 高代价保活是用户显式开过的：开机后把它接回来（系统可能拒绝后台起前台服务，
+                    // 那时会在保活向导里显示「未运行」，下次打开 App 再拉起）
+                    OaPersistService.start(ctx)
                 } else {
                     OaAlarmScheduler.cancelAll(ctx)
                     OaOutingScheduler.cancelAll(ctx)
+                    OaPersistService.stop(ctx)
                 }
             }
         }

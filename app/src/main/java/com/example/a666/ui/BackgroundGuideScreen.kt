@@ -40,23 +40,33 @@ import androidx.navigation.NavHostController
 import com.example.a666.license.AccessPolicy
 import com.example.a666.license.LicenseFeature
 import com.example.a666.license.LicenseStore
+import com.example.a666.oa.KeepAliveConfig
+import com.example.a666.oa.OaAlarmScheduler
+import com.example.a666.oa.OaCheckJob
+import com.example.a666.oa.OaHoldService
+import com.example.a666.oa.OaPersistService
 import com.example.a666.oa.OaPrefs
+import com.example.a666.oa.OaTime
+import com.example.a666.oa.OaWindows
 import com.example.a666.script.DslParser
 import com.example.a666.script.ScriptEntry
 import com.example.a666.script.ScriptScheduler
 import com.example.a666.script.ScriptStore
 import com.example.a666.ui.ha.IconButton
+import kotlinx.coroutines.delay
 
 /**
- * 后台运行向导。
+ * 后台保活向导（原「后台运行向导」）。
  *
- * 只做两件事：
- * ① 把「定时任务能不能准点跑」依赖的几项系统开关摆出来，能量到的直接量、能跳的直接跳；
- * ② 把当前的定时任务现状和最近执行日志摆出来，漏跑、提前、延后时有据可查。
+ * 分四段把「能不能准点跑」摊开：
+ * ① 基础：通知 / 精确闹钟 / 电池白名单；
+ * ② 增强：系统闹钟级别唤醒 / 15 分钟核对补跑 / 打卡窗口常驻 —— 默认开，本页可关；
+ * ③ 高权限：无障碍服务 / 通知监听 —— 默认关，只在本页可开，授权仍需去系统设置；
+ * ④ 高代价：常驻 WakeLock / 静音音频 —— 默认关，带电量安全阀（5%–25%、可关）。
  *
- * 关于「精确闹钟」：本应用同时声明了 USE_EXACT_ALARM，Android 13+ 上系统把它当成
- * 永久授权（安装即给、用户不能撤销），所以系统的「闹钟和提醒」列表里反而找不到本应用，
- * 这是正常现象，页面上直说，免得用户以为权限没生效。
+ * 高权限与高代价两段刻意只出现在本页：首页、OA 页都不放，避免用户在没有上下文的地方误开。
+ * 关于「精确闹钟」：本应用同时声明了 USE_EXACT_ALARM，Android 13+ 上系统把它当成永久授权
+ * （安装即给、用户不能撤销），所以系统「闹钟和提醒」列表里反而找不到本应用，页面上直说。
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -65,8 +75,7 @@ fun BackgroundGuideScreen(nav: NavHostController) {
     val lifecycleOwner = LocalLifecycleOwner.current
     // 本页内测及以上可见；OA 自动打卡属开发者功能，只在本级有权时列出，避免出现级别越权信息
     val license by LicenseStore.state.collectAsStateWithLifecycle()
-    val level = license.level
-    val showOa = AccessPolicy.allows(level, LicenseFeature.LAB_OA)
+    val showOa = AccessPolicy.allows(license.level, LicenseFeature.LAB_OA)
 
     var notiOk by remember { mutableStateOf(notiGranted(ctx)) }
     var exactOk by remember { mutableStateOf(ScriptScheduler.exactAllowed(ctx)) }
@@ -76,6 +85,24 @@ fun BackgroundGuideScreen(nav: NavHostController) {
     var oaOn by remember { mutableStateOf(false) }
     var moreVendors by remember { mutableStateOf(false) }
 
+    // 七个能力开关 + 安全阀（都从 KeepAliveConfig 读，改了立刻落盘）
+    var alarmClock by remember { mutableStateOf(KeepAliveConfig.alarmClock(ctx)) }
+    var checkJob by remember { mutableStateOf(KeepAliveConfig.checkJob(ctx)) }
+    var holdWindow by remember { mutableStateOf(KeepAliveConfig.holdWindow(ctx)) }
+    var accOn by remember { mutableStateOf(KeepAliveConfig.acc(ctx)) }
+    var notifyOn by remember { mutableStateOf(KeepAliveConfig.notifyListener(ctx)) }
+    var wakelockOn by remember { mutableStateOf(KeepAliveConfig.wakeLock(ctx)) }
+    var silentOn by remember { mutableStateOf(KeepAliveConfig.silentAudio(ctx)) }
+    var guardOn by remember { mutableStateOf(KeepAliveConfig.batteryGuard(ctx)) }
+    var floor by remember { mutableStateOf(KeepAliveConfig.floor(ctx)) }
+
+    // 系统侧的真实状态（开关打开 ≠ 已生效）
+    var accGranted by remember { mutableStateOf(accGranted(ctx)) }
+    var notifyGranted by remember { mutableStateOf(notifyGranted(ctx)) }
+    var jobScheduled by remember { mutableStateOf(false) }
+    var holdState by remember { mutableStateOf("") }
+    var persistState by remember { mutableStateOf("") }
+
     fun reload() {
         notiOk = notiGranted(ctx)
         exactOk = ScriptScheduler.exactAllowed(ctx)
@@ -84,10 +111,41 @@ fun BackgroundGuideScreen(nav: NavHostController) {
         scripts = ScriptStore.scripts.value
         logs = ScriptStore.logs.value
         oaOn = runCatching { OaPrefs.enabled(ctx) }.getOrDefault(false)
+
+        alarmClock = KeepAliveConfig.alarmClock(ctx)
+        checkJob = KeepAliveConfig.checkJob(ctx)
+        holdWindow = KeepAliveConfig.holdWindow(ctx)
+        accOn = KeepAliveConfig.acc(ctx)
+        notifyOn = KeepAliveConfig.notifyListener(ctx)
+        wakelockOn = KeepAliveConfig.wakeLock(ctx)
+        silentOn = KeepAliveConfig.silentAudio(ctx)
+        guardOn = KeepAliveConfig.batteryGuard(ctx)
+        floor = KeepAliveConfig.floor(ctx)
+
+        accGranted = accGranted(ctx)
+        notifyGranted = notifyGranted(ctx)
+        // 「默认开」不能只是一句开关状态：开着 OA 自动打卡、但周期任务没登记（比如刚升级），这里补登记一次。
+        // OA 关着时不登记——周期任务醒来也只会发现「没开自动打卡」然后立刻退出，白耗一次唤醒。
+        if (oaOn && KeepAliveConfig.checkJob(ctx) && !OaCheckJob.scheduled(ctx)) OaCheckJob.schedule(ctx)
+        jobScheduled = OaCheckJob.scheduled(ctx)
+        holdState = holdStateText(ctx, holdWindow)
+        persistState = persistStateText(ctx)
     }
 
     LaunchedEffect(Unit) { reload() }
-    // 从系统设置页返回时重算：开关状态只有回到本页才读得到最新值
+    // 服务是异步起来的：开关点下去的那一瞬间可能还没 onStartCommand，这里每 3 秒重算一次读得到的状态，
+    // 免得页面写着「未运行」而其实已经在跑（只有离开页面才停，代价是一次 prefs 读 + 一次系统查询）。
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(3000)
+            accGranted = accGranted(ctx)
+            notifyGranted = notifyGranted(ctx)
+            jobScheduled = OaCheckJob.scheduled(ctx)
+            holdState = holdStateText(ctx, KeepAliveConfig.holdWindow(ctx))
+            persistState = persistStateText(ctx)
+        }
+    }
+    // 从系统设置页返回时重算：授权状态只有回到本页才读得到最新值
     DisposableEffect(lifecycleOwner) {
         val obs = LifecycleEventObserver { _, e -> if (e == Lifecycle.Event.ON_RESUME) reload() }
         lifecycleOwner.lifecycle.addObserver(obs)
@@ -99,12 +157,27 @@ fun BackgroundGuideScreen(nav: NavHostController) {
     ) { reload() }
 
     val vendor = remember { currentVendor() }
-    val passCount = listOf(notiOk, exactOk, batteryOk).count { it }
+    // 可检测的 10 项：基础 3 + 七个开关（厂商自启读不到，单独标「需手动确认」）
+    val togglesOn = listOf(alarmClock, checkJob, holdWindow, accOn, notifyOn, wakelockOn, silentOn).count { it }
+    val passCount = listOf(notiOk, exactOk, batteryOk).count { it } + togglesOn
+    val total = 10
+
+    /** 能力开关落盘 + 顺手把相关调度重排一遍，避免「开了但没排上」 */
+    fun applyToggle(key: String) {
+        when (key) {
+            KeepAliveConfig.KEY_ALARM_CLOCK, KeepAliveConfig.KEY_CHECK_JOB -> OaAlarmScheduler.scheduleAll(ctx)
+            KeepAliveConfig.KEY_HOLD_WINDOW ->
+                if (KeepAliveConfig.holdWindow(ctx)) OaAlarmScheduler.scheduleAll(ctx) else OaHoldService.stop(ctx)
+            KeepAliveConfig.KEY_WAKELOCK, KeepAliveConfig.KEY_SILENT ->
+                if (KeepAliveConfig.persistNeeded(ctx)) OaPersistService.start(ctx) else OaPersistService.stop(ctx)
+        }
+        reload()
+    }
 
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("后台运行向导", fontSize = 22.sp, fontWeight = FontWeight.Bold) },
+                title = { Text("后台保活向导", fontSize = 22.sp, fontWeight = FontWeight.Bold) },
                 navigationIcon = {
                     IconButton(onClick = { nav.popBackStack() }) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, "")
@@ -128,23 +201,22 @@ fun BackgroundGuideScreen(nav: NavHostController) {
             // ── 概览 ──────────────────────────────────────────────
             Card(shape = RoundedCornerShape(16.dp)) {
                 Column(Modifier.padding(14.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "保活 $passCount / $total 项",
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (passCount == total) MaterialTheme.colorScheme.onSurface
+                            else MaterialTheme.colorScheme.error,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(onClick = { reload() }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
+                            Text("一键检测", fontSize = 11.5.sp)
+                        }
+                    }
                     Text(
-                        "系统自检 $passCount / 3 项已就绪",
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = if (passCount == 3) MaterialTheme.colorScheme.onSurface
-                        else MaterialTheme.colorScheme.error
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        if (passCount == 3) "定时任务已具备准点唤醒条件，被系统清掉后也会按闹钟重排。"
+                        if (passCount >= 3 + 3) "基础与增强已就绪；高权限、高代价默认关，可按需在本页打开。"
                         else "下面标红的一项没开，定时任务可能提前或延后几分钟，甚至被系统掐断。",
-                        fontSize = 11.5.sp, color = MaterialTheme.colorScheme.outline
-                    )
-                    Spacer(Modifier.height(10.dp))
-                    Text(
-                        "平时不常驻：只在定时窗口内拉起前台服务，跑完立刻释放。手机内存小（4GB 一类）" +
-                            "不会被额外优待，也不会因此更容易被清。",
                         fontSize = 11.sp, color = MaterialTheme.colorScheme.outline
                     )
                 }
@@ -152,7 +224,8 @@ fun BackgroundGuideScreen(nav: NavHostController) {
 
             Spacer(Modifier.height(12.dp))
 
-            // ── 三项可检测的系统开关 ─────────────────────────────
+            // ── 基础三项 ─────────────────────────────────────────
+            SectionTitle("基础 · 系统层面")
             Card(shape = RoundedCornerShape(16.dp)) {
                 Column(Modifier.padding(horizontal = 14.dp, vertical = 6.dp)) {
                     CheckRow(
@@ -166,9 +239,7 @@ fun BackgroundGuideScreen(nav: NavHostController) {
                         onAction = {
                             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                                 notiLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                            } else {
-                                openNotificationSettings(ctx)
-                            }
+                            } else openNotificationSettings(ctx)
                         }
                     )
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
@@ -188,8 +259,7 @@ fun BackgroundGuideScreen(nav: NavHostController) {
                         title = "电池优化白名单",
                         status = if (batteryOk) "已加入" else "未加入",
                         ok = batteryOk,
-                        desc = if (batteryOk)
-                            "系统不会在息屏后因为省电把本应用掐掉。"
+                        desc = if (batteryOk) "系统不会在息屏后因为省电把本应用掐掉。"
                         else "没加入白名单时，息屏一段时间后系统可能直接结束进程，闹钟到点也叫不醒。",
                         action = if (batteryOk) null else "去加入",
                         onAction = { openBatteryWhitelist(ctx) }
@@ -199,7 +269,158 @@ fun BackgroundGuideScreen(nav: NavHostController) {
 
             Spacer(Modifier.height(12.dp))
 
+            // ── 增强三项 ─────────────────────────────────────────
+            SectionTitle("增强 · 本应用实现（默认开）")
+            Card(shape = RoundedCornerShape(16.dp)) {
+                Column {
+                    ToggleRow(
+                        title = "系统闹钟级别唤醒",
+                        desc = "用 setAlarmClock 排打卡点：优先级最高、Doze 下也准点，不受「每 9 分钟一次」的配额限制；锁屏会显示一个闹钟图标。",
+                        checked = alarmClock,
+                        status = if (alarmClock) "已启用" else "已关闭（退回普通精确闹钟）",
+                        onCheckedChange = { v ->
+                            KeepAliveConfig.set(ctx, KeepAliveConfig.KEY_ALARM_CLOCK, v)
+                            applyToggle(KeepAliveConfig.KEY_ALARM_CLOCK)
+                        }
+                    )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                    ToggleRow(
+                        title = "定时核对补跑",
+                        desc = "每 15 分钟核对当日四个时段是否已成功，漏掉的当场补跑；系统对周期任务的下限就是 15 分钟，Doze 中会被推迟。",
+                        checked = checkJob,
+                        status = when {
+                            !checkJob -> "已关闭"
+                            !oaOn -> "已启用（OA 自动打卡未开启，暂不登记）"
+                            jobScheduled -> "已启用（任务已登记）"
+                            else -> "已启用（任务未登记，保存后重排）"
+                        },
+                        onCheckedChange = { v ->
+                            KeepAliveConfig.set(ctx, KeepAliveConfig.KEY_CHECK_JOB, v)
+                            if (v) OaCheckJob.schedule(ctx) else OaCheckJob.cancel(ctx)
+                            applyToggle(KeepAliveConfig.KEY_CHECK_JOB)
+                        }
+                    )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                    ToggleRow(
+                        title = "打卡窗口常驻",
+                        desc = "时段开始前 30 分钟、到时段结束，用 specialUse 前台服务把进程挂住；窗口外不常驻，跑完立即释放。",
+                        checked = holdWindow,
+                        status = if (!holdWindow) "已关闭" else "已开启 · $holdState",
+                        onCheckedChange = { v ->
+                            KeepAliveConfig.set(ctx, KeepAliveConfig.KEY_HOLD_WINDOW, v)
+                            applyToggle(KeepAliveConfig.KEY_HOLD_WINDOW)
+                        }
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(12.dp))
+
+            // ── 高权限两项 ───────────────────────────────────────
+            SectionTitle("高权限 · 默认关闭（仅本页可开）")
+            Card(shape = RoundedCornerShape(16.dp)) {
+                Column {
+                    ToggleRow(
+                        title = "无障碍服务",
+                        desc = if (accGranted) "系统已授权，正在当心跳用：被系统重新绑定时重排闹钟。" else "系统绑定、几乎不被清；需在系统「无障碍」里手动打开。",
+                        checked = accOn,
+                        status = if (accGranted) "已授权" else "未授权",
+                        onCheckedChange = { v ->
+                            KeepAliveConfig.set(ctx, KeepAliveConfig.KEY_ACC, v)
+                            if (v && !accGranted) {
+                                Toast.makeText(ctx, "需要到系统「无障碍」里打开本应用", Toast.LENGTH_LONG).show()
+                                openAccessibilitySettings(ctx)
+                            } else reload()
+                        }
+                    )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                    ToggleRow(
+                        title = "通知监听",
+                        desc = if (notifyGranted) "已授权，同样只当心跳，不读取任何通知内容。" else "同样由系统绑定；该权限可以读取通知内容，隐私面更大。",
+                        checked = notifyOn,
+                        status = if (notifyGranted) "已授权" else "未授权",
+                        onCheckedChange = { v ->
+                            KeepAliveConfig.set(ctx, KeepAliveConfig.KEY_NOTIFY, v)
+                            if (v && !notifyGranted) {
+                                Toast.makeText(ctx, "需要到系统「通知使用权」里打开本应用", Toast.LENGTH_LONG).show()
+                                openNotificationAccessSettings(ctx)
+                            } else reload()
+                        }
+                    )
+                    TipBox(
+                        "风险：无障碍 = 能读屏 + 能代点，通知监听 = 能读通知正文。本应用两项都只当心跳——" +
+                            "被系统重新绑定时重排闹钟，不读屏、不读通知、不代替点击。" +
+                            "Android 13 起侧载应用要先在「应用信息 → 允许受限设置」放行才能开启。"
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(12.dp))
+
+            // ── 高代价两项 ───────────────────────────────────────
+            SectionTitle("高代价 · 默认关闭（仅本页可开）")
+            Card(shape = RoundedCornerShape(16.dp)) {
+                Column {
+                    ToggleRow(
+                        title = "常驻 WakeLock",
+                        desc = "保持 CPU 唤醒：10 分钟超时 + 每 9 分钟续期，不做无限期持锁。",
+                        checked = wakelockOn,
+                        status = if (wakelockOn) persistState else "已关闭",
+                        onCheckedChange = { v ->
+                            KeepAliveConfig.set(ctx, KeepAliveConfig.KEY_WAKELOCK, v)
+                            applyToggle(KeepAliveConfig.KEY_WAKELOCK)
+                        }
+                    )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                    ToggleRow(
+                        title = "电量安全阀",
+                        desc = "省电模式或电量低于阈值时，整体暂停上面两个高代价项并显示原因；关掉安全阀则一直保持。",
+                        checked = guardOn,
+                        status = if (guardOn) "阈值 ${floor}%" else "已关闭",
+                        onCheckedChange = { v ->
+                            KeepAliveConfig.set(ctx, KeepAliveConfig.KEY_GUARD, v)
+                            if (KeepAliveConfig.persistNeeded(ctx)) OaPersistService.start(ctx)
+                            reload()
+                        }
+                    )
+                    if (guardOn) {
+                        Column(Modifier.padding(start = 14.dp, end = 14.dp, bottom = 6.dp)) {
+                            Slider(
+                                value = floor.toFloat(),
+                                onValueChange = { v -> floor = (Math.round(v / 5f) * 5).coerceIn(5, 25) },
+                                valueRange = 5f..25f,
+                                steps = 3
+                            )
+                            Text(
+                                "${KeepAliveConfig.FLOOR_MIN}% – ${KeepAliveConfig.FLOOR_MAX}%，按 5% 步进；当前 $floor%",
+                                fontSize = 10.5.sp, color = MaterialTheme.colorScheme.outline
+                            )
+                        }
+                    }
+                    // 松手才落盘，避免拖动过程中反复起停服务
+                    LaunchedEffect(floor) { KeepAliveConfig.setFloor(ctx, floor) }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                    ToggleRow(
+                        title = "播放静音音频",
+                        desc = "循环播放 30 秒全零静音（运行时生成 8 kHz 单声道 WAV，音量 0，不抢音频焦点）。部分 ROM 会因此降低回收概率，也可能完全无效。",
+                        checked = silentOn,
+                        status = if (silentOn) persistState else "已关闭",
+                        onCheckedChange = { v ->
+                            KeepAliveConfig.set(ctx, KeepAliveConfig.KEY_SILENT, v)
+                            applyToggle(KeepAliveConfig.KEY_SILENT)
+                        }
+                    )
+                    TipBox(
+                        "代价：常驻 WakeLock 约每小时多耗 3–8% 电（因机型而异）；静音音频可能让系统出现媒体音量条、" +
+                            "与其它播放器争抢音频通道，不少 ROM 还会提示「后台播放音频」。两项都不保证生效。"
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(12.dp))
+
             // ── 自启动（读不到状态，只能跳设置） ─────────────────
+            SectionTitle("厂商限制 · 需手动确认")
             Card(shape = RoundedCornerShape(16.dp)) {
                 Column(Modifier.padding(horizontal = 14.dp, vertical = 6.dp)) {
                     CheckRow(
@@ -346,6 +567,58 @@ fun BackgroundGuideScreen(nav: NavHostController) {
     }
 }
 
+/** 分段小标题 */
+@Composable
+private fun SectionTitle(text: String) {
+    Text(
+        text, fontSize = 11.sp, color = MaterialTheme.colorScheme.outline,
+        modifier = Modifier.padding(start = 4.dp, bottom = 6.dp)
+    )
+}
+
+/** 开关行：标题 + 说明 + 右侧开关，底下跟一行状态字 */
+@Composable
+private fun ToggleRow(
+    title: String,
+    desc: String,
+    checked: Boolean,
+    status: String,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 11.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(title, fontSize = 13.5.sp, fontWeight = FontWeight.Medium)
+            Spacer(Modifier.height(2.dp))
+            Text(desc, fontSize = 10.5.sp, color = MaterialTheme.colorScheme.outline)
+            Spacer(Modifier.height(3.dp))
+            Text(
+                status, fontSize = 10.sp,
+                color = if (checked) Color(0xFF43A047) else MaterialTheme.colorScheme.outline
+            )
+        }
+        Spacer(Modifier.width(10.dp))
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}
+
+/** 琥珀色提示块：风险 / 代价说明就放在对应分组里，不藏到二级页面 */
+@Composable
+private fun TipBox(text: String) {
+    Box(
+        Modifier
+            .padding(start = 14.dp, end = 14.dp, bottom = 12.dp)
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(Color(0xFFFDF6E8))
+            .padding(10.dp)
+    ) {
+        Text(text, fontSize = 10.5.sp, color = Color(0xFF7A5A12), lineHeight = 15.sp)
+    }
+}
+
 /** 一行检查项：标题 + 状态 + 说明 + 右侧按钮；ok = null 表示「读不到，需人工确认」 */
 @Composable
 private fun CheckRow(
@@ -404,7 +677,7 @@ private fun CheckRow(
     }
 }
 
-// ───────────────────────────── 系统开关读取与跳转 ─────────────────────────────
+// ───────────────────────────── 状态读取与跳转 ─────────────────────────────
 
 private fun notiGranted(ctx: Context): Boolean =
     Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
@@ -414,6 +687,76 @@ private fun notiGranted(ctx: Context): Boolean =
 private fun batteryFree(ctx: Context): Boolean = runCatching {
     ctx.getSystemService(PowerManager::class.java)?.isIgnoringBatteryOptimizations(ctx.packageName) ?: false
 }.getOrDefault(false)
+
+/** 无障碍是否已经授权给本应用（读系统设置里的启用列表，不需要额外权限） */
+private fun accGranted(ctx: Context): Boolean = runCatching {
+    val raw = Settings.Secure.getString(
+        ctx.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+    ).orEmpty()
+    raw.split(':').any { it.contains(ctx.packageName) && it.contains("KeepAliveAccService") }
+}.getOrDefault(false)
+
+/** 通知监听是否已授权（API 27+ 有官方查询接口） */
+private fun notifyGranted(ctx: Context): Boolean = runCatching {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O_MR1) {
+        val raw = Settings.Secure.getString(
+            ctx.contentResolver, "enabled_notification_listeners"
+        ).orEmpty()
+        raw.split(':').any { it.contains(ctx.packageName) }
+    } else {
+        val nm = ctx.getSystemService(android.app.NotificationManager::class.java)
+        nm.isNotificationListenerAccessGranted(
+            ComponentName(ctx, com.example.a666.oa.NotifyWatchService::class.java)
+        )
+    }
+}.getOrDefault(false)
+
+/** 高代价两项的当前状态：没开 → 未开启；开了但服务没跑 → 说明会被谁拉起；跑着 → 运行中或带暂停原因 */
+private fun persistStateText(ctx: Context): String {
+    if (!KeepAliveConfig.persistNeeded(ctx)) return "未开启"
+    if (!OaPersistService.running) return "未运行（打开应用或等下次唤醒后拉起）"
+    val why = KeepAliveConfig.pausedReason(ctx)
+    return if (why.isBlank()) "运行中" else "已暂停（$why）"
+}
+
+/** 当前是否处在某个时段的「常驻窗口」里（时段开始前 30 分钟 → 时段结束） */
+private fun holdStateText(ctx: Context, enabled: Boolean): String {
+    if (!enabled) return "已关闭"
+    val now = System.currentTimeMillis()
+    val today = OaTime.today()
+    OaWindows.all(ctx).forEach { w ->
+        val start = OaTime.start(today, w) - OaHoldService.LEAD_MS
+        val end = OaTime.end(today, w)
+        if (now in start..end) return "窗口内（${w.label} ${OaTime.windowText(w)}）"
+    }
+    val next = OaWindows.all(ctx)
+        .map { OaTime.start(today, it) - OaHoldService.LEAD_MS }
+        .firstOrNull { it > now }
+    return if (next != null) "等待 ${OaTime.format(next)} 进窗" else "今日窗口已过"
+}
+
+private fun openAccessibilitySettings(ctx: Context) {
+    startFirst(
+        ctx,
+        listOf(
+            Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${ctx.packageName}"))
+        ),
+        "没找到无障碍设置页，已打开本应用详情页"
+    )
+}
+
+private fun openNotificationAccessSettings(ctx: Context) {
+    startFirst(
+        ctx,
+        listOf(
+            Intent("android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS")
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${ctx.packageName}"))
+        ),
+        "没找到「通知使用权」设置页，已打开本应用详情页"
+    )
+}
 
 private fun openNotificationSettings(ctx: Context) {
     val intents = listOf(

@@ -39,7 +39,9 @@ object OaCheckinRunner {
         ctx: Context,
         windowIndex: Int,
         manual: Boolean = false,
-        plannedAt: Long = 0L
+        plannedAt: Long = 0L,
+        /** >0 时给这一轮加个总时长上限（JobScheduler 补跑用：job 本身不能跑太久） */
+        budgetMs: Long = 0L
     ): OaRunResult =
         withContext(Dispatchers.IO) {
             val now = System.currentTimeMillis()
@@ -54,13 +56,15 @@ object OaCheckinRunner {
                 else -> now
             }
 
-            // 重试截止时间：自动打卡到本时间窗结束（留 90 秒容差），手动测试 10 分钟
-            val deadline =
+            // 重试截止时间：自动打卡到本时间窗结束（留 90 秒容差），手动测试 2 分钟；
+            // 传了 budgetMs 的再夹一层，保证补跑任务能在系统给的执行窗口内收尾
+            var deadline =
                 if (!manual && windowIndex in OaWindows.all(ctx).indices) {
                     OaTime.end(OaTime.today(), OaWindows.all(ctx)[windowIndex]) + 90_000L
                 } else {
                     now + MANUAL_RETRY_LIMIT_MS
                 }
+            if (budgetMs > 0) deadline = deadline.coerceAtMost(now + budgetMs)
 
             // 「一击就退」的失败（机器码 / 没账号 / 没围栏 / 已过窗）不重试
             suspend fun failWith(accountId: Long, message: String, code: String): OaRunResult {
