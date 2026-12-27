@@ -145,7 +145,7 @@ fun OaCheckinScreen(nav: NavHostController) {
                     Spacer(Modifier.height(4.dp))
                     // 口径说明：只在时段窗口内打，成功一次即止，窗口外一律不打
                     Text(
-                        "每个时段只在窗口内打卡，成功一次即止；提交后会回查 OA 确认，窗口外（含提前）一律不打卡",
+                        "每个时段只在窗口内打卡，成功一次即止；提交后会回查 OA 确认，最后 5 分钟再查一次、没记录才补打，窗口外（含提前）一律不打卡",
                         fontSize = 10.sp, color = MaterialTheme.colorScheme.outline
                     )
                     Spacer(Modifier.height(4.dp))

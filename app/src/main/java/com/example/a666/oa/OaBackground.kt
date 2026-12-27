@@ -52,8 +52,15 @@ object OaAlarmScheduler {
     /** 预热服务最多提前这么多等计划时刻，超过就当计划已过期 */
     const val WARM_MAX_LEAD_MS = 900_000L
 
-    /** 第二道保险：窗口结束前这么多分钟再查一次有没有打成 */
+    /** 第二道保险（外出单用）：填报窗口结束前 2 分钟再查一次有没有报上去 */
     const val CHECK_LEAD_MS = 120_000L
+
+    /**
+     * 打卡保底：每个时段**最后 5 分钟**再核对一次。
+     * 到点时先查 OA 本时段有没有打卡记录，有就什么都不做，没有才补打一次；
+     * 补打同样走 OaCheckinRunner 的四道闸门，「一个时段只能成功一次」照旧成立。
+     */
+    const val CHECKIN_LEAD_MS = 300_000L
 
     fun scheduleAll(ctx: Context) {
         runCatching {
@@ -72,18 +79,25 @@ object OaAlarmScheduler {
                 val fired = OaPlanStore.isFired(ctx, today.date, w.index)
                 val windowStart = OaTime.start(OaTime.today(), w)
                 val windowEnd = OaTime.end(OaTime.today(), w)
-                // 第二道保险排在窗口结束前 2 分钟：到那时还没打成，就当场补一次
-                val checkAt = windowEnd - CHECK_LEAD_MS
-                if (!fired && checkAt > now + 20_000L && checkAt < windowEnd) {
+                // 保底核对排在「本时段最后 5 分钟」的起点：到那时先查这个时段有没有打卡记录，没有就补打。
+                // 自定义时段可能被收窄到不足 5 分钟，这时把核对点夹到时段内前 30 秒之后，别跑到窗口前面去。
+                val checkAt = (windowEnd - CHECKIN_LEAD_MS).coerceAtLeast(windowStart + 30_000L)
+                // 这一路不按「是否触发过」决定，而是每次都排上：主闹钟跑过一次但失败了，同样需要这最后一次核对。
+                // 已经成功的情况由执行端先查本地记录挡掉，到点只是白醒一次，不会重复提交。
+                if (checkAt > now + 20_000L && checkAt < windowEnd - 20_000L) {
                     scheduleCheck(am, ctx, w.index, checkAt, false)
                 } else {
                     cancelCheck(ctx, w.index, false)
                 }
                 // 明天的兜底也一起排好，免得只有预热和主闹钟、到明天早上没人再核一次
+                val nextStart = OaTime.start(OaTime.today().plusDays(1), w)
                 val nextEnd = OaTime.end(OaTime.today().plusDays(1), w)
-                val nextCheck = nextEnd - CHECK_LEAD_MS
-                if (nextCheck > now + 20_000L) scheduleCheck(am, ctx, w.index, nextCheck, true)
-                else cancelCheck(ctx, w.index, true)
+                val nextCheck = (nextEnd - CHECKIN_LEAD_MS).coerceAtLeast(nextStart + 30_000L)
+                if (nextCheck > now + 20_000L && nextCheck < nextEnd - 20_000L) {
+                    scheduleCheck(am, ctx, w.index, nextCheck, true)
+                } else {
+                    cancelCheck(ctx, w.index, true)
+                }
                 val at = when {
                     !fired && todayAt > now -> todayAt
                     !fired && now in windowStart..windowEnd -> now + 5_000L
@@ -371,18 +385,27 @@ class OaCheckinService : Service() {
             return START_NOT_STICKY
         }
 
-        // 第二道保险：窗口结束前 2 分钟核对一次。已成功就什么都不做；
-        // 一点都没跑成 → 当场补；跑过但失败了 → 再补一次（失败那次没有落 OA 记录，补一次不会重叠）
+        // 保底核对：本时段最后 5 分钟到点。先看这个时段今天有没有成功记录，有就什么都不做；
+        // 没有就进 OaCheckinRunner —— 它一定先查 OA 本时段的打卡流水，查到了按成功记账、不提交，
+        // 只有确实一条都没有才补打一次，所以「一个时段只成功一次」不会被这一路打破。
         scope.launch {
             if (check) {
                 val done = runCatching {
                     OaLogStore.hasSuccessToday(this@OaCheckinService, index)
                 }.getOrDefault(false)
-                if (done) {
+                val w = OaWindows.all(this@OaCheckinService).getOrNull(index)
+                val now = System.currentTimeMillis()
+                val inWindow = w != null &&
+                    now >= OaTime.start(OaTime.today(), w) && now <= OaTime.end(OaTime.today(), w)
+                if (done || !inWindow) {
+                    // 已成功 / 闹钟被系统推迟到窗口外：都不该再补打，直接按当前状态重排
                     runCatching { OaAlarmScheduler.scheduleAll(this@OaCheckinService) }
                     release()
                     return@launch
                 }
+                // 计划时刻传 0：执行端回落到这个时段原本抽好的时刻，记录里不会把「核对时刻」当计划
+                execute(index, 0L, retry = true)
+                return@launch
             }
             if (warm) {
                 // 预热：先把会话热起来，失败不影响到点再登一次
