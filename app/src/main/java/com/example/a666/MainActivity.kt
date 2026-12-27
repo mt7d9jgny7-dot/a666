@@ -226,7 +226,8 @@ class MainActivity : FragmentActivity() {
     /**
      * 微信 / QQ / 文件管理器把抓包文件（.har / .json / .txt / .log / .hcy / .zip）分享过来：
      * 拷到缓存后交给 [com.example.a666.logic.TokenFileInbox]，由抓包导入页预览确认。
-     * 这是开发者及以上的功能，级别不够时按「需要开发者级别」提示，不再落到 .key 那条路去报「不是有效 Key」。
+     * 这是开发者及以上的功能，级别不够时对外只说「不支持的文件类型」（不暴露级别门槛，
+     * 也不再落到 .key 那条路去报「不是有效 Key」）。
      *
      * @return true 表示这个 Intent 已经按抓包文件处理过（调用方不用再走 .key 分支）
      */
@@ -234,14 +235,15 @@ class MainActivity : FragmentActivity() {
         if (!TokenFileImport.isTokenFile(this, intent)) return false
         val uri = TokenFileImport.incomingUri(intent) ?: return false
         if (uri == lastCaptureUri) return true
-        lastCaptureUri = uri
         val allowed = runCatching {
             AccessPolicy.allows(LicenseStore.currentLevel(), LicenseFeature.TOKEN_FILE_IMPORT)
         }.getOrDefault(false)
         if (!allowed) {
-            if (!AppLock.screenLocked) toast("抓包文件导入 Token 需要开发者级别，当前级别不可用")
+            // 不暴露「需要开发者级别」：按不支持的文件类型告知，且不记 lastCaptureUri，升级后可重试
+            if (!AppLock.screenLocked) toast("不支持的文件类型")
             return true
         }
+        lastCaptureUri = uri
         lifecycleScope.launch {
             val name = TokenFileImport.displayNameOrNull(this@MainActivity, uri)
             // 临时读权限随时可能被收回：收到即拷成本地文件，再交给导入页解析
