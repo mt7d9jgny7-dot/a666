@@ -28,7 +28,11 @@ import androidx.navigation.NavHostController
 import com.example.a666.data.TokenVaultStore
 import com.example.a666.data.UserTokenDatabase
 import com.example.a666.data.entity.TokenEntity
+import com.example.a666.license.AccessPolicy
+import com.example.a666.license.LicenseFeature
+import com.example.a666.license.LicenseStore
 import com.example.a666.logic.TokenProbe
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.a666.ui.components.tokenvault.TokenRow
 import kotlinx.coroutines.launch
 import com.example.a666.ui.ha.Button
@@ -60,6 +64,10 @@ fun TokenVaultScreen(nav: NavHostController) {
     var saving by remember { mutableStateOf(false) }
     var checkingAll by remember { mutableStateOf(false) }
     var busyId by remember { mutableLongStateOf(-1L) }
+
+    // 抓包文件导入是开发者及以上才有的入口（Token 库本身专业起）
+    val license by LicenseStore.state.collectAsStateWithLifecycle()
+    val canImportFile = AccessPolicy.allows(license.level, LicenseFeature.TOKEN_FILE_IMPORT)
 
     fun toast(text: String) = Toast.makeText(ctx, text, Toast.LENGTH_SHORT).show()
 
@@ -211,6 +219,30 @@ fun TokenVaultScreen(nav: NavHostController) {
                             enabled = !saving,
                             modifier = Modifier.weight(1f)
                         ) { Text(if (saving) "验活中…" else "保存", fontSize = 12.sp) }
+                    }
+                }
+            }
+
+            // ───── 从抓包文件导入（开发者及以上） ─────
+            if (canImportFile) {
+                Card(Modifier.fillMaxWidth()) {
+                    Row(
+                        Modifier.padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Text("从抓包文件导入", fontSize = 14.sp)
+                            Text(
+                                "支持 .har / .json / .txt / .log / .hcy / .zip；先预览再入库。" +
+                                    "微信 / QQ 里直接「分享到缴费查询」也会进这一页。",
+                                fontSize = 10.5.sp,
+                                color = MaterialTheme.colorScheme.outline
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = { nav.navigate("token_file_import") { launchSingleTop = true } }
+                        ) { Text("选文件", fontSize = 12.sp) }
                     }
                 }
             }

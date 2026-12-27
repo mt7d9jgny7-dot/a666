@@ -151,7 +151,8 @@ fun OaAccountScreen(nav: NavHostController) {
                     if (editingId > 0L) {
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            "原值不回显，保存修改需要把账号、密码、设备名称、设备号重新填一遍。",
+                            "已把这条账号的原值填在下面：账号、密码、设备名称、设备号都能直接看到并改哪项改哪项；" +
+                                "密码只在本机解密显示。改完点「保存修改」，不想改点「取消编辑」。",
                             fontSize = 10.sp, color = MaterialTheme.colorScheme.outline
                         )
                     }
@@ -159,14 +160,14 @@ fun OaAccountScreen(nav: NavHostController) {
 
                     OutlinedTextField(
                         value = account, onValueChange = { account = it },
-                        label = { Text(if (editingId > 0L) "账号（重新输入）" else "账号") },
+                        label = { Text("账号") },
                         singleLine = true, enabled = !busy,
                         modifier = Modifier.fillMaxWidth()
                     )
                     Spacer(Modifier.height(8.dp))
                     OutlinedTextField(
                         value = password, onValueChange = { password = it },
-                        label = { Text(if (editingId > 0L) "密码（修改时必须重新输入）" else "密码") },
+                        label = { Text("密码") },
                         singleLine = true, enabled = !busy,
                         visualTransformation = PasswordVisualTransformation(),
                         modifier = Modifier.fillMaxWidth()
@@ -174,13 +175,13 @@ fun OaAccountScreen(nav: NavHostController) {
                     Spacer(Modifier.height(8.dp))
                     OutlinedTextField(
                         value = deviceName, onValueChange = { deviceName = it },
-                        label = { Text(if (editingId > 0L) "设备名称（重新输入）" else "设备名称") }, singleLine = true, enabled = !busy,
+                        label = { Text("设备名称") }, singleLine = true, enabled = !busy,
                         modifier = Modifier.fillMaxWidth()
                     )
                     Spacer(Modifier.height(8.dp))
                     OutlinedTextField(
                         value = deviceNo, onValueChange = { deviceNo = it },
-                        label = { Text(if (editingId > 0L) "设备号（重新输入）" else "设备号") }, singleLine = true, enabled = !busy,
+                        label = { Text("设备号") }, singleLine = true, enabled = !busy,
                         modifier = Modifier.fillMaxWidth()
                     )
                     Spacer(Modifier.height(10.dp))
@@ -261,12 +262,20 @@ fun OaAccountScreen(nav: NavHostController) {
                                                 onClick = {
                                                     Haptics.key(view)
                                                     editingId = row.id
-                                                    // 不回显明文：编辑时清空，要求重新输入四项
-                                                    account = ""
+                                                    // 编辑时把已保存的四项先填进输入框，改哪项改哪项；
+                                                    // 密码存在本地加密字段里（TokenCipher），这里解出来填上，只在这台手机上可见
+                                                    account = row.account
+                                                    deviceName = row.deviceName
+                                                    deviceNo = row.deviceNo
                                                     password = ""
-                                                    deviceName = ""
-                                                    deviceNo = ""
                                                     menuOpen = false
+                                                    scope.launch {
+                                                        val p = OaAccountStore.passwordOf(ctx, row.id)
+                                                        // 用户可能已经开始手动输入：只在还空着、且仍在编辑这一条时才回填
+                                                        if (p.isNotEmpty() && password.isEmpty() && editingId == row.id) {
+                                                            password = p
+                                                        }
+                                                    }
                                                 }
                                             ) { Icon(Icons.Default.Edit, "编辑", modifier = Modifier.size(18.dp)) }
                                             IconButton(

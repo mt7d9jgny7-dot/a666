@@ -75,6 +75,8 @@ enum class LicenseFeature(val min: LicenseLevel) {
     // 开发者：OA 自动打卡 + 开发者模式
     LAB_OA(LicenseLevel.DEVELOPER),
     DEV_MODE(LicenseLevel.DEVELOPER),
+    /** 从抓包文件导入 Token（Token 库页的入口；Token 库本身是专业及以上） */
+    TOKEN_FILE_IMPORT(LicenseLevel.DEVELOPER),
 
     // 所有者：系统截屏 / 录屏开关
     DEV_SCREEN_CAPTURE(LicenseLevel.OWNER)

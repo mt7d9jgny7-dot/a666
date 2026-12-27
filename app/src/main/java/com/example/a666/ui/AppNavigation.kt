@@ -88,6 +88,20 @@ fun AppNavigation(prefsManager: PrefsManager) {
         }
         nav.navigate(route) { launchSingleTop = true }
     }
+    // 分享进来的抓包文件：直接进抓包导入页，页面自己取 [TokenFileInbox] 里的缓存文件解析
+    val pendingTokenFile by com.example.a666.logic.TokenFileInbox.pending.collectAsStateWithLifecycle()
+    LaunchedEffect(pendingTokenFile) {
+        if (pendingTokenFile == null) return@LaunchedEffect
+        // 首启时 startRoute 还在探测、NavHost 没挂上，这里直接 navigate 会抛
+        // 「Navigation graph has not been set」把进程崩掉：等图挂好再进
+        var waited = 0
+        while (nav.currentDestination == null && waited < 5_000) {
+            kotlinx.coroutines.delay(50)
+            waited += 50
+        }
+        if (nav.currentDestination == null) return@LaunchedEffect
+        nav.navigate("token_file_import") { launchSingleTop = true }
+    }
     CompositionLocalProvider(LocalPrefs provides prefsManager) {
         val start = startRoute
         if (start == null) {
@@ -164,6 +178,10 @@ fun AppNavigation(prefsManager: PrefsManager) {
         composable("update") { UpdateScreen(nav) } // 在线更新（GitHub Releases）
             // Token 库：首页「工具」区第三行进入（在线查询之下）
             composable("token_vault") { Gate(LicenseFeature.TOKEN_VAULT, nav) { TokenVaultScreen(nav) } }
+            // 抓包文件导入 Token：开发者及以上（Token 库本身是专业及以上，这里再抬一档）
+            composable("token_file_import") {
+                Gate(LicenseFeature.TOKEN_FILE_IMPORT, nav) { TokenFileImportScreen(nav) }
+            }
 
             // 实验室（内测及以上）：数据库查看 / 自动化脚本 / 位置模拟 / OA 打卡
             composable("lab") { Gate(LicenseFeature.LAB_ENTRY, nav) { LabScreen(nav) } }

@@ -53,6 +53,10 @@ import com.example.a666.excel.ImportKindDetector
 import com.example.a666.license.KeyShare
 import com.example.a666.license.LicenseImporter
 import com.example.a666.license.LicenseStore
+import com.example.a666.license.AccessPolicy
+import com.example.a666.license.LicenseFeature
+import com.example.a666.logic.TokenFileImport
+import com.example.a666.logic.TokenFileInbox
 import com.example.a666.security.AppLock
 import com.example.a666.security.Guard
 import com.example.a666.ui.AppNavigation
@@ -169,6 +173,9 @@ class MainActivity : FragmentActivity() {
     /** 分享 / 打开进来的表格同样只处理一次 */
     private var lastExcelUri: Uri? = null
 
+    /** 分享进来的抓包文件（Token 导入）同样只处理一次 */
+    private var lastCaptureUri: Uri? = null
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
@@ -211,7 +218,49 @@ class MainActivity : FragmentActivity() {
             }
             return
         }
+        // 抓包文件（Token 导入）优先于 .key：两者都可能带 application/octet-stream 类型
+        if (handleIncomingCapture(intent)) return
         handleIncomingKey(intent)
+    }
+
+    /**
+     * 微信 / QQ / 文件管理器把抓包文件（.har / .json / .txt / .log / .hcy / .zip）分享过来：
+     * 拷到缓存后交给 [com.example.a666.logic.TokenFileInbox]，由抓包导入页预览确认。
+     * 这是开发者及以上的功能，级别不够时按「需要开发者级别」提示，不再落到 .key 那条路去报「不是有效 Key」。
+     *
+     * @return true 表示这个 Intent 已经按抓包文件处理过（调用方不用再走 .key 分支）
+     */
+    private fun handleIncomingCapture(intent: Intent?): Boolean {
+        if (!TokenFileImport.isTokenFile(this, intent)) return false
+        val uri = TokenFileImport.incomingUri(intent) ?: return false
+        if (uri == lastCaptureUri) return true
+        lastCaptureUri = uri
+        val allowed = runCatching {
+            AccessPolicy.allows(LicenseStore.currentLevel(), LicenseFeature.TOKEN_FILE_IMPORT)
+        }.getOrDefault(false)
+        if (!allowed) {
+            if (!AppLock.screenLocked) toast("抓包文件导入 Token 需要开发者级别，当前级别不可用")
+            return true
+        }
+        lifecycleScope.launch {
+            val name = TokenFileImport.displayNameOrNull(this@MainActivity, uri)
+            // 临时读权限随时可能被收回：收到即拷成本地文件，再交给导入页解析
+            val file = runCatching {
+                TokenFileImport.copyToCache(this@MainActivity, uri, name)
+            }.getOrNull()
+            if (file == null) {
+                if (!AppLock.screenLocked) toast("没有读取该文件的权限，请到 Token 库 →「从抓包文件导入」重新选它")
+                return@launch
+            }
+            // 锁屏时先安静收下，解锁后由导入页接手再提示
+            if (!AppLock.screenLocked) toast("已收到抓包文件，正在解析…")
+            // 缓存副本名带 `capture_时间戳_` 前缀，界面上要显示原名
+            val shown = name?.takeIf { it.isNotBlank() }
+                ?: uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
+                ?: file.name.replace(Regex("^capture_\\d+_"), "")
+            TokenFileInbox.offer(file, shown)
+        }
+        return true
     }
 
     /**

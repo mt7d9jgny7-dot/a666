@@ -101,6 +101,42 @@
                 <data android:scheme="content" android:mimeType="application/x-msexcel" />
                 <data android:scheme="file" android:mimeType="application/x-msexcel" />
             </intent-filter>
+            <!-- 抓包文件回流（Token 导入，开发者及以上才有入口，级别不够时应用内提示）：
+                微信 / QQ / 文件管理器把 .har / .json / .txt / .log / .hcy / .zip 分享过来时直接进导入页 -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="application/json" />
+                <data android:mimeType="text/plain" />
+                <data android:mimeType="application/har+json" />
+                <data android:mimeType="application/zip" />
+                <data android:mimeType="application/x-zip-compressed" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="content" android:mimeType="application/json" />
+                <data android:scheme="file" android:mimeType="application/json" />
+                <data android:scheme="content" android:mimeType="text/plain" />
+                <data android:scheme="file" android:mimeType="text/plain" />
+                <data android:scheme="content" android:mimeType="application/har+json" />
+                <data android:scheme="file" android:mimeType="application/har+json" />
+            </intent-filter>
+            <!-- 抓包文件扩展名兜底：file:// / content:// 且没给类型时按后缀认 -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="file" android:pathPattern=".*\\.har" />
+                <data android:scheme="file" android:pathPattern=".*\\.json" />
+                <data android:scheme="file" android:pathPattern=".*\\.log" />
+                <data android:scheme="file" android:pathPattern=".*\\.hcy" />
+                <data android:scheme="content" android:pathPattern=".*\\.har" />
+                <data android:scheme="content" android:pathPattern=".*\\.json" />
+                <data android:scheme="content" android:pathPattern=".*\\.log" />
+                <data android:scheme="content" android:pathPattern=".*\\.hcy" />
+            </intent-filter>
             <!-- 扩展名兜底：文件管理器给出的是无类型的 content:// / file:// 路径 -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
