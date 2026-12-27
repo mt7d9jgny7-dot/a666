@@ -369,11 +369,14 @@ class OaCheckinService : Service() {
         runCatching { getSystemService(NotificationManager::class.java).notify(NID, n) }
     }
 
-    /** wakelock：预热要握到计划时刻之后，普通触发只握几分钟够跑完一次请求 */
+    /**
+     * wakelock：预热要握到计划时刻之后；普通触发可能是「失败换点重试到窗口结束」，
+     * 不能只握几分钟，否则屏幕熄灭后重试会被 Doze 拖长，直接握满 20 分钟。
+     */
     private fun acquireWake(warm: Boolean, plannedAt: Long): PowerManager.WakeLock? = runCatching {
         val hold = if (warm && plannedAt > 0) {
             (plannedAt - System.currentTimeMillis()) + 120_000L
-        } else 300_000L
+        } else 1_200_000L
         val ms = hold.coerceIn(60_000L, 1_200_000L)
         getSystemService(PowerManager::class.java)
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, WAKE_TAG)
