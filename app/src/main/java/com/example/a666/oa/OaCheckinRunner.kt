@@ -209,7 +209,17 @@ object OaCheckinRunner {
                 suspend fun attemptOnce(): Try {
                     // 与「自动报外出单」共用同一份会话：重叠执行也不会互相把对方踢下线
                     val session = OaSessionKeeper.session(account.account, account.password)
-                    val status = OaClient.status(session, gcj.first, gcj.second)
+                    // 读状态就会撞上 401：OA 的会话 Cookie 过期或被别处登录顶掉。
+                    // 这里给一条能直接照做的提示，而不是把「HTTP 401（attMobileManager.getAppUserCheckIn）」原样甩给用户。
+                    val status = try {
+                        OaClient.status(session, gcj.first, gcj.second)
+                    } catch (e: OaClient.SessionDeadException) {
+                        return Try(
+                            false, "SESSION",
+                            "OA 登录态失效（401）：到「OA 账号」点「测试登录」重建会话；" +
+                                "若在手机 OA App 上重新登过，会把这里的会话踢掉"
+                        )
+                    }
                     val statusCode = OaClient.errcode(status)
                     if (statusCode != "0") {
                         return Try(false, statusCode, "会话/状态失败：${OaClient.errmsg(status)}")

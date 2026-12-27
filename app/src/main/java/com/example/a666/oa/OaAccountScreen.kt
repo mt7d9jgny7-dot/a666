@@ -91,6 +91,39 @@ fun OaAccountScreen(nav: NavHostController) {
         }
     }
 
+    /** 用当前输入重新登录一次 OA 并读一条打卡状态，专门用来验证「打卡报 401」到底是哪一环。 */
+    fun testLogin() {
+        if (busy) return
+        val a = account.trim()
+        val p = password
+        if (a.isBlank() || p.isBlank()) {
+            Toast.makeText(ctx, "先填账号和密码再测试", Toast.LENGTH_SHORT).show()
+            return
+        }
+        busy = true
+        scope.launch {
+            val msg = try {
+                val session = OaSessionKeeper.session(a, p)
+                val st = OaClient.status(session)
+                val code = OaClient.errcode(st)
+                if (code == "0") {
+                    val member = OaClient.memberId(st)
+                    if (member.isBlank()) "登录成功，但没取到 member_id"
+                    else "登录成功，会话可用（member_id ${member.take(10)}…）"
+                } else {
+                    "登录成功但接口 errcode=$code：${OaClient.errmsg(st)}"
+                }
+            } catch (e: OaClient.SessionDeadException) {
+                "登录后被判定未登录：${e.message}"
+            } catch (e: Throwable) {
+                e.message ?: e.toString()
+            }
+            busy = false
+            Haptics.key(view)
+            Toast.makeText(ctx, msg, Toast.LENGTH_LONG).show()
+        }
+    }
+
     Scaffold(
         topBar = {
             TopAppBar(
@@ -165,7 +198,18 @@ fun OaAccountScreen(nav: NavHostController) {
                                 Text("取消编辑")
                             }
                         }
+                        Spacer(Modifier.width(8.dp))
+                        TextButton(
+                            onClick = { Haptics.key(view); testLogin() },
+                            enabled = !busy && account.isNotBlank() && password.isNotBlank()
+                        ) { Text("测试登录") }
                     }
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "「测试登录」会用上面填的账号密码重新建立一次 OA 会话并读一次打卡状态，" +
+                            "打卡报 HTTP 401 时就点这里：能通过说明登录没问题，通不过就是账号/密码或在 OA 侧被踢下线。",
+                        fontSize = 10.sp, color = MaterialTheme.colorScheme.outline
+                    )
                 }
             }
 

@@ -1,13 +1,18 @@
 package com.example.a666.oa
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Context
+import android.content.pm.PackageManager
 import android.graphics.Color as AndroidColor
+import android.location.LocationManager
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -25,7 +30,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.ContextCompat
 import androidx.navigation.NavHostController
+import com.example.a666.dev.mock.MockEngine
+import com.example.a666.dev.mock.MockStore
 import com.example.a666.ui.Haptics
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -56,13 +64,39 @@ fun OaFenceMapScreen(nav: NavHostController) {
     var saving by remember { mutableStateOf(false) }
     var autoAddress by remember { mutableStateOf("") }
     var addressByUser by remember { mutableStateOf(false) }
+    // 手机当前位置（WGS-84）：新建围栏时的默认视野就是这个，而不是一个固定占位点
+    var myLoc by remember { mutableStateOf<OaPoint?>(null) }
 
-    // 没有围栏点时给个与业务无关的视野占位点，用户自己在地图上选点
-    val start = points.firstOrNull() ?: OaPoint(39.9087, 116.3975)
+    // 已有顶点 → 从第一点看；新围栏 → 手机当前位置；都拿不到才退回占位点
+    val start = points.firstOrNull() ?: myLoc ?: OaPoint(35.2333, 115.4800)
     // WebView 的 onPageFinished 闭包只创建一次，必须读最新状态，否则围栏从库里读出来
     // 晚于页面加载完成时，仍然用空多边形和默认点初始化
     val startNow = rememberUpdatedState(start)
     val initialJsonNow = rememberUpdatedState(initialJson)
+
+    /**
+     * 把地图挪到手机当前位置。拿不到位置（没权限 / 定位服务关着 / 从没定位过）就提示，不动视野。
+     */
+    fun centerToMe(toastOnFail: Boolean) {
+        val loc = currentPoint(appCtx)
+        if (loc == null) {
+            if (toastOnFail) Toast.makeText(
+                ctx,
+                "拿不到手机定位：先打开系统定位，再给「缴费查询」位置权限",
+                Toast.LENGTH_SHORT
+            ).show()
+            return
+        }
+        myLoc = loc
+        web?.evaluateJavascript("Fence.centerTo(${loc.lat},${loc.lon})", null)
+    }
+
+    val locPerm = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) centerToMe(true)
+        else Toast.makeText(ctx, "没给位置权限，地图只能停在默认视野", Toast.LENGTH_SHORT).show()
+    }
 
     LaunchedEffect(id) {
         val f = OaFenceStore.byId(appCtx, id)
@@ -74,6 +108,8 @@ fun OaFenceMapScreen(nav: NavHostController) {
         points = f?.points.orEmpty()
         initialJson = toJson(points)
         if (loaded) web?.evaluateJavascript("Fence.load($initialJson)", null)
+        // 新建围栏（还没有顶点）：视野直接落在手机当前位置，不再停在固定占位点（北京天安门）
+        if (points.isEmpty()) centerToMe(false)
     }
 
     // 只认「省+市+区…」这种完整格式。老围栏里手填的“星月绿城”会在
@@ -226,10 +262,23 @@ fun OaFenceMapScreen(nav: NavHostController) {
                     }
                 }
                 Spacer(Modifier.height(2.dp))
-                Text(
-                    "已画 ${points.size} 个顶点；点击地图加点，完成后至少 3 个点。",
-                    fontSize = 11.sp, color = MaterialTheme.colorScheme.outline
-                )
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "已画 ${points.size} 个顶点；点击地图加点，完成后至少 3 个点。",
+                        fontSize = 11.sp, color = MaterialTheme.colorScheme.outline,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(
+                        onClick = {
+                            Haptics.key(view)
+                            val fine = ContextCompat.checkSelfPermission(
+                                ctx, Manifest.permission.ACCESS_FINE_LOCATION
+                            ) == PackageManager.PERMISSION_GRANTED
+                            if (fine) centerToMe(true)
+                            else locPerm.launch(Manifest.permission.ACCESS_FINE_LOCATION)
+                        }
+                    ) { Text("定位到我", fontSize = 11.sp) }
+                }
             }
 
             Box(Modifier.weight(1f).fillMaxWidth()) {
@@ -250,6 +299,13 @@ fun OaFenceMapScreen(nav: NavHostController) {
                                         "Fence.init(${s.lat},${s.lon});Fence.load(${initialJsonNow.value});",
                                         null
                                     )
+                                    // 页面加载可能晚于定位探测：这里再对一次，保证新围栏落在当前位置
+                                    if (initialJsonNow.value == "[]") {
+                                        currentPoint(appCtx)?.let { p ->
+                                            w?.evaluateJavascript("Fence.centerTo(${p.lat},${p.lon})", null)
+                                            myLoc = p
+                                        }
+                                    }
                                 }
                             }
                             addJavascriptInterface(object {
@@ -316,6 +372,34 @@ private fun toJson(points: List<OaPoint>): String {
     val arr = JSONArray()
     points.forEach { p -> arr.put(JSONArray().put(p.lat).put(p.lon)) }
     return arr.toString()
+}
+
+/**
+ * 「我这」到底是哪：位置模拟开着（[MockEngine.running]）就取模拟目标点（OA 看到的就是它），
+ * 否则取手机真实最后已知位置。两边都拿不到返回 null，由调用方退回默认视野。
+ */
+private fun currentPoint(ctx: Context): OaPoint? {
+    if (runCatching { MockEngine.running.value }.getOrDefault(false)) {
+        return OaPoint(MockStore.lat(ctx), MockStore.lon(ctx))
+    }
+    return lastKnownPoint(ctx)
+}
+
+/**
+ * 手机最后已知位置（WGS-84）。
+ * 没有位置权限、系统定位关着、或者这台机器从来没定位过，都返回 null —— 由调用方决定退回哪。
+ */
+private fun lastKnownPoint(ctx: Context): OaPoint? {
+    val fine = ContextCompat.checkSelfPermission(ctx, Manifest.permission.ACCESS_FINE_LOCATION) ==
+        PackageManager.PERMISSION_GRANTED
+    val coarse = ContextCompat.checkSelfPermission(ctx, Manifest.permission.ACCESS_COARSE_LOCATION) ==
+        PackageManager.PERMISSION_GRANTED
+    if (!fine && !coarse) return null
+    val lm = runCatching { ctx.getSystemService(LocationManager::class.java) }.getOrNull() ?: return null
+    val loc = runCatching { lm.getLastKnownLocation(LocationManager.GPS_PROVIDER) }.getOrNull()
+        ?: runCatching { lm.getLastKnownLocation(LocationManager.NETWORK_PROVIDER) }.getOrNull()
+        ?: runCatching { lm.getLastKnownLocation(LocationManager.PASSIVE_PROVIDER) }.getOrNull()
+    return loc?.let { OaPoint(it.latitude, it.longitude) }
 }
 
 private fun parse(json: String): List<OaPoint> = runCatching {

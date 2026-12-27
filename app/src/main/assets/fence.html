@@ -299,7 +299,9 @@ window.Fence = {
   zoomBy: zoomBy,
   undo: undo,
   clear: clear,
-  finish: finish
+  finish: finish,
+  // 宿主用「我的位置」重定位（WGS-84 传入，内部按底图转 GCJ-02）
+  centerTo: function (lat, lon) { centerTo(Number(lat), Number(lon), true); }
 };
 </script>
 </body>
