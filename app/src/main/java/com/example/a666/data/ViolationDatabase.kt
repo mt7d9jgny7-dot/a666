@@ -57,6 +57,9 @@ abstract class ViolationDatabase : RoomDatabase() {
     companion object {
         private const val DB_NAME = "violation.db"
 
+        /** 库文件名（只读对外暴露：向导要先看文件在不在，再决定要不要开库） */
+        val DB_FILE_NAME: String get() = DB_NAME
+
         /** 界面别称 */
         const val ALIAS = "违规库"
 

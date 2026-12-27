@@ -15,7 +15,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.time.LocalDate
-import java.util.Random
+import kotlin.random.Random
 
 /** 本机加密库打不开时，最后的错误摘要（页面据此给用户一句话，不再闪退）。 */
 object OaDbHealth {
@@ -86,7 +86,9 @@ object OaPlanStore {
         val end = OaTime.end(date, w)
         val latest = (end - SAFETY_MS).coerceAtLeast(start)
         val spanSec = ((latest - start) / 1000L).coerceAtLeast(0L)
-        val offset = if (spanSec > 0) Random().nextLong(spanSec + 1) else 0L
+        // 注意：不能用 java.util.Random.nextLong(bound)——那是 JDK17 才有的方法，
+        // Android 运行时没有这个虚方法，真机上直接 NoSuchMethodError 闪退（1.9.34 已踩）。
+        val offset = if (spanSec > 0) Random.nextLong(spanSec + 1) else 0L
         return start + offset * 1000L
     }
 

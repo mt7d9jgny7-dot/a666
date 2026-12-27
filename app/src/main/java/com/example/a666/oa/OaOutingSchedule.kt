@@ -25,7 +25,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.time.LocalDate
 import java.time.LocalTime
-import java.util.Random
+import kotlin.random.Random
 
 /** 自动报外出单总开关 + 当前选中的模板槽位。 */
 object OaOutingPrefs {
@@ -140,7 +140,7 @@ object OaOutingPlanStore {
             // 随机落在填报窗口内，并给登录、提交留出 60 秒。
             val latest = (end - SAFETY_MS).coerceAtLeast(start)
             val span = latest - start
-            val at = start + if (span > 0) Random().nextLong(span + 1) else 0L
+            val at = start + if (span > 0) Random.nextLong(span + 1) else 0L
             val edit = prefs.edit().putLong(key, at)
             // 新生成时顺手清掉历史日期的计划，避免 prefs 随天数无限增长
             val todayKey = OaTime.dateKey()

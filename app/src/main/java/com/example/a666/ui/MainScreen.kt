@@ -86,6 +86,8 @@ fun MainScreen(nav: NavHostController) {
                 if (AccessPolicy.allows(level, LicenseFeature.HEAT_CARD) && bigFont) {
                     HeatCard(Modifier.fillMaxWidth())
                 }
+                // 点过「跳过」的话，这里留一行提示条，一键回向导（点「知道了」就不再出现）
+                com.example.a666.ui.onboard.OnboardHintStrip(onOpen = { nav.navigate("onboard") })
                 SectionLabel("查询")
                 // 系统字体调大（老花眼）后，两列并排只剩半屏宽，标题和说明都挤成两三行；
                 // 这种时候直接改成一条一行，宽度全给文字。

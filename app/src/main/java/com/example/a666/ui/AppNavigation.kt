@@ -15,6 +15,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -39,6 +40,36 @@ fun AppNavigation(prefsManager: PrefsManager) {
     // 先用 Keystore 镜像把级别定下来，再在后台从加密库校准
     remember { LicenseStore.bootstrap(ctx) }
     val license by LicenseStore.state.collectAsStateWithLifecycle()
+    // 首启分流：真·首次打开（无 Key / 库空 / 无平台账号 / 无 OA 账号）才进向导；
+    // 中途跳过的从上次那步继续；有数据的老用户静默写 done 直接进主页，不弹全屏。
+    var startRoute by remember { androidx.compose.runtime.mutableStateOf<String?>(null) }
+    LaunchedEffect(Unit) {
+        val level = runCatching { LicenseStore.currentLevel() }
+            .getOrDefault(com.example.a666.license.LicenseLevel.BASIC)
+        // 测试包（-PwithX86=true）专用：`setprop debug.a666.onboard 1` 强制回放向导，
+        // 因为测试包里内置了 Key、hasKey 恒为 true，正常判定永远走「老用户静默放行」。
+        // 正式包 BuildConfig.DEMO_LEVEL 恒为 false，这里整个判断不成立。
+        val forceOnboard = com.example.a666.BuildConfig.DEMO_LEVEL && runCatching {
+            Runtime.getRuntime().exec(arrayOf("getprop", "debug.a666.onboard"))
+                .inputStream.bufferedReader().use { it.readText() }.trim()
+        }.getOrNull() == "1"
+        if (forceOnboard) {
+            com.example.a666.ui.onboard.OnboardPrefs.reset(ctx)
+            startRoute = "onboard"
+            return@LaunchedEffect
+        }
+        // 探测加 3 秒上限：万一换钥线程还在跑（换钥会阻塞开库），也不能把启动卡在加载圈上
+        val snap = kotlinx.coroutines.withTimeoutOrNull(3000L) {
+            com.example.a666.ui.onboard.OnboardProbe.probe(ctx)
+        } ?: com.example.a666.ui.onboard.OnboardSnapshot(
+            hasKey = runCatching { LicenseStore.current().hasKey }.getOrDefault(false)
+        )
+        startRoute = if (com.example.a666.ui.onboard.OnboardPrefs.decide(ctx, snap, level)) "onboard" else "main"
+        android.util.Log.i(
+            "A666Onboard",
+            "level=$level hasKey=${snap.hasKey} users=${snap.users} platform=${snap.platformAccounts} oa=${snap.oaAccounts} firstRun=${snap.firstRun} -> $startRoute"
+        )
+    }
     LaunchedEffect(Unit) {
         LicenseStore.refresh(ctx)
     }
@@ -58,9 +89,29 @@ fun AppNavigation(prefsManager: PrefsManager) {
         nav.navigate(route) { launchSingleTop = true }
     }
     CompositionLocalProvider(LocalPrefs provides prefsManager) {
+        val start = startRoute
+        if (start == null) {
+            // 首启判定还没回来：短暂白屏 + 一行提示，比先画主页再跳走更稳（探测最多 3 秒）
+            androidx.compose.foundation.layout.Box(
+                Modifier.fillMaxSize(),
+                contentAlignment = Alignment.Center
+            ) {
+                androidx.compose.foundation.layout.Column(
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    androidx.compose.material3.CircularProgressIndicator()
+                    Text(
+                        "正在检查本机配置…",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 12.dp)
+                    )
+                }
+            }
+            return@CompositionLocalProvider
+        }
         NavHost(
             navController = nav,
-            startDestination = "main",
+            startDestination = start,
             // 关闭页面切换的淡入淡出（默认 700ms）：转场期间旧页面还盖在新页面上面，
             // 点下去会被旧页面吃掉，看起来就是「已经返回了还能点到上一页的内容」。
             enterTransition = { EnterTransition.None },
@@ -69,6 +120,8 @@ fun AppNavigation(prefsManager: PrefsManager) {
             popExitTransition = { ExitTransition.None },
         ) {
             composable("main") { MainScreen(nav) }
+            // 首次使用向导：六步（授权 / 导入 / 平台账号 / OA / 欢迎，按级别裁剪），每步可整页跳过
+            composable("onboard") { com.example.a666.ui.onboard.OnboardScreen(nav) }
             composable("violation_query") { ViolationQueryScreen(nav) }
             // 大楼查看支持从室温查询页直达：c=小区 b=大楼 f=要定位的卡号（都可省略，省略即原来的手动选择）
             composable(

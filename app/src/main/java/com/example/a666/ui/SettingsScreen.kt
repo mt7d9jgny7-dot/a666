@@ -105,6 +105,13 @@ fun SettingsScreen(
             // 背景图：留在设置页原位置，不属于配色设置
             BackgroundSettingsSection(prefs)
 
+            // 首次使用向导（所有级别）：随时按当前真实状态重新检查四项配置
+            HorizontalDivider()
+            PlatformAccountEntry(
+                title = "首次使用向导",
+                summary = "按当前状态重新检查授权、初始数据、平台账号、OA 账号"
+            ) { nav.navigate("onboard") }
+
             // 平台账号管理（最下方）：只有高级/开发者显示
             if (AccessPolicy.allows(level, LicenseFeature.PLATFORM_ACCOUNTS)) {
                 HorizontalDivider()
