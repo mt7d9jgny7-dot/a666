@@ -18,17 +18,19 @@ data class OaWindow(
 )
 
 /**
- * 四个窗口的出厂时段（用户没自定义过就用这套）。
- * 1.9.31 起口径放宽到「整个上下班区间」，只要求落在这个区间内：
+ * 四个时段的**硬边界**（不可越过）：自定义只能在各自的这条线内收窄，
+ * 不能提前到更早，也不能延到更晚。
  * 上午上班 06:00–08:29、上午下班 12:01–12:59、下午上班 13:01–13:59、下午下班 20:30–22:30。
- * 每个窗口仍可在「自定义打卡时段」里单独改起止。
  */
-val OA_WINDOWS: List<OaWindow> = listOf(
+val OA_WINDOW_BOUNDS: List<OaWindow> = listOf(
     OaWindow(0, "上午上班", 6, 0, 8, 29),
     OaWindow(1, "上午下班", 12, 1, 12, 59),
     OaWindow(2, "下午上班", 13, 1, 13, 59),
     OaWindow(3, "下午下班", 20, 30, 22, 30)
 )
+
+/** 出厂默认 = 用满整条边界（没自定义过的窗口就是边界本身） */
+val OA_WINDOWS: List<OaWindow> = OA_WINDOW_BOUNDS
 
 /**
  * 自定义时段：四个窗口的起止时间存 prefs（HH:mm），调度、页面、日志统一从这里取，
@@ -57,17 +59,39 @@ object OaWindows {
     fun all(ctx: Context): List<OaWindow> {
         ensureDefaultsOnce(ctx)
         val p = sp(ctx)
-        return OA_WINDOWS.map { def ->
-            val s = hm(p.getString("start:${def.index}", null), def.startHour, def.startMinute)
-            val e = hm(p.getString("end:${def.index}", null), def.endHour, def.endMinute)
-            OaWindow(def.index, def.label, s.first, s.second, e.first, e.second)
+        return OA_WINDOW_BOUNDS.map { def ->
+            val rawStart = hm(p.getString("start:${def.index}", null), def.startHour, def.startMinute)
+            val rawEnd = hm(p.getString("end:${def.index}", null), def.endHour, def.endMinute)
+            val lo = def.startHour * 60 + def.startMinute
+            val hi = def.endHour * 60 + def.endMinute
+            // 历史值或异常值一律夹回硬边界内：外面那部分时间永远不用来打卡
+            var s = (rawStart.first * 60 + rawStart.second).coerceIn(lo, hi - 1)
+            var e = (rawEnd.first * 60 + rawEnd.second).coerceIn(lo + 1, hi)
+            if (e <= s) {
+                s = lo
+                e = hi
+            }
+            OaWindow(def.index, def.label, s / 60, s % 60, e / 60, e % 60)
         }
     }
 
-    /** 存时段；起止不合法就不落盘，返回 false。 */
+    /** 第 index 个时段的硬边界（界面上要显示「只能在这条线内」） */
+    fun boundOf(index: Int): OaWindow? = OA_WINDOW_BOUNDS.getOrNull(index)
+
+    /**
+     * 存自定义时段。两条硬规则：起止都必须落在本时段的边界内、结束要晚于开始；
+     * 任何一条不满足就不落盘，返回 false（界面据此提示，不会悄悄改成别的值）。
+     */
     fun save(ctx: Context, windows: List<OaWindow>): Boolean {
-        if (windows.size != OA_WINDOWS.size) return false
-        if (windows.any { OaTime.minutes(it) <= 0 || OaTime.endMinutes(it) <= OaTime.minutes(it) }) return false
+        if (windows.size != OA_WINDOW_BOUNDS.size) return false
+        windows.forEachIndexed { i, w ->
+            val b = OA_WINDOW_BOUNDS[i]
+            val lo = b.startHour * 60 + b.startMinute
+            val hi = b.endHour * 60 + b.endMinute
+            val s = w.startHour * 60 + w.startMinute
+            val e = w.endHour * 60 + w.endMinute
+            if (s < lo || e > hi || e <= s) return false
+        }
         val e = sp(ctx).edit()
         windows.forEach { w ->
             e.putString("start:${w.index}", hhmm(w.startHour, w.startMinute))

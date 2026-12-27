@@ -398,19 +398,30 @@ private fun WindowEditDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    "点一下时间，用表盘选时分；结束要晚于开始。改完后今天与明天会按新时段重抽。",
+                    "每个时段只能在各自的边界内收窄，不能提前到更早、也不能延到更晚；结束要晚于开始。改完后今天与明天会按新时段重抽。",
                     fontSize = 11.sp, color = MaterialTheme.colorScheme.outline
                 )
                 list.forEachIndexed { i, w ->
+                    val b = OaWindows.boundOf(i) ?: w
+                    val lo = b.startHour * 60 + b.startMinute
+                    val hi = b.endHour * 60 + b.endMinute
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(w.label, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                        Column(Modifier.weight(1f)) {
+                            Text(w.label, fontSize = 12.sp)
+                            Text(
+                                "限 ${OaTime.windowText(b)}",
+                                fontSize = 9.sp, color = MaterialTheme.colorScheme.outline
+                            )
+                        }
                         TimeDialButton(
                             hour = w.startHour,
                             minute = w.startMinute,
                             modifier = Modifier.width(84.dp)
                         ) { h, m ->
+                            // 表盘可以转到任意时刻，这里夹回本时段边界内，越界的选择直接落在边界上
+                            val v = (h * 60 + m).coerceIn(lo, hi - 1)
                             list = list.toMutableList().also {
-                                it[i] = it[i].copy(startHour = h, startMinute = m)
+                                it[i] = it[i].copy(startHour = v / 60, startMinute = v % 60)
                             }
                             error = ""
                         }
@@ -420,8 +431,9 @@ private fun WindowEditDialog(
                             minute = w.endMinute,
                             modifier = Modifier.width(84.dp)
                         ) { h, m ->
+                            val v = (h * 60 + m).coerceIn(lo + 1, hi)
                             list = list.toMutableList().also {
-                                it[i] = it[i].copy(endHour = h, endMinute = m)
+                                it[i] = it[i].copy(endHour = v / 60, endMinute = v % 60)
                             }
                             error = ""
                         }
@@ -435,9 +447,22 @@ private fun WindowEditDialog(
         },
         confirmButton = {
             TextButton(onClick = {
-                val bad = list.indexOfFirst { OaTime.endMinutes(it) <= OaTime.minutes(it) }
+                // 逐行对边界再校验一次：起止超出边界、或结束不晚于开始，都当场指出来
+                val bad = list.indexOfFirst { w ->
+                    val b = OaWindows.boundOf(w.index) ?: return@indexOfFirst true
+                    val lo = b.startHour * 60 + b.startMinute
+                    val hi = b.endHour * 60 + b.endMinute
+                    val s = w.startHour * 60 + w.startMinute
+                    val e = w.endHour * 60 + w.endMinute
+                    s < lo || e > hi || e <= s
+                }
                 if (bad >= 0) {
-                    error = "${list[bad].label} 的结束时间要晚于开始时间"
+                    val b = OaWindows.boundOf(list[bad].index)
+                    error = if (b != null) {
+                        "${list[bad].label} 只能在 ${OaTime.windowText(b)} 之内，且结束要晚于开始"
+                    } else {
+                        "${list[bad].label} 的结束时间要晚于开始时间"
+                    }
                     return@TextButton
                 }
                 if (!OaWindows.save(ctx, list)) {
