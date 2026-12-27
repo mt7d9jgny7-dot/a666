@@ -253,19 +253,23 @@ fun RoomTempQueryScreen(nav: NavHostController) {
         RoomTempQueryRunner.login(ctx, includeAll = includeAll)
     }
 
-    // 「★ 关注 N」胶囊：平时是描边，处于关注筛选态时变成实心主色
-    val favChip: @Composable () -> Unit = {
+    // 「★ 关注 N」胶囊：平时是描边，处于关注筛选态时变成实心主色。
+    // 三颗胶囊均分一行宽度（各占 1/3），窄屏也不会把「关注」两个字裁成一个「关」。
+    val favChip: @Composable (Modifier) -> Unit = { m ->
         OutlinedButton(
             onClick = { setFavMode(!favMode) },
+            modifier = m,
+            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
             colors = if (favMode) ButtonDefaults.outlinedButtonColors(
                 containerColor = MaterialTheme.colorScheme.primary,
                 contentColor = Color.White
             ) else ButtonDefaults.outlinedButtonColors()
         ) {
             Text(
-                if (favMode) "★ 关注 ${favs.size}" else "★ 关注",
+                if (favMode) "★关注 ${favs.size}" else "★关注",
                 fontSize = 12.sp,
-                maxLines = 1
+                maxLines = 1,
+                softWrap = false
             )
         }
     }
@@ -363,15 +367,20 @@ fun RoomTempQueryScreen(nav: NavHostController) {
                 Text(snap.summary, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
 
-            // ── 筛选：小区 + 是否缴费 ──
+            // ── 筛选：小区 + 是否缴费 + 关注（三颗胶囊均分一行，窄屏也不裁字） ──
             Spacer(Modifier.height(10.dp))
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Box {
-                    OutlinedButton(onClick = { communityMenu = true }) {
+                Box(Modifier.weight(1f)) {
+                    OutlinedButton(
+                        onClick = { communityMenu = true },
+                        modifier = Modifier.fillMaxWidth(),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
+                    ) {
                         Text(
                             if (community.isBlank()) "全部小区" else community,
                             fontSize = 12.sp,
                             maxLines = 1,
+                            softWrap = false,
                             overflow = TextOverflow.Ellipsis
                         )
                         Icon(Icons.Default.ArrowDropDown, "", Modifier.size(18.dp))
@@ -388,15 +397,21 @@ fun RoomTempQueryScreen(nav: NavHostController) {
                     }
                 }
                 Spacer(Modifier.width(8.dp))
-                Box {
-                    OutlinedButton(onClick = { payMenu = true }) {
+                Box(Modifier.weight(1f)) {
+                    OutlinedButton(
+                        onClick = { payMenu = true },
+                        modifier = Modifier.fillMaxWidth(),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
+                    ) {
                         Text(
                             when (pay) {
                                 RoomTempBrowser.PayFilter.ALL -> "是否缴费"
                                 RoomTempBrowser.PayFilter.PAID -> "已缴"
                                 RoomTempBrowser.PayFilter.OWED -> "欠费"
                             },
-                            fontSize = 12.sp
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            softWrap = false
                         )
                         Icon(Icons.Default.ArrowDropDown, "", Modifier.size(18.dp))
                     }
@@ -421,12 +436,12 @@ fun RoomTempQueryScreen(nav: NavHostController) {
                 // 系统字体放大时三颗按钮挤不下：关注胶囊另起一行（见下面 isLargeFont 分支）
                 if (!isLargeFont()) {
                     Spacer(Modifier.width(8.dp))
-                    favChip()
+                    favChip(Modifier.weight(1f))
                 }
             }
 
             if (isLargeFont()) {
-                favChip()
+                favChip(Modifier.fillMaxWidth())
             }
 
             // 「清空筛选」单独一行右对齐：三颗胶囊占满宽度时不再被挤成竖排

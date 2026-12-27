@@ -214,19 +214,22 @@ fun QuanwangStationScreen(nav: NavHostController) {
         if (acc != null) refresh(acc, onlyFav = favMode)
     }
 
-    // 「★ 关注 N」胶囊：平时描边，处于关注筛选态时实心主色
-    val favChip: @Composable () -> Unit = {
+    // 「★ 关注 N」胶囊：平时描边，处于关注筛选态时实心主色；和搜索框同一行，不单独占一行
+    val favChip: @Composable (Modifier) -> Unit = { m ->
         androidx.compose.material3.OutlinedButton(
             onClick = { setFavMode(!favMode) },
+            modifier = m,
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
             colors = if (favMode) androidx.compose.material3.ButtonDefaults.outlinedButtonColors(
                 containerColor = MaterialTheme.colorScheme.primary,
                 contentColor = Color.White
             ) else androidx.compose.material3.ButtonDefaults.outlinedButtonColors()
         ) {
             Text(
-                if (favMode) "★ 关注 ${favs.size}" else "★ 关注",
+                if (favMode) "★关注 ${favs.size}" else "★关注",
                 fontSize = 12.sp,
-                maxLines = 1
+                maxLines = 1,
+                softWrap = false
             )
         }
     }
@@ -349,43 +352,41 @@ fun QuanwangStationScreen(nav: NavHostController) {
 
             Spacer(Modifier.height(8.dp))
 
-            // ── 筛选：小区名模糊搜索 ──
-            if (cards.isNotEmpty()) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedTextField(
-                        value = query,
-                        onValueChange = { query = it },
-                        singleLine = true,
-                        placeholder = { Text("搜索小区名", fontSize = 13.sp) },
-                        leadingIcon = { Icon(Icons.Default.Search, "", Modifier.size(18.dp)) },
-                        trailingIcon = {
-                            if (query.isNotEmpty()) {
-                                IconButton(onClick = { query = "" }) {
-                                    Icon(Icons.Default.Close, "", Modifier.size(16.dp))
-                                }
-                            }
-                        },
-                        textStyle = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp),
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.weight(1f)
-                    )
-                    Spacer(Modifier.width(10.dp))
-                    Text("${shown.size} 个", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
-                }
-                Spacer(Modifier.height(4.dp))
-            }
-            // 关注筛选：与室温查询同一颗胶囊、同一套长按确认框；有账号就一直显示，不必等有数据
+            // ── 筛选：小区名搜索 + 关注胶囊同一行 ──
             if (account != null) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    favChip()
-                    Spacer(Modifier.weight(1f))
-                    if (favMode) {
-                        Text(
-                            "只刷新关注 ${favs.size} 个 · 不写快照",
-                            fontSize = 11.sp, color = MaterialTheme.colorScheme.primary
+                    if (cards.isNotEmpty()) {
+                        OutlinedTextField(
+                            value = query,
+                            onValueChange = { query = it },
+                            singleLine = true,
+                            placeholder = { Text("搜索小区名", fontSize = 13.sp) },
+                            leadingIcon = { Icon(Icons.Default.Search, "", Modifier.size(18.dp)) },
+                            trailingIcon = {
+                                if (query.isNotEmpty()) {
+                                    IconButton(onClick = { query = "" }) {
+                                        Icon(Icons.Default.Close, "", Modifier.size(16.dp))
+                                    }
+                                }
+                            },
+                            textStyle = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.weight(1f)
                         )
+                    } else {
+                        Spacer(Modifier.weight(1f))
                     }
+                    Spacer(Modifier.width(8.dp))
+                    favChip(Modifier)
                 }
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    if (favMode) "只刷新关注 ${favs.size} 个 · 不写快照"
+                    else "共 ${shown.size} 个小区",
+                    fontSize = 11.sp,
+                    color = if (favMode) MaterialTheme.colorScheme.primary
+                    else MaterialTheme.colorScheme.outline
+                )
                 Spacer(Modifier.height(6.dp))
             }
         }   // 顶部功能区（固定）

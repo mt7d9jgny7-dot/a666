@@ -38,7 +38,7 @@ import com.example.a666.ui.ha.hapticPress
  * 结构（自上而下）：
  *  1. 热源卡：9 项全网 / 热源指标，只在首页可见时每 5 秒刷新；
  *  2. 查询：违规查询 / 大楼查看（基础）；室温查询 / 全网小区（标准及以上）；
- *  3. 工具：数据导入（基础）；Token 库（专业及以上）；在线查询（基础）；
+ *  3. 工具：数据导入（基础）；在线查询（基础）；Token 库（专业及以上）；
  *  4. 实验室 / 开发者模式（按级别）；
  *  5. 设置 / 关于。
  *
@@ -128,10 +128,10 @@ fun MainScreen(nav: NavHostController) {
 
                 SectionLabel("工具")
                 RowEntry("导入中心", "采暖用户信息表 / 往年欠费表 · 导入记录") { nav.navigate("data_import") }
+                RowEntry("在线查询", "批量查询缴费，可后台运行") { nav.navigate("online_query") }
                 if (AccessPolicy.allows(level, LicenseFeature.TOKEN_VAULT)) {
                     RowEntry("Token 库", "手工录入 Token，加密保存") { nav.navigate("token_vault") }
                 }
-                RowEntry("在线查询", "批量查询缴费，可后台运行") { nav.navigate("online_query") }
 
                 // 实验室：内测及以上可见；数据库 / 脚本 / 位置模拟 / OA 都从这里进
                 if (AccessPolicy.allows(level, LicenseFeature.LAB_ENTRY)) {

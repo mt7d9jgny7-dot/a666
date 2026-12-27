@@ -107,7 +107,7 @@ fun AppNavigation(prefsManager: PrefsManager) {
             // 后台运行向导：通知 / 精确闹钟 / 电池白名单 / 自启动，全级别可见
             composable("bg_guide") { Gate(LicenseFeature.BG_GUIDE, nav) { BackgroundGuideScreen(nav) } }
         composable("update") { UpdateScreen(nav) } // 在线更新（GitHub Releases）
-            // Token 库：首页「工具」区第二行进入
+            // Token 库：首页「工具」区第三行进入（在线查询之下）
             composable("token_vault") { Gate(LicenseFeature.TOKEN_VAULT, nav) { TokenVaultScreen(nav) } }
 
             // 实验室（内测及以上）：数据库查看 / 自动化脚本 / 位置模拟 / OA 打卡
