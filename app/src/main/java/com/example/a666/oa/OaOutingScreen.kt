@@ -3,6 +3,7 @@ package com.example.a666.oa
 import android.widget.Toast
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -209,7 +210,7 @@ fun OaOutingScreen(nav: NavHostController) {
                 }
             }
 
-            TodayPlanCard(template, enabled, tick)
+            TodayPlanCard(template, enabled, tick, hasAccount = account != null)
 
             if (resultMsg.isNotBlank()) {
                 Card(Modifier.fillMaxWidth()) {
@@ -248,13 +249,64 @@ private data class OutingPlanSnapshot(
 )
 
 @Composable
-private fun TodayPlanCard(template: OaOutingTemplate, enabled: Boolean, tick: Int) {
+private fun TodayPlanCard(template: OaOutingTemplate, enabled: Boolean, tick: Int, hasAccount: Boolean) {
     val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
     val today = OaTime.today()
     val dateKey = OaTime.dateKey(today)
     val now = remember(tick) { System.currentTimeMillis() }
+
+    // 联网核对 OA「已发事项」：今日是否已提交外出单（含审批中）
+    var remote by remember(dateKey) { mutableStateOf(OaOutingRemoteStore.load(ctx, dateKey)) }
+    var remoteChecking by remember(dateKey) { mutableStateOf(false) }
+    var stateBump by remember(dateKey) { mutableIntStateOf(0) }
+
+    fun applyRemoteIfReported(res: OaOutingRemote.Result) {
+        if (res.reported != true || !enabled) return
+        val changed = OaOutingRunStore.markRemote(ctx, dateKey, "联网核对：${res.describe()}")
+        if (changed) {
+            stateBump++
+            runCatching { OaOutingScheduler.scheduleAll(ctx) }
+        }
+    }
+
+    fun launchRemoteCheck(force: Boolean) {
+        if (remoteChecking) return
+        if (!hasAccount) {
+            remote = null
+            return
+        }
+        val cached = OaOutingRemoteStore.load(ctx, dateKey)
+        val age = if (cached != null) System.currentTimeMillis() - cached.triedAt else Long.MAX_VALUE
+        val fresh = cached != null && cached.error.isBlank() && age in 0 until OaOutingRemoteStore.FRESH_MS
+        if (!force && fresh) {
+            remote = cached
+            if (cached != null && cached.reported == true) {
+                applyRemoteIfReported(OaOutingRemote.Result(true, cached.submittedAt, cached.period, cached.nodeName))
+            }
+            return
+        }
+        remoteChecking = true
+        scope.launch {
+            try {
+                val res = OaOutingRemote.check(ctx)
+                remote = OaOutingRemoteStore.load(ctx, dateKey)
+                applyRemoteIfReported(res)
+            } finally {
+                remoteChecking = false
+            }
+        }
+    }
+
+    LaunchedEffect(dateKey, hasAccount, enabled) {
+        launchRemoteCheck(force = false)
+    }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        launchRemoteCheck(force = false)
+    }
+
     // 计划/执行状态只在模板或计时跳动时读一次，避免每次重组都读盘、抽随机时间。
-    val snapshot = remember(template, dateKey, tick, enabled) {
+    val snapshot = remember(template, dateKey, tick, enabled, stateBump) {
         OutingPlanSnapshot(
             day = OaOutingRunStore.dayState(ctx, dateKey),
             rows = template.periods().map { p ->
@@ -272,6 +324,7 @@ private fun TodayPlanCard(template: OaOutingTemplate, enabled: Boolean, tick: In
     val day = snapshot.day
     val rows = snapshot.rows
     val skipReason = snapshot.skipReason
+    val remoteSubmitted = remote?.reported == true
 
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -284,20 +337,79 @@ private fun TodayPlanCard(template: OaOutingTemplate, enabled: Boolean, tick: In
             val dayText = when {
                 day.status == OaOutingRunStore.DayStatus.OK ->
                     "今日已成功提报一次（第${day.period + 1}段）· 其余时段自动跳过"
+                day.status == OaOutingRunStore.DayStatus.REMOTE ->
+                    "OA 今日已有外出单（联网核对，含审批中）· 自动上报已跳过"
                 day.status == OaOutingRunStore.DayStatus.UNCERTAIN ->
                     "今日上次提报结果未知 · 已停止自动重报，请到 OA 确认"
                 day.status == OaOutingRunStore.DayStatus.SENDING -> "今日正在提报…"
                 day.status == OaOutingRunStore.DayStatus.FAILED -> "今日上一次提报失败 · 后续时段仍会按计划尝试"
+                remoteSubmitted && !enabled -> "OA 联网核对今日已提交外出单 · 自动上报未开启"
+                remoteSubmitted -> "OA 今日已有外出单（联网核对，含审批中）· 自动上报将跳过"
                 skipReason != null -> "今日$skipReason · 不填报"
                 else -> "今日尚未提报 · 一天只成功提报一次"
             }
-            val dayColor = when (day.status) {
-                OaOutingRunStore.DayStatus.OK -> MaterialTheme.colorScheme.primary
-                OaOutingRunStore.DayStatus.UNCERTAIN, OaOutingRunStore.DayStatus.FAILED ->
+            val dayColor = when {
+                day.status == OaOutingRunStore.DayStatus.OK || day.status == OaOutingRunStore.DayStatus.REMOTE ->
+                    MaterialTheme.colorScheme.primary
+                day.status == OaOutingRunStore.DayStatus.UNCERTAIN || day.status == OaOutingRunStore.DayStatus.FAILED ->
                     MaterialTheme.colorScheme.error
+                remoteSubmitted -> MaterialTheme.colorScheme.primary
                 else -> MaterialTheme.colorScheme.outline
             }
             Text(dayText, fontSize = 12.sp, color = dayColor, fontWeight = FontWeight.Medium, lineHeight = 17.sp)
+
+            // 联网核对行：直接查 OA「已发事项」，审批中的单也能识别
+            val cached = remote
+            val remoteMain: String
+            val remoteColor: Color
+            val remoteSub: String
+            when {
+                !hasAccount -> {
+                    remoteMain = "联网核对：未配置 OA 账号，无法联网核对"
+                    remoteColor = MaterialTheme.colorScheme.outline
+                    remoteSub = ""
+                }
+                cached == null -> {
+                    remoteMain = if (remoteChecking) "联网核对：正在核对 OA…" else "联网核对：尚未核对"
+                    remoteColor = MaterialTheme.colorScheme.outline
+                    remoteSub = ""
+                }
+                cached.error.isNotBlank() -> {
+                    remoteMain = "联网核对：核对失败：${cached.error}"
+                    remoteColor = MaterialTheme.colorScheme.error
+                    remoteSub = if (cached.reported != null) {
+                        "上次 ${OaTime.format(cached.goodAt)} ${cached.describe()}"
+                    } else {
+                        "尚未成功核对 · ${OaTime.format(cached.triedAt)} 尝试"
+                    }
+                }
+                cached.reported != null -> {
+                    remoteMain = "联网核对：${cached.describe()}"
+                    remoteColor = if (cached.reported == true) MaterialTheme.colorScheme.primary
+                    else MaterialTheme.colorScheme.outline
+                    remoteSub = "核对时间：${OaTime.format(cached.goodAt)}"
+                }
+                else -> {
+                    remoteMain = "联网核对：尚未核对"
+                    remoteColor = MaterialTheme.colorScheme.outline
+                    remoteSub = ""
+                }
+            }
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(remoteMain, fontSize = 12.sp, color = remoteColor, lineHeight = 17.sp)
+                    if (remoteSub.isNotBlank()) {
+                        Text(remoteSub, fontSize = 11.sp, color = MaterialTheme.colorScheme.outline, lineHeight = 15.sp)
+                    }
+                }
+                TextButton(
+                    onClick = { launchRemoteCheck(force = true) },
+                    enabled = hasAccount && !remoteChecking,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                ) {
+                    Text(if (remoteChecking) "核对中…" else "重新核对", fontSize = 12.sp)
+                }
+            }
 
             if (rows.isEmpty()) {
                 Text("两个时段都未勾选", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
@@ -314,7 +426,9 @@ private fun TodayPlanCard(template: OaOutingTemplate, enabled: Boolean, tick: In
                 val status = when {
                     isWinner -> "已上报（今日唯一）"
                     day.status == OaOutingRunStore.DayStatus.OK -> "已跳过（今日已报）"
+                    day.status == OaOutingRunStore.DayStatus.REMOTE -> "已跳过（OA 今日已填报）"
                     day.status == OaOutingRunStore.DayStatus.UNCERTAIN -> "已跳过（结果未知）"
+                    remoteSubmitted -> "已跳过（OA 今日已填报）"
                     run.ok == true -> "已上报"
                     run.ok == false -> "上报失败"
                     run.fired -> "执行中"
@@ -327,7 +441,9 @@ private fun TodayPlanCard(template: OaOutingTemplate, enabled: Boolean, tick: In
                 val statusColor = when {
                     isWinner -> MaterialTheme.colorScheme.primary
                     day.status == OaOutingRunStore.DayStatus.OK -> MaterialTheme.colorScheme.outline
+                    day.status == OaOutingRunStore.DayStatus.REMOTE -> MaterialTheme.colorScheme.outline
                     day.status == OaOutingRunStore.DayStatus.UNCERTAIN -> MaterialTheme.colorScheme.error
+                    remoteSubmitted -> MaterialTheme.colorScheme.outline
                     run.ok == true -> MaterialTheme.colorScheme.primary
                     run.ok == false -> MaterialTheme.colorScheme.error
                     else -> MaterialTheme.colorScheme.outline

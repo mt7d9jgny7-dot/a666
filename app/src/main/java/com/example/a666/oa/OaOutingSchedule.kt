@@ -218,15 +218,16 @@ object OaOutingTemplateStore {
 /**
  * 自动报外出单的执行记录（1.9.44 起重构为「按自然日唯一」）。
  *
- * - 天级状态 `day:*`：`NONE / SENDING / OK / FAILED / UNCERTAIN`，**唯一决定今天还能不能再报**：
- *   今天只要成功过一次（OK）或上一次提交结果未知（UNCERTAIN），其余模板/时段全部跳过；
+ * - 天级状态 `day:*`：`NONE / SENDING / OK / FAILED / UNCERTAIN / REMOTE`，**唯一决定今天还能不能再报**：
+ *   今天只要成功过一次（OK）、上一次提交结果未知（UNCERTAIN）或联网核对到 OA 今日已提交外出单（REMOTE），
+ *   其余模板/时段全部跳过；
  * - 时段级明细 `fired/at/ok/msg/tries:$date:$slot:$period`：只用于「今日计划」显示与单段重试计数。
  */
 object OaOutingRunStore {
     private const val FILE = "oa_outing_run"
     private const val STALE_SENDING_MS = 10 * 60_000L
 
-    enum class DayStatus { NONE, SENDING, OK, FAILED, UNCERTAIN }
+    enum class DayStatus { NONE, SENDING, OK, FAILED, UNCERTAIN, REMOTE }
 
     data class DayState(
         val status: DayStatus,
@@ -236,7 +237,7 @@ object OaOutingRunStore {
         val okAt: Long,
         val msg: String
     ) {
-        val done: Boolean get() = status == DayStatus.OK || status == DayStatus.UNCERTAIN
+        val done: Boolean get() = status == DayStatus.OK || status == DayStatus.UNCERTAIN || status == DayStatus.REMOTE
     }
 
     data class State(
@@ -327,6 +328,21 @@ object OaOutingRunStore {
         val st = dayState(ctx, date)
         if (st.done || st.status == DayStatus.SENDING) return@synchronized false
         writeDay(ctx, date, DayState(DayStatus.SENDING, slot, period, now, 0L, ""))
+        true
+    }
+
+    /**
+     * 联网核对确认 OA 今日已有外出单（已提交，含审批中）：当天自动上报直接跳过。
+     * 已有成功（OK）或正在提交（SENDING）不覆盖；返回 true 表示状态有变化（调用方据此重排闹钟）。
+     */
+    fun markRemote(
+        ctx: Context, date: String, msg: String,
+        now: Long = System.currentTimeMillis()
+    ): Boolean = synchronized(this) {
+        val st = dayState(ctx, date)
+        if (st.status == DayStatus.OK || st.status == DayStatus.SENDING) return@synchronized false
+        if (st.status == DayStatus.REMOTE && st.msg == msg) return@synchronized false
+        writeDay(ctx, date, DayState(DayStatus.REMOTE, -1, -1, now, 0L, msg))
         true
     }
 
@@ -725,6 +741,18 @@ class OaOutingService : Service() {
                         return@withLock
                     }
 
+                    // 联网核对 OA「已发事项」：今日已提交外出单（含审批中）→ 当天自动上报直接跳过；
+                    // 核对失败 / 超时（reported=null）按 fail-open 继续走原流程，避免网络问题导致漏报。
+                    val remote = OaOutingRemote.check(ctx, timeoutMs = 10_000L)
+                    if (remote.reported == true) {
+                        val detail = remote.describe()
+                        if (OaOutingRunStore.markRemote(ctx, todayKey, "联网核对：$detail", System.currentTimeMillis())) {
+                            notifyRemoteSkip(t, p, detail)
+                        }
+                        runCatching { OaOutingScheduler.scheduleAll(ctx) }
+                        return@withLock
+                    }
+
                     val st = OaOutingRunStore.state(ctx, todayKey, slot, index)
                     // 核对闹钟，或该段已经试过一次但明确失败（如主闹钟那次失败，窗口末核对补一次）：
                     // 这两类都算「补一次」，每段最多试 2 次；已成功或试满 2 次就不再进场。
@@ -816,6 +844,30 @@ class OaOutingService : Service() {
             "第${p.index + 1}段 ${p.outStart}–${p.outEnd}：${out.message}",
             out.outcome
         )
+    }
+
+    /** 联网核对到 OA 今日已有外出单：通知一次「已跳过」，不再提交 */
+    private fun notifyRemoteSkip(t: OaOutingTemplate, p: OaOutingTemplate.Period, detail: String) {
+        runCatching {
+            val nm = getSystemService(NotificationManager::class.java)
+            val pi = PendingIntent.getActivity(
+                this, 0,
+                Intent(this, MainActivity::class.java).apply {
+                    flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                },
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            val text = "联网核对今日 OA 已有外出单：$detail（自动上报已跳过）"
+            val n = NotificationCompat.Builder(this, CH)
+                .setSmallIcon(android.R.drawable.stat_notify_sync)
+                .setContentTitle("OA 外出单已跳过 · ${t.name} · 第${p.index + 1}段")
+                .setContentText(text)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+                .setContentIntent(pi)
+                .setAutoCancel(true)
+                .build()
+            nm.notify(NID + 200 + t.slot * 10 + p.index, n)
+        }
     }
 
     private fun notifyResult(t: OaOutingTemplate, p: OaOutingTemplate.Period, result: OutingRun) {
