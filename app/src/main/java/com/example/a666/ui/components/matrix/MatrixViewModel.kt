@@ -62,6 +62,8 @@ class MatrixViewModel(
     fun onCommunitySelected(c: String) {
         community = c
         building = null
+        // 离开大楼层（含侧滑分层返回）：查暖标记模式只对当前这栋楼有意义，留着会把排行页的下拉框锁死
+        isInspecting = false
         showWarmRate = false
         resetTransform()
     }
@@ -69,6 +71,7 @@ class MatrixViewModel(
     fun onBuildingSelected(b: String) {
         // 下拉里选「全部」传空串：回到「只选小区」的状态（下方变用暖率排行）
         building = b.ifBlank { null }
+        if (building == null) isInspecting = false
         resetTransform()
     }
 

@@ -1,7 +1,9 @@
 package com.example.a666.ui
 
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -9,6 +11,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -103,6 +106,35 @@ fun MatrixScreen(
     var updateScopeText by remember { mutableStateOf("") }
     var warmRefreshKey by remember { mutableIntStateOf(0) }
 
+    // 分层返回：已经选了大楼（正在看矩阵）时，侧滑 / 系统返回先退回「用暖率排行」，
+    // 排行状态下再返回才退出本页；长按详情、用暖率、更新进度等弹窗是独立窗口，会先自己吃掉返回。
+    val inMatrix = vm.community != null && vm.building != null
+    BackHandler(enabled = inMatrix) {
+        vm.onBuildingSelected("")
+    }
+    fun backOneLayer() {
+        if (inMatrix) vm.onBuildingSelected("") else nav.popBackStack()
+    }
+
+    // 排行区状态上提到本屏：进过矩阵再返回排行时，直接用已加载好的快照和上一次的滚动位置，
+    // 不闪「正在统计用暖率…」，也不会滚回顶部（从排行双击某栋楼进矩阵是主要入口）。
+    // 小区 / 阈值 / 刷新 / 数据版本变化时才重新装载。
+    val rankCommunity = vm.community
+    val rankMinTotal = prefs.rankMinTotal
+    var rankSnapshot by remember(rankCommunity, rankMinTotal, warmRefreshKey, vm.dataVer) {
+        mutableStateOf<RankSnapshot?>(null)
+    }
+    var rankLoading by remember(rankCommunity, rankMinTotal, warmRefreshKey, vm.dataVer) {
+        mutableStateOf(rankCommunity != null)
+    }
+    LaunchedEffect(rankCommunity, rankMinTotal, warmRefreshKey, vm.dataVer) {
+        val c = rankCommunity ?: return@LaunchedEffect
+        rankLoading = true
+        rankSnapshot = runCatching { WarmRankLoader.load(db, c, rankMinTotal) }.getOrNull()
+        rankLoading = false
+    }
+    val rankListState = rememberSaveable(rankCommunity, saver = LazyListState.Saver) { LazyListState() }
+
     // ── 更新室温：直接向供热运营平台在线取数（自动过滑块 + 登录），写入 room_temp ──
     var showTempDialog by remember { mutableStateOf(false) }
     var tempRunning by remember { mutableStateOf(false) }
@@ -151,7 +183,7 @@ fun MatrixScreen(
         topBar = {
             TopAppBar(
                 title = { Text("大楼查看") },
-                navigationIcon = { IconButton(onClick = { nav.popBackStack() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "") } },
+                navigationIcon = { IconButton(onClick = { backOneLayer() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "") } },
                 actions = {
                     // 更新室温：高级及以上才显示
                     if (canUpdate) {
@@ -236,9 +268,12 @@ fun MatrixScreen(
                     Text("请选择小区与大楼")
                 }
 
-                b == null -> WarmRankHost(
-                    community = c, minTotal = prefs.rankMinTotal, db = db,
-                    refreshKey = warmRefreshKey, dataVer = vm.dataVer,
+                b == null -> WarmRankSection(
+                    community = c,
+                    minTotal = rankMinTotal,
+                    snapshot = rankSnapshot,
+                    loading = rankLoading,
+                    listState = rankListState,
                     onDoubleClickBuilding = { vm.onRankBuildingDoubleClick(it) },
                     modifier = Modifier.weight(1f)
                 )
@@ -336,36 +371,4 @@ fun MatrixScreen(
             )
         }
     }
-}
-
-/**
- * 只选小区、未选大楼时的排行区。
- * 优先读预计算表 warm_stat（毫秒级），缺缓存时补算一次再读；
- * 阈值改动（设置页）会重新装载并重排。
- */
-@Composable
-private fun WarmRankHost(
-    community: String,
-    minTotal: Int,
-    db: AppDatabase,
-    refreshKey: Int = 0,
-    dataVer: Long? = null,
-    onDoubleClickBuilding: (String) -> Unit = {},
-    modifier: Modifier = Modifier
-) {
-    var snapshot by remember(community, minTotal, refreshKey, dataVer) { mutableStateOf<RankSnapshot?>(null) }
-    var loading by remember(community, minTotal, refreshKey, dataVer) { mutableStateOf(true) }
-    LaunchedEffect(community, minTotal, refreshKey, dataVer) {
-        loading = true
-        snapshot = runCatching { WarmRankLoader.load(db, community, minTotal) }.getOrNull()
-        loading = false
-    }
-    WarmRankSection(
-        community = community,
-        minTotal = minTotal,
-        snapshot = snapshot,
-        loading = loading,
-        onDoubleClickBuilding = onDoubleClickBuilding,
-        modifier = modifier
-    )
 }

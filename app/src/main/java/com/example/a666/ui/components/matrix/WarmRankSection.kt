@@ -3,6 +3,8 @@ package com.example.a666.ui.components.matrix
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
@@ -35,6 +37,8 @@ fun WarmRankSection(
     minTotal: Int,
     snapshot: RankSnapshot?,
     loading: Boolean,
+    /** 列表滚动位置：由上层持有，进矩阵再返回排行时能停在原来那一屏 */
+    listState: LazyListState = rememberLazyListState(),
     /** 双击某一栋楼：由上层切到这栋楼的矩阵（小区不变） */
     onDoubleClickBuilding: (String) -> Unit = {},
     modifier: Modifier = Modifier
@@ -61,6 +65,7 @@ fun WarmRankSection(
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
+        state = listState,
         contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 10.dp, bottom = 20.dp)
     ) {
         item {
