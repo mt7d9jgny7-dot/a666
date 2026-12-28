@@ -37,6 +37,7 @@ import androidx.compose.ui.window.Dialog
 import com.example.a666.logic.LogKind
 import com.example.a666.logic.LogLine
 import com.example.a666.ui.appColors
+import com.example.a666.ui.isElderLayout
 import com.example.a666.ui.lock.overlayAllowed
 
 /**
@@ -134,32 +135,53 @@ fun LogDialogCard(
     body: @Composable ColumnScope.() -> Unit
 ) {
     if (!overlayAllowed()) return
+    val elder = isElderLayout()
     Dialog(onDismissRequest = { if (!running) onDismissRequest() }) {
         Card(
             Modifier
                 .fillMaxWidth()
-                .fillMaxHeight(heightFraction)
+                .fillMaxHeight(if (elder) (heightFraction + 0.12f).coerceAtMost(0.92f) else heightFraction)
                 .padding(horizontal = 10.dp),
             shape = RoundedCornerShape(18.dp)
         ) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(title, fontSize = 15.sp, fontWeight = FontWeight.Bold)
-                        if (running) {
-                            Spacer(Modifier.width(8.dp))
-                            CircularProgressIndicator(Modifier.size(13.dp), strokeWidth = 2.dp)
+                if (elder) {
+                    // 老花眼档：标题行独占、副标题另起一行，避免标题 + 转圈 + 副标题 + 右侧按钮挤成一条
+                    Column(Modifier.fillMaxWidth()) {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(title, fontSize = 15.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                            if (running) {
+                                Spacer(Modifier.width(8.dp))
+                                CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                            }
+                            titleTrailing()
                         }
                         if (subtitle != null) {
-                            Spacer(Modifier.width(8.dp))
-                            Text(subtitle, fontSize = 11.sp, color = MaterialTheme.colorScheme.outline)
+                            Text(subtitle, fontSize = elderFont(11f, 12f), color = MaterialTheme.colorScheme.outline)
                         }
                     }
-                    titleTrailing()
+                } else {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(title, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                            if (running) {
+                                Spacer(Modifier.width(8.dp))
+                                CircularProgressIndicator(Modifier.size(13.dp), strokeWidth = 2.dp)
+                            }
+                            if (subtitle != null) {
+                                Spacer(Modifier.width(8.dp))
+                                Text(subtitle, fontSize = 11.sp, color = MaterialTheme.colorScheme.outline)
+                            }
+                        }
+                        titleTrailing()
+                    }
                 }
 
                 header()

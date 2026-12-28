@@ -15,6 +15,7 @@ import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
 import com.example.a666.data.entity.UserProfile
 import com.example.a666.ui.UserCard
+import com.example.a666.ui.isElderLayout
 import com.example.a666.ui.lock.overlayAllowed
 
 /**
@@ -35,7 +36,9 @@ fun ProfilePopup(
 
     val ctx = LocalContext.current
     val screenHeightDp = LocalConfiguration.current.screenHeightDp.dp
-    val cardHeight = screenHeightDp / 4
+    // 老花眼档：固定 1/4 屏高只剩 3~4 行字，改成 4/5 屏高、左右留边，卡片内部仍可滚动
+    val elder = isElderLayout()
+    val cardHeight = if (elder) screenHeightDp * 0.8f else screenHeightDp / 4
 
     Popup(onDismissRequest = onDismiss, properties = PopupProperties(focusable = true)) {
         Box(
@@ -44,7 +47,7 @@ fun ProfilePopup(
         ) {
             Box(
                 modifier = Modifier
-                    .fillMaxWidth()
+                    .fillMaxWidth(if (elder) 0.94f else 1f)
                     .height(cardHeight)
                     .clickable(enabled = false) {}
             ) {

@@ -42,6 +42,7 @@ import java.util.Locale
 import com.example.a666.ui.ha.Button
 import com.example.a666.ui.ha.IconButton
 import com.example.a666.ui.ha.TextButton
+import com.example.a666.ui.components.elderFont
 import com.example.a666.ui.lock.overlayAllowed
 
 /** 缓存时间戳 → 「12:31」；跨天的显示「12-14 12:31」 */
@@ -486,6 +487,7 @@ private fun StationCard(
     isFav: Boolean = false,
     onLongPress: () -> Unit = {}
 ) {
+    val elder = isElderLayout()
     Card(
         modifier = Modifier
             .fillMaxWidth()
@@ -495,19 +497,38 @@ private fun StationCard(
     ) {
         Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
             // 标题：小区名 + 分区（居中，同方案 B 图）
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.Center,
-                verticalAlignment = Alignment.Bottom
-            ) {
-                Text(card.title, fontSize = 16.5.sp, fontWeight = FontWeight.SemiBold, color = ink)
-                if (card.zone.isNotEmpty()) {
-                    Spacer(Modifier.width(6.dp))
-                    Text(card.zone, fontSize = 10.5.sp, color = inkDim, modifier = Modifier.padding(bottom = 3.dp))
+            // 老花眼档：标题可换行、居中对齐，分区与 ★ 另起一行，不再左右硬挤
+            if (elder) {
+                Column(
+                    Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text(card.title, fontSize = 16.5.sp, fontWeight = FontWeight.SemiBold, color = ink, textAlign = TextAlign.Center)
+                    if (card.zone.isNotEmpty() || isFav) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (card.zone.isNotEmpty()) Text(card.zone, fontSize = elderFont(10.5f, 12f), color = inkDim)
+                            if (isFav) {
+                                if (card.zone.isNotEmpty()) Spacer(Modifier.width(6.dp))
+                                Text("★", fontSize = 12.sp, color = Color(0xFFE8A33D))
+                            }
+                        }
+                    }
                 }
-                if (isFav) {
-                    Spacer(Modifier.width(6.dp))
-                    Text("★", fontSize = 12.sp, color = Color(0xFFE8A33D), modifier = Modifier.padding(bottom = 3.dp))
+            } else {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.Bottom
+                ) {
+                    Text(card.title, fontSize = 16.5.sp, fontWeight = FontWeight.SemiBold, color = ink)
+                    if (card.zone.isNotEmpty()) {
+                        Spacer(Modifier.width(6.dp))
+                        Text(card.zone, fontSize = 10.5.sp, color = inkDim, modifier = Modifier.padding(bottom = 3.dp))
+                    }
+                    if (isFav) {
+                        Spacer(Modifier.width(6.dp))
+                        Text("★", fontSize = 12.sp, color = Color(0xFFE8A33D), modifier = Modifier.padding(bottom = 3.dp))
+                    }
                 }
             }
             Spacer(Modifier.height(8.dp))
@@ -518,6 +539,20 @@ private fun StationCard(
             //   全网平衡 | 电调阀 GD
             //   目标温度 | FK
             //   实际温度 | 瞬时流量 | 水箱液位（整行三格）
+            // 老花眼档：全部改单列、每项占整行，名字一行、数值另起一行（见 MetricLine）。
+            if (elder) {
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    MetricLine("全网平衡", v(card, "shifoupingheng"))
+                    MetricLine("目标温度", v(card, "benzhanmubiaowendu"))
+                    MetricLine(VALVE_LABEL, "GD " + v(card, "famensheding"), suffix = "")
+                    MetricLine(VALVE_LABEL, "FK " + v(card, "famenfankui"), suffix = "")
+                    MetricLine("实际温度", v(card, "pingjunwendu"), fontSize = 11f)
+                    MetricLine("瞬时流量", v(card, "shunshiliuliang"), fontSize = 11f)
+                    MetricLine("水箱液位", v(card, "yewei"), fontSize = 11f)
+                    MetricLine("采暖类型", card.heatType.ifBlank { "未标注" }, fontSize = 11f)
+                    MetricLine("温度加权", card.tempWeight.ifBlank { "--" }, fontSize = 11f)
+                }
+            } else {
             Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Row(Modifier.fillMaxWidth()) {
                     Column(Modifier.weight(1.05f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -553,12 +588,25 @@ private fun StationCard(
                 MetricLine("采暖类型", card.heatType.ifBlank { "未标注" }, fontSize = 11f)
                 MetricLine("温度加权", card.tempWeight.ifBlank { "--" }, fontSize = 11f)
             }
+            }
 
             Spacer(Modifier.height(8.dp))
             Hairline()
             Spacer(Modifier.height(8.dp))
 
-            // 下半区：两列四行（一网 / 二网 的供回水压力与温度）
+            // 下半区：两列四行（一网 / 二网 的供回水压力与温度）；老花眼档改单列八行
+            if (elder) {
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    MetricLine("一网供水压力", v(card, "yigongyali"))
+                    MetricLine("一网回水压力", v(card, "yihuiyali"))
+                    MetricLine("二网供水压力", v(card, "ergongyali"))
+                    MetricLine("二网回水压力", v(card, "erhuiyali"))
+                    MetricLine("一网供水温度", v(card, "yigongwendu"))
+                    MetricLine("一网回水温度", v(card, "yihuiwendu"))
+                    MetricLine("二网供水温度", v(card, "ergongwendu"))
+                    MetricLine("二网回水温度", v(card, "erhuiwendu"))
+                }
+            } else {
             Row(Modifier.fillMaxWidth()) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     MetricLine("一网供水压力", v(card, "yigongyali"))
@@ -572,6 +620,7 @@ private fun StationCard(
                     MetricLine("二网供水温度", v(card, "ergongwendu"))
                     MetricLine("二网回水温度", v(card, "erhuiwendu"))
                 }
+            }
             }
 
             if (card.pump.isNotEmpty()) {
@@ -601,6 +650,27 @@ private fun MetricLine(
     fontSize: Float = 12f,
     suffix: String = "：",
 ) {
+    if (isElderLayout()) {
+        // 老花眼档：名字一行（可换行）、数值另起一行占满整行，绝不截断
+        Column(modifier) {
+            Text(
+                "$label$suffix",
+                fontSize = fontSize.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                value,
+                fontSize = fontSize.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = ink,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        return
+    }
     Row(modifier) {
         // 单行 + 省略号：格子宽度不够时裁掉尾巴，不能让它溢出盖住右边那一格
         Text(
@@ -631,6 +701,7 @@ private fun RoomTempCard(
     isFav: Boolean = false,
     onLongPress: () -> Unit = {}
 ) {
+    val elder = isElderLayout()
     Card(
         modifier = Modifier
             .fillMaxWidth()
@@ -639,19 +710,37 @@ private fun RoomTempCard(
         colors = CardDefaults.cardColors(containerColor = cardBg)
     ) {
         Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.Center,
-                verticalAlignment = Alignment.Bottom
-            ) {
-                Text(card.title, fontSize = 16.5.sp, fontWeight = FontWeight.SemiBold, color = ink)
-                if (card.zone.isNotEmpty()) {
-                    Spacer(Modifier.width(6.dp))
-                    Text(card.zone, fontSize = 10.5.sp, color = inkDim, modifier = Modifier.padding(bottom = 3.dp))
+            if (elder) {
+                Column(
+                    Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text(card.title, fontSize = 16.5.sp, fontWeight = FontWeight.SemiBold, color = ink, textAlign = TextAlign.Center)
+                    if (card.zone.isNotEmpty() || isFav) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (card.zone.isNotEmpty()) Text(card.zone, fontSize = elderFont(10.5f, 12f), color = inkDim)
+                            if (isFav) {
+                                if (card.zone.isNotEmpty()) Spacer(Modifier.width(6.dp))
+                                Text("★", fontSize = 12.sp, color = Color(0xFFE8A33D))
+                            }
+                        }
+                    }
                 }
-                if (isFav) {
-                    Spacer(Modifier.width(6.dp))
-                    Text("★", fontSize = 12.sp, color = Color(0xFFE8A33D), modifier = Modifier.padding(bottom = 3.dp))
+            } else {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.Bottom
+                ) {
+                    Text(card.title, fontSize = 16.5.sp, fontWeight = FontWeight.SemiBold, color = ink)
+                    if (card.zone.isNotEmpty()) {
+                        Spacer(Modifier.width(6.dp))
+                        Text(card.zone, fontSize = 10.5.sp, color = inkDim, modifier = Modifier.padding(bottom = 3.dp))
+                    }
+                    if (isFav) {
+                        Spacer(Modifier.width(6.dp))
+                        Text("★", fontSize = 12.sp, color = Color(0xFFE8A33D), modifier = Modifier.padding(bottom = 3.dp))
+                    }
                 }
             }
             Spacer(Modifier.height(8.dp))
@@ -671,17 +760,25 @@ private fun RoomTempCard(
                     color = inkDim
                 )
             } else {
-                card.extra.chunked(2).forEach { row ->
-                    Row(Modifier.fillMaxWidth()) {
-                        row.forEach { (label, value) ->
-                            MetricLine(label, value, Modifier.weight(1f), 11f)
-                        }
-                        if (row.size == 1) Spacer(Modifier.weight(1f))
+                // 老花眼档：两列改单列整行
+                if (elder) {
+                    card.extra.forEach { (label, value) ->
+                        MetricLine(label, value, Modifier.fillMaxWidth(), 11f)
+                        Spacer(Modifier.height(6.dp))
                     }
-                    Spacer(Modifier.height(6.dp))
+                } else {
+                    card.extra.chunked(2).forEach { row ->
+                        Row(Modifier.fillMaxWidth()) {
+                            row.forEach { (label, value) ->
+                                MetricLine(label, value, Modifier.weight(1f), 11f)
+                            }
+                            if (row.size == 1) Spacer(Modifier.weight(1f))
+                        }
+                        Spacer(Modifier.height(6.dp))
+                    }
                 }
                 if (card.note.isNotBlank()) {
-                    Text(card.note, fontSize = 10.sp, color = inkDim, modifier = Modifier.fillMaxWidth())
+                    Text(card.note, fontSize = elderFont(10f, 12f), color = inkDim, modifier = Modifier.fillMaxWidth())
                 }
             }
         }
@@ -694,6 +791,20 @@ private fun RoomTempCard(
  */
 @Composable
 private fun PumpLine(card: QuanwangStationReader.Card) {
+    if (isElderLayout()) {
+        // 老花眼档：泵频整句一行（可换行）、来源另起一行，不再单行截断
+        Column(Modifier.fillMaxWidth()) {
+            Text(
+                "循环泵：" + card.pump + if (card.pump != "全停") " Hz" else "",
+                fontSize = 11f.sp,
+                color = ink
+            )
+            if (card.pumpSrc.isNotBlank()) {
+                Text(card.pumpSrc, fontSize = elderFont(9f, 11f), color = inkDim)
+            }
+        }
+        return
+    }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Text("循环泵：", fontSize = 11f.sp, color = inkDim, maxLines = 1)
         Text(

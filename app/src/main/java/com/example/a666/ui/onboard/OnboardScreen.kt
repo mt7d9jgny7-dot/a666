@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -44,6 +45,7 @@ import androidx.navigation.NavHostController
 import com.example.a666.license.LicenseMachine
 import com.example.a666.license.LicenseStore
 import com.example.a666.ui.components.settings.LicenseEntry
+import com.example.a666.ui.isElderLayout
 import kotlinx.coroutines.delay
 
 /**
@@ -414,6 +416,25 @@ private fun TutorialCard(items: List<Pair<String, String>>) {
 @Composable
 private fun CheckRow(label: String, value: String, ok: Boolean) {
     val tone = if (ok) MaterialTheme.colorScheme.primary else Color(0xFFEF6C00)
+    if (isElderLayout()) {
+        // 老花眼档：标签 84dp 定宽会折行，改成标签一行、值与徽标一行
+        Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+            Text(label, fontSize = 13.sp)
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(value, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
+                Text(
+                    if (ok) "✓ 已完成" else "待配置",
+                    fontSize = 10.5.sp,
+                    color = tone,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(tone.copy(alpha = 0.12f))
+                        .padding(horizontal = 9.dp, vertical = 3.dp)
+                )
+            }
+        }
+        return
+    }
     Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(label, fontSize = 13.sp, modifier = Modifier.width(84.dp))
         Text(value, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
@@ -433,7 +454,7 @@ private fun CheckRow(label: String, value: String, ok: Boolean) {
 private fun PrimaryButton(text: String, onClick: () -> Unit) {
     Button(
         onClick = onClick,
-        modifier = Modifier.fillMaxWidth().height(52.dp),
+        modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
         shape = RoundedCornerShape(14.dp)
     ) { Text(text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold) }
 }
@@ -442,7 +463,7 @@ private fun PrimaryButton(text: String, onClick: () -> Unit) {
 private fun SecondaryButton(text: String, onClick: () -> Unit) {
     OutlinedButton(
         onClick = onClick,
-        modifier = Modifier.fillMaxWidth().height(48.dp),
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
         shape = RoundedCornerShape(14.dp)
     ) { Text(text, fontSize = 13.sp) }
 }

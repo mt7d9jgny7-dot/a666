@@ -58,6 +58,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.navigation.NavHostController
 import com.example.a666.ui.components.TimeDialButton
+import com.example.a666.ui.isElderLayout
 import com.example.a666.ui.lock.overlayAllowed
 import java.time.LocalTime
 
@@ -164,7 +165,7 @@ fun OaOutingTemplatesScreen(nav: NavHostController) {
                             "模板名称：${template.name.ifBlank { "模板 $slot" }}",
                             fontSize = 16.sp,
                             fontWeight = FontWeight.Bold,
-                            maxLines = 1,
+                            maxLines = if (isElderLayout()) 2 else 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -181,19 +182,43 @@ fun OaOutingTemplatesScreen(nav: NavHostController) {
                     HorizontalDivider()
 
                     // 只排周一至周五；法定节假日自动跳过
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        TEMPLATE_DAY_LABELS.forEachIndexed { index, label ->
-                            TplDayToggle(
-                                label = label,
-                                selected = template.weekdays and (1 shl index) != 0,
-                                modifier = Modifier.weight(1f).heightIn(min = 40.dp),
-                                onClick = {
-                                    patch(template.copy(weekdays = template.weekdays xor (1 shl index)))
+                    if (isElderLayout()) {
+                        // 老花眼档：5 个切换按钮一行放不下，拆成 3 + 2 两行
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf(TEMPLATE_DAY_LABELS.take(3), TEMPLATE_DAY_LABELS.drop(3)).forEach { chunk ->
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    chunk.forEach { label ->
+                                        val index = TEMPLATE_DAY_LABELS.indexOf(label)
+                                        TplDayToggle(
+                                            label = label,
+                                            selected = template.weekdays and (1 shl index) != 0,
+                                            modifier = Modifier.weight(1f).heightIn(min = 44.dp),
+                                            onClick = {
+                                                patch(template.copy(weekdays = template.weekdays xor (1 shl index)))
+                                            }
+                                        )
+                                    }
                                 }
-                            )
+                            }
+                        }
+                    } else {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            TEMPLATE_DAY_LABELS.forEachIndexed { index, label ->
+                                TplDayToggle(
+                                    label = label,
+                                    selected = template.weekdays and (1 shl index) != 0,
+                                    modifier = Modifier.weight(1f).heightIn(min = 40.dp),
+                                    onClick = {
+                                        patch(template.copy(weekdays = template.weekdays xor (1 shl index)))
+                                    }
+                                )
+                            }
                         }
                     }
                     Text(
@@ -242,7 +267,7 @@ fun OaOutingTemplatesScreen(nav: NavHostController) {
                         },
                         placeholder = { Text("处理用户反映问题", fontSize = 14.sp) },
                         textStyle = TextStyle(fontSize = 14.sp),
-                        modifier = Modifier.fillMaxWidth().height(112.dp),
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 112.dp),
                         shape = RoundedCornerShape(10.dp)
                     )
                     Text(
@@ -352,6 +377,22 @@ private fun TplTimeLine(
     onStart: (String) -> Unit,
     onEnd: (String) -> Unit
 ) {
+    if (isElderLayout()) {
+        // 老花眼档：30dp 定宽标签会截字，改成标签独占一行、两个时间按钮均分一行
+        Column(Modifier.fillMaxWidth()) {
+            Text(label, fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                TplTimeButton(start, Modifier.weight(1f).heightIn(min = 44.dp), enabled = enabled, onPick = onStart)
+                Text("–", fontSize = 13.sp, color = MaterialTheme.colorScheme.outline)
+                TplTimeButton(end, Modifier.weight(1f).heightIn(min = 44.dp), enabled = enabled, onPick = onEnd)
+            }
+        }
+        return
+    }
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp)

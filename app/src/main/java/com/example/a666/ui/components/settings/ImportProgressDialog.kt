@@ -18,6 +18,8 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import kotlin.math.roundToInt
 import com.example.a666.ui.ha.Button
+import com.example.a666.ui.components.dialogMaxHeight
+import com.example.a666.ui.isElderLayout
 import com.example.a666.ui.lock.overlayAllowed
 
 /**
@@ -39,6 +41,7 @@ fun ImportProgressDialog(
     title: String = "正在导入数据"
 ) {
     if (!overlayAllowed()) return
+    val elder = isElderLayout()
     Dialog(
         onDismissRequest = { },
         properties = DialogProperties(
@@ -48,7 +51,7 @@ fun ImportProgressDialog(
         )
     ) {
         Surface(
-            modifier = Modifier.fillMaxWidth(0.94f).heightIn(max = 560.dp),
+            modifier = Modifier.fillMaxWidth(0.94f).heightIn(max = dialogMaxHeight(560.dp)),
             shape = MaterialTheme.shapes.large
         ) {
             Column(Modifier.padding(20.dp)) {
@@ -100,10 +103,19 @@ fun ImportProgressDialog(
                 }
 
                 Spacer(Modifier.height(16.dp))
-                Row(Modifier.fillMaxWidth().height(48.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    Modifier.fillMaxWidth().then(
+                        if (elder) Modifier.heightIn(min = 48.dp) else Modifier.height(48.dp)
+                    ),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     Spacer(Modifier.weight(1f))
                     if (isImportFinished) {
-                        Button(onClick = onDismiss, modifier = Modifier.fillMaxHeight().width(120.dp)) {
+                        Button(
+                            onClick = onDismiss,
+                            modifier = if (elder) Modifier.heightIn(min = 48.dp).widthIn(min = 120.dp)
+                            else Modifier.fillMaxHeight().width(120.dp)
+                        ) {
                             Text("完成")
                         }
                     }

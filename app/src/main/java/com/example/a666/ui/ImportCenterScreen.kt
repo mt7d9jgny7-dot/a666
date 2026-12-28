@@ -156,13 +156,25 @@ private fun HistoryRow(r: ImportRecord) {
                     )
             )
             Spacer(Modifier.width(8.dp))
-            Text(
-                (if (r.mode == ImportMode.OWE) "往年欠费表 · " else "采暖用户信息表 · ") + summaryOf(r),
-                fontSize = 10.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.weight(1f)
-            )
-            Text(timeOf(r.atMillis), fontSize = 10.sp, color = MaterialTheme.colorScheme.outline)
+            if (isElderLayout()) {
+                // 老花眼档：时间不再与摘要抢同一行，放到摘要下方
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        (if (r.mode == ImportMode.OWE) "往年欠费表 · " else "采暖用户信息表 · ") + summaryOf(r),
+                        fontSize = 10.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(timeOf(r.atMillis), fontSize = 10.sp, color = MaterialTheme.colorScheme.outline)
+                }
+            } else {
+                Text(
+                    (if (r.mode == ImportMode.OWE) "往年欠费表 · " else "采暖用户信息表 · ") + summaryOf(r),
+                    fontSize = 10.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(timeOf(r.atMillis), fontSize = 10.sp, color = MaterialTheme.colorScheme.outline)
+            }
         }
     }
 }

@@ -13,6 +13,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.a666.logic.WarmRankLoader
 import com.example.a666.ui.components.DropdownSelector
+import com.example.a666.ui.isElderLayout
 
 @Composable
 fun MatrixControlBar(
@@ -22,19 +23,39 @@ fun MatrixControlBar(
     isInspecting: Boolean, inspectionCount: Int, onInspectClick: () -> Unit,
     onWarmRateClick: () -> Unit
 ) {
-    Row(Modifier.padding(horizontal = 12.dp, vertical = 4.dp).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        DropdownSelector(
-            label = "小区", options = communities, selected = community,
-            onSelect = onCommunitySelect, modifier = Modifier.weight(1.25f), enabled = !isInspecting
-        )
-        DropdownSelector(
-            label = "大楼", options = buildings, selected = building,
-            onSelect = onBuildingSelect, modifier = Modifier.weight(1f), enabled = !isInspecting,
-            // 选「全部」就回到只选小区的状态（这时候右上角「更新」= 更新整个小区）
-            includeAll = true,
-            // 楼名往往带小区前缀，框内只显示楼号本身
-            displayName = { WarmRankLoader.buildingLabel(community.orEmpty(), it) }
-        )
+    val elder = isElderLayout()
+    if (elder) {
+        // 老花眼档：小区 / 大楼下拉框各占一整行
+        Column(
+            Modifier.padding(horizontal = 12.dp, vertical = 4.dp).fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            DropdownSelector(
+                label = "小区", options = communities, selected = community,
+                onSelect = onCommunitySelect, modifier = Modifier.fillMaxWidth(), enabled = !isInspecting
+            )
+            DropdownSelector(
+                label = "大楼", options = buildings, selected = building,
+                onSelect = onBuildingSelect, modifier = Modifier.fillMaxWidth(), enabled = !isInspecting,
+                includeAll = true,
+                displayName = { WarmRankLoader.buildingLabel(community.orEmpty(), it) }
+            )
+        }
+    } else {
+        Row(Modifier.padding(horizontal = 12.dp, vertical = 4.dp).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            DropdownSelector(
+                label = "小区", options = communities, selected = community,
+                onSelect = onCommunitySelect, modifier = Modifier.weight(1.25f), enabled = !isInspecting
+            )
+            DropdownSelector(
+                label = "大楼", options = buildings, selected = building,
+                onSelect = onBuildingSelect, modifier = Modifier.weight(1f), enabled = !isInspecting,
+                // 选「全部」就回到只选小区的状态（这时候右上角「更新」= 更新整个小区）
+                includeAll = true,
+                // 楼名往往带小区前缀，框内只显示楼号本身
+                displayName = { WarmRankLoader.buildingLabel(community.orEmpty(), it) }
+            )
+        }
     }
 
     // 系统字体放大后，右侧那句「该大楼已核查次数」会把两个按钮挤到几乎没有宽度，

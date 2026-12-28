@@ -15,6 +15,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.a666.ui.components.elderFont
+import com.example.a666.ui.isElderLayout
 
 /**
  * 「登录账号」卡片：OA 三个页面（自动打卡 / 自动报外出单 / OA 主页面）共用同一块。
@@ -25,11 +27,12 @@ import androidx.compose.ui.unit.sp
  */
 @Composable
 fun OaAccountCard(account: OaAccountItem?, modifier: Modifier = Modifier) {
+    val elder = isElderLayout()
     Card(modifier.fillMaxWidth()) {
         Column(Modifier.padding(14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text("登录账号", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
+                    Text("登录账号", fontSize = elderFont(12f, 12f), color = MaterialTheme.colorScheme.outline)
                     Spacer(Modifier.height(3.dp))
                     Text(
                         account?.let { OaMask.account(it.account) } ?: "未选择 OA 账号",
@@ -38,14 +41,14 @@ fun OaAccountCard(account: OaAccountItem?, modifier: Modifier = Modifier) {
                     if (account != null) {
                         Text(
                             OaMask.DEVICE_HIDDEN,
-                            fontSize = 11.sp, color = MaterialTheme.colorScheme.outline
+                            fontSize = elderFont(11f, 12f), color = MaterialTheme.colorScheme.outline
                         )
                     }
                 }
             }
             Text(
                 "账号只读；新增或修改请到「OA → OA 账号管理」。",
-                fontSize = 10.5.sp, color = MaterialTheme.colorScheme.outline
+                fontSize = if (elder) 12.sp else 10.5.sp, color = MaterialTheme.colorScheme.outline
             )
         }
     }

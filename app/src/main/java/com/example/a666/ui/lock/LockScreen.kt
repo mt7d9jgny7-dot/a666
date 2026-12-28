@@ -10,6 +10,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -41,6 +43,7 @@ import com.example.a666.security.AppLock
 import com.example.a666.security.BioAuth
 import com.example.a666.security.BioKey
 import com.example.a666.ui.Haptics
+import com.example.a666.ui.isElderLayout
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -294,9 +297,12 @@ private fun LockScreen(activity: FragmentActivity, onUnlocked: () -> Unit) {
         onDispose { activity.lifecycle.removeObserver(observer) }
     }
 
+    val elder = isElderLayout()
     Surface(color = MaterialTheme.colorScheme.background, modifier = Modifier.fillMaxSize()) {
         Column(
-            Modifier.fillMaxSize().padding(horizontal = 32.dp, vertical = 48.dp),
+            Modifier.fillMaxSize()
+                .then(if (elder) Modifier.verticalScroll(rememberScrollState()) else Modifier)
+                .padding(horizontal = 32.dp, vertical = if (elder) 24.dp else 48.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Text("缴费查询", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
@@ -307,9 +313,9 @@ private fun LockScreen(activity: FragmentActivity, onUnlocked: () -> Unit) {
                 color = if (wiping) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center
             )
-            Spacer(Modifier.height(36.dp))
+            Spacer(Modifier.height(if (elder) 16.dp else 36.dp))
             PinDots(pin.length, enabled = !wiping)
-            Spacer(Modifier.height(40.dp))
+            Spacer(Modifier.height(if (elder) 18.dp else 40.dp))
             PinPad(
                 enabled = !busy && !wiping,
                 onDigit = { d ->

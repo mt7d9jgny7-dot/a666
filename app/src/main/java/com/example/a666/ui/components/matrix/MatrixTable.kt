@@ -20,8 +20,10 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.TextUnit
@@ -33,7 +35,10 @@ import com.example.a666.logic.MatrixCellStatus
 import com.example.a666.logic.RoomCell
 import com.example.a666.ui.MatrixDimens
 import com.example.a666.ui.appColors
+import com.example.a666.ui.components.elderMaxLines
+import com.example.a666.ui.components.elderOverflow
 import com.example.a666.ui.dimForDark
+import com.example.a666.ui.isElderLayout
 import androidx.compose.foundation.isSystemInDarkTheme
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -84,11 +89,15 @@ fun MatrixTable(
     highlightCardNo: String? = null,
     onFocusDone: (Boolean) -> Unit = {}
 ) {
-    val currentFloorWidth = MatrixDimens.FLOOR_WIDTH * contentScale
-    val currentCellWidth = MatrixDimens.CELL_WIDTH * contentScale
-    val currentCellHeight = MatrixDimens.CELL_HEIGHT * contentScale
-    val currentFontSize = prefs.matrixFontSize.sp * contentScale
-    val currentCardFontSize = (prefs.matrixFontSize - 2f).coerceAtLeast(6f).sp * contentScale
+    // 老花眼档（方案 D2 / R10）：表格区冻结系统 fontScale，格子与表头字号统一 ×1.15、尺寸同步放大，
+// 避免 2.0 倍字体把 92dp 格子里的「房间号 + 卡号」撑爆；表格外（图例）仍吃系统字号并单独放大。
+    val elder = isElderLayout()
+    val gridScale = if (elder) 1.15f else 1f
+    val currentFloorWidth = MatrixDimens.FLOOR_WIDTH * contentScale * gridScale
+    val currentCellWidth = MatrixDimens.CELL_WIDTH * contentScale * gridScale
+    val currentCellHeight = MatrixDimens.CELL_HEIGHT * contentScale * gridScale
+    val currentFontSize = prefs.matrixFontSize.sp * contentScale * gridScale
+    val currentCardFontSize = (prefs.matrixFontSize - 2f).coerceAtLeast(6f).sp * contentScale * gridScale
 
     var containerSize by remember { mutableStateOf(IntSize.Zero) }
     var contentSize by remember { mutableStateOf(IntSize.Zero) }
@@ -105,6 +114,7 @@ fun MatrixTable(
 
     // 从室温查询页双击卡号进来的：把那一格滚到视野中央（highlight 由外部的 highlightCardNo 一直保留）
     val density = androidx.compose.ui.platform.LocalDensity.current
+    val frozenDensity = remember(density) { Density(density.density, fontScale = 1f) }
     LaunchedEffect(focusCardNo, matrix, contentScale, containerSize, contentSize) {
         val target = focusCardNo?.trim()?.takeIf { it.isNotEmpty() } ?: return@LaunchedEffect
         if (containerSize == IntSize.Zero || contentSize == IntSize.Zero) return@LaunchedEffect
@@ -122,9 +132,9 @@ fun MatrixTable(
             return@LaunchedEffect
         }
 
-        val cellW = with(density) { MatrixDimens.CELL_WIDTH.toPx() } * contentScale
-        val cellH = with(density) { MatrixDimens.CELL_HEIGHT.toPx() } * contentScale
-        val floorW = with(density) { MatrixDimens.FLOOR_WIDTH.toPx() } * contentScale
+        val cellW = with(density) { MatrixDimens.CELL_WIDTH.toPx() } * contentScale * gridScale
+        val cellH = with(density) { MatrixDimens.CELL_HEIGHT.toPx() } * contentScale * gridScale
+        val floorW = with(density) { MatrixDimens.FLOOR_WIDTH.toPx() } * contentScale * gridScale
         val pad = with(density) { 8.dp.toPx() }
         // 第 0 行是「楼层 / 单元」表头，所以行号要 +1
         val cx = pad + floorW + cellW * (pos.second + 0.5f)
@@ -246,6 +256,7 @@ fun MatrixTable(
                 }
             }
     ) {
+        CompositionLocalProvider(LocalDensity provides (if (elder) frozenDensity else density)) {
         Column(
             Modifier.wrapContentSize(align = Alignment.TopStart, unbounded = true)
                 // 只做绘制平移，不触发子布局：高刷下滑动/惯性每帧只重绘，掉帧明显更少
@@ -339,13 +350,30 @@ fun MatrixTable(
             }
 
             Spacer(Modifier.height(12.dp))
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                // 图例的「交/新/未/欠/违」短字与配色键统一从状态枚举推导，不再手写两套映射
-                for (st in LEGEND_STATUSES) {
-                    LegendBox(legendColor(prefs, prefs.stateKeyOf(st), isSystemInDarkTheme()))
-                    Text(st.shortName, style = MaterialTheme.typography.bodySmall)
+            if (elder) {
+                // 老花眼档：表格区里字号是冻结的，图例文字单独放大；五项分两排，避免横向挤成一条
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    LEGEND_STATUSES.chunked(3).forEach { chunk ->
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            chunk.forEach { st ->
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    LegendBox(legendColor(prefs, prefs.stateKeyOf(st), isSystemInDarkTheme()))
+                                    Text(st.shortName, style = MaterialTheme.typography.bodySmall, fontSize = 15.sp)
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    // 图例的「交/新/未/欠/违」短字与配色键统一从状态枚举推导，不再手写两套映射
+                    for (st in LEGEND_STATUSES) {
+                        LegendBox(legendColor(prefs, prefs.stateKeyOf(st), isSystemInDarkTheme()))
+                        Text(st.shortName, style = MaterialTheme.typography.bodySmall)
+                    }
                 }
             }
+        }
         }
     }
 }
@@ -461,7 +489,7 @@ private fun HeaderCell(text: String, width: Dp, height: Dp, fontSize: TextUnit) 
     ) {
         Text(
             text, fontSize = fontSize, textAlign = TextAlign.Center,
-            maxLines = 2, overflow = TextOverflow.Ellipsis,
+            maxLines = elderMaxLines(2, 3), overflow = elderOverflow(),
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
     }

@@ -45,6 +45,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.navigation.NavHostController
+import com.example.a666.ui.isElderLayout
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.time.LocalTime
@@ -200,7 +201,7 @@ fun OaOutingScreen(nav: NavHostController) {
                             template.name.ifBlank { "模板 $slot" },
                             fontSize = 16.sp,
                             fontWeight = FontWeight.Bold,
-                            maxLines = 1,
+                            maxLines = if (isElderLayout()) 2 else 1,
                             overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
                         )
                     }

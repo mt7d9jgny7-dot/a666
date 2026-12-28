@@ -9,15 +9,19 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import com.example.a666.ui.ha.TextButton
 import com.example.a666.ui.ha.hapticPress
+import com.example.a666.ui.isElderLayout
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -48,7 +52,7 @@ fun PinDots(count: Int, enabled: Boolean = true, error: Boolean = false) {
             val filled = i < count
             Box(
                 Modifier
-                    .size(14.dp)
+                    .size(if (isElderLayout()) 18.dp else 14.dp)
                     .clip(CircleShape)
                     .background(
                         when {
@@ -104,7 +108,8 @@ private fun PinKey(
 ) {
     // 1.4.21：键位触觉交给全站 HapticIndication（按下即震），这里不再重复震一次
     Surface(
-        modifier = modifier.height(62.dp).hapticPress(),
+        // 老花眼档字号翻倍后固定 62dp 会裁字，改成 heightIn 让键位自己长高
+        modifier = modifier.heightIn(min = 62.dp).hapticPress(),
         shape = RoundedCornerShape(14.dp),
         color = MaterialTheme.colorScheme.surfaceVariant,
         onClick = {
@@ -142,15 +147,18 @@ fun PinFlowPage(
     var pin by remember { mutableStateOf("") }
     LaunchedEffect(stepKey) { pin = "" }
 
+    val elder = isElderLayout()
     Surface(color = MaterialTheme.colorScheme.background, modifier = Modifier.fillMaxSize()) {
         Column(
-            Modifier.fillMaxSize().padding(horizontal = 28.dp, vertical = 20.dp),
+            Modifier.fillMaxSize()
+                .then(if (elder) Modifier.verticalScroll(rememberScrollState()) else Modifier)
+                .padding(horizontal = 28.dp, vertical = 20.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 TextButton(onClick = onCancel, enabled = !busy) { Text("取消") }
             }
-            Spacer(Modifier.height(30.dp))
+            Spacer(Modifier.height(if (elder) 14.dp else 30.dp))
             Text(
                 title, fontSize = 22.sp, fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.onSurface, textAlign = TextAlign.Center
@@ -167,14 +175,14 @@ fun PinFlowPage(
                     textAlign = TextAlign.Center
                 )
             }
-            Spacer(Modifier.height(30.dp))
+            Spacer(Modifier.height(if (elder) 16.dp else 30.dp))
             PinDots(pin.length, enabled = !busy, error = !error.isNullOrBlank())
             Spacer(Modifier.height(10.dp))
             Text(
                 error.orEmpty(), fontSize = 12.sp, color = MaterialTheme.colorScheme.error,
                 textAlign = TextAlign.Center, minLines = 1
             )
-            Spacer(Modifier.height(28.dp))
+            Spacer(Modifier.height(if (elder) 12.dp else 28.dp))
             PinPad(
                 enabled = !busy,
                 onDigit = {

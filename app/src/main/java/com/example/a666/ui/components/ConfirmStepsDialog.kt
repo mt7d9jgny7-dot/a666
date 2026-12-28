@@ -1,10 +1,13 @@
 package com.example.a666.ui.components
 
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import com.example.a666.ui.ha.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
 import com.example.a666.ui.lock.overlayAllowed
 
 @Composable
@@ -25,7 +28,10 @@ fun ConfirmStepsDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
         text = {
-            Text("第 $step/$totalSteps 次确认：\n\n${messages.getOrElse(step - 1) { "" }}")
+            Text(
+                "第 $step/$totalSteps 次确认：\n\n${messages.getOrElse(step - 1) { "" }}",
+                modifier = Modifier.verticalScroll(rememberScrollState())
+            )
         },
         confirmButton = {
             TextButton(onClick = { if (step < totalSteps) onAdvance() else onFinalConfirm() }) {

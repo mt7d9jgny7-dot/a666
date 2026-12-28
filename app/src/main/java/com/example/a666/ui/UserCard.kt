@@ -92,6 +92,15 @@ fun UserCard(
 
     val cardModifier = if (fixedHeight != null) Modifier.fillMaxWidth().height(fixedHeight)
     else Modifier.fillMaxWidth()
+    val elder = isElderLayout()
+    val cardNoText = buildAnnotatedString {
+        append("卡号: $cardNo")
+        if (forbidden) {
+            withStyle(SpanStyle(color = Color(0xFFD32F2F), fontSize = 11.sp, fontWeight = FontWeight.Bold)) {
+                append("[禁止缴费]")
+            }
+        }
+    }
 
     Card(
         modifier = cardModifier.border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(8.dp)),
@@ -104,43 +113,75 @@ fun UserCard(
                 .then(if (fixedHeight != null) Modifier.verticalScroll(rememberScrollState()) else Modifier)
                 .padding(12.dp)
         ) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    buildAnnotatedString {
-                        append("卡号: $cardNo")
-                        if (forbidden) {
-                            withStyle(SpanStyle(color = Color(0xFFD32F2F), fontSize = 11.sp, fontWeight = FontWeight.Bold)) {
-                                append("[禁止缴费]")
+            if (elder) {
+                // 老花眼档：卡号一行、操作按钮一行，按钮不再定高 24dp（字号翻倍会裁字）
+                Column(Modifier.fillMaxWidth()) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            cardNoText,
+                            fontSize = 14.sp, fontWeight = FontWeight.Bold, color = textColor,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (tagVisible) Text(shortStatusText, fontSize = 16.sp, fontWeight = FontWeight.Bold, color = statusTextColor)
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Button(
+                            onClick = onCopy,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            modifier = Modifier.heightIn(min = 48.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2196F3))
+                        ) {
+                            Text("复制卡号", fontSize = 12.sp, color = Color.White)
+                        }
+                        if (onMarkViolation != null) {
+                            Button(
+                                onClick = { showConfirmDialog = true },
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                modifier = Modifier.heightIn(min = 48.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = Color.Red)
+                            ) {
+                                Text("标记违规", fontSize = 12.sp, color = Color.White)
                             }
                         }
-                    },
-                    fontSize = 14.sp, fontWeight = FontWeight.Bold, color = textColor
-                )
-                Spacer(Modifier.width(8.dp))
-
-                Button(
-                    onClick = onCopy,
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                    modifier = Modifier.height(24.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2196F3))
-                ) {
-                    Text("复制卡号", fontSize = 10.sp, color = Color.White)
-                }
-
-                if (onMarkViolation != null) {
-                    Spacer(Modifier.width(4.dp))
-                    Button(
-                        onClick = { showConfirmDialog = true },
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                        modifier = Modifier.height(24.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = Color.Red)
-                    ) {
-                        Text("标记违规", fontSize = 10.sp, color = Color.White)
                     }
                 }
+            } else {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        cardNoText,
+                        fontSize = 14.sp, fontWeight = FontWeight.Bold, color = textColor
+                    )
+                    Spacer(Modifier.width(8.dp))
 
-                Spacer(Modifier.weight(1f))
-                if (tagVisible) Text(shortStatusText, fontSize = 16.sp, fontWeight = FontWeight.Bold, color = statusTextColor)
+                    Button(
+                        onClick = onCopy,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                        modifier = Modifier.height(24.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2196F3))
+                    ) {
+                        Text("复制卡号", fontSize = 10.sp, color = Color.White)
+                    }
+
+                    if (onMarkViolation != null) {
+                        Spacer(Modifier.width(4.dp))
+                        Button(
+                            onClick = { showConfirmDialog = true },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                            modifier = Modifier.height(24.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = Color.Red)
+                        ) {
+                            Text("标记违规", fontSize = 10.sp, color = Color.White)
+                        }
+                    }
+
+                    Spacer(Modifier.weight(1f))
+                    if (tagVisible) Text(shortStatusText, fontSize = 16.sp, fontWeight = FontWeight.Bold, color = statusTextColor)
+                }
             }
 
             Spacer(Modifier.height(4.dp))

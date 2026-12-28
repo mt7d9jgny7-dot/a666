@@ -24,6 +24,8 @@ import androidx.compose.ui.unit.sp
 import androidx.navigation.NavHostController
 import com.example.a666.ui.Haptics
 import com.example.a666.ui.components.TimeDialButton
+import com.example.a666.ui.components.dialogMaxHeight
+import com.example.a666.ui.isElderLayout
 import com.example.a666.ui.lock.overlayAllowed
 import kotlinx.coroutines.launch
 
@@ -421,7 +423,11 @@ private fun WindowEditDialog(
         onDismissRequest = onDismiss,
         title = { Text("自定义打卡时段") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            val elder = isElderLayout()
+            Column(
+                Modifier.heightIn(max = dialogMaxHeight()).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 Text(
                     "每个时段只能在各自的边界内收窄，不能提前到更早、也不能延到更晚；结束要晚于开始。改完后今天与明天会按新时段重抽。",
                     fontSize = 11.sp, color = MaterialTheme.colorScheme.outline
@@ -430,37 +436,59 @@ private fun WindowEditDialog(
                     val b = OaWindows.boundOf(i) ?: w
                     val lo = b.startHour * 60 + b.startMinute
                     val hi = b.endHour * 60 + b.endMinute
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text(w.label, fontSize = 12.sp)
-                            Text(
-                                "限 ${OaTime.windowText(b)}",
-                                fontSize = 9.sp, color = MaterialTheme.colorScheme.outline
-                            )
-                        }
+                    val startBtn: @Composable (Modifier) -> Unit = { m ->
                         TimeDialButton(
                             hour = w.startHour,
                             minute = w.startMinute,
-                            modifier = Modifier.width(84.dp)
-                        ) { h, m ->
+                            modifier = m
+                        ) { h, m2 ->
                             // 表盘可以转到任意时刻，这里夹回本时段边界内，越界的选择直接落在边界上
-                            val v = (h * 60 + m).coerceIn(lo, hi - 1)
+                            val v = (h * 60 + m2).coerceIn(lo, hi - 1)
                             list = list.toMutableList().also {
                                 it[i] = it[i].copy(startHour = v / 60, startMinute = v % 60)
                             }
                             error = ""
                         }
-                        Text("–", fontSize = 12.sp, modifier = Modifier.padding(horizontal = 4.dp))
+                    }
+                    val endBtn: @Composable (Modifier) -> Unit = { m ->
                         TimeDialButton(
                             hour = w.endHour,
                             minute = w.endMinute,
-                            modifier = Modifier.width(84.dp)
-                        ) { h, m ->
-                            val v = (h * 60 + m).coerceIn(lo + 1, hi)
+                            modifier = m
+                        ) { h, m2 ->
+                            val v = (h * 60 + m2).coerceIn(lo + 1, hi)
                             list = list.toMutableList().also {
                                 it[i] = it[i].copy(endHour = v / 60, endMinute = v % 60)
                             }
                             error = ""
+                        }
+                    }
+                    if (elder) {
+                        // 老花眼档：84dp 定宽按钮会和标题挤在一起，改成标题一行、两个按钮均分一行
+                        Column(Modifier.fillMaxWidth()) {
+                            Text(w.label, fontSize = 12.sp)
+                            Text(
+                                "限 ${OaTime.windowText(b)}",
+                                fontSize = 9.sp, color = MaterialTheme.colorScheme.outline
+                            )
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                startBtn(Modifier.weight(1f))
+                                Text("–", fontSize = 12.sp, modifier = Modifier.padding(horizontal = 4.dp))
+                                endBtn(Modifier.weight(1f))
+                            }
+                        }
+                    } else {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text(w.label, fontSize = 12.sp)
+                                Text(
+                                    "限 ${OaTime.windowText(b)}",
+                                    fontSize = 9.sp, color = MaterialTheme.colorScheme.outline
+                                )
+                            }
+                            startBtn(Modifier.width(84.dp))
+                            Text("–", fontSize = 12.sp, modifier = Modifier.padding(horizontal = 4.dp))
+                            endBtn(Modifier.width(84.dp))
                         }
                     }
                 }

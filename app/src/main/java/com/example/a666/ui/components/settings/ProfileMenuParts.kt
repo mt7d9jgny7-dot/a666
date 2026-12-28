@@ -47,6 +47,10 @@ import androidx.compose.ui.window.PopupProperties
 import com.example.a666.PrefsManager
 import com.example.a666.ui.AppIcons
 import com.example.a666.logic.Fmt
+import com.example.a666.ui.components.elderFont
+import com.example.a666.ui.components.elderMaxLines
+import com.example.a666.ui.components.elderOverflow
+import com.example.a666.ui.isElderLayout
 import com.example.a666.ui.lock.overlayAllowed
 
 /**
@@ -69,6 +73,7 @@ internal fun ProfileDropdownField(
 ) {
     val isDefault = selected == null
     var expanded by remember { mutableStateOf(false) }
+    val elder = isElderLayout()
     // 记录下拉框宽度，让弹出菜单与框严格同宽
     val density = LocalDensity.current
     var anchorWidthPx by remember { mutableStateOf(0) }
@@ -76,7 +81,7 @@ internal fun ProfileDropdownField(
 
     Box(modifier.onSizeChanged { anchorWidthPx = it.width; anchorHeightPx = it.height }) {
         Row(
-            Modifier.fillMaxWidth().height(50.dp)
+            Modifier.fillMaxWidth().heightIn(min = 50.dp)
                 .border(
                     1.dp,
                     MaterialTheme.colorScheme.outline.copy(alpha = 0.55f),
@@ -96,7 +101,7 @@ internal fun ProfileDropdownField(
             Text(
                 if (isDefault) "默认" else selected!!.name, fontSize = 14.sp,
                 modifier = Modifier.weight(1f),
-                maxLines = 1, overflow = TextOverflow.Ellipsis
+                maxLines = elderMaxLines(1, 2), overflow = elderOverflow()
             )
             Icon(
                 Icons.Default.ArrowDropDown, "",
@@ -114,7 +119,7 @@ internal fun ProfileDropdownField(
                 Surface(
                     modifier = Modifier
                         .width(if (anchorWidthPx > 0) with(density) { anchorWidthPx.toDp() } else 240.dp)
-                        .heightIn(max = 340.dp),
+                        .heightIn(max = if (elder) 560.dp else 340.dp),
                     shape = RoundedCornerShape(6.dp),
                     color = MaterialTheme.colorScheme.surface,
                     border = BorderStroke(
@@ -171,12 +176,12 @@ private fun BoxIconAction(
     onClick: () -> Unit
 ) {
     Box(
-        Modifier.size(28.dp).clickable(onClick = onClick),
+        Modifier.size(if (isElderLayout()) 40.dp else 28.dp).clickable(onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
         Icon(
             icon, contentDescription = label,
-            modifier = Modifier.size(17.dp),
+            modifier = Modifier.size(if (isElderLayout()) 22.dp else 17.dp),
             tint = if (danger) MaterialTheme.colorScheme.error
             else MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -210,10 +215,10 @@ private fun ProfileMenuRow(
             Text(
                 title, fontSize = 14.sp,
                 color = if (titleColor == Color.Unspecified) MaterialTheme.colorScheme.onSurface else titleColor,
-                maxLines = 1, overflow = TextOverflow.Ellipsis
+                maxLines = elderMaxLines(1, 2), overflow = elderOverflow()
             )
             if (!subtitle.isNullOrBlank()) {
-                Text(subtitle, fontSize = 10.sp, color = MaterialTheme.colorScheme.outline)
+                Text(subtitle, fontSize = elderFont(10f, 12f), color = MaterialTheme.colorScheme.outline)
             }
         }
         when {

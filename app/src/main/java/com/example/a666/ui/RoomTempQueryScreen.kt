@@ -49,6 +49,7 @@ import com.example.a666.ui.ha.OutlinedButton
 import com.example.a666.ui.ha.IconButton
 import com.example.a666.ui.ha.Checkbox
 import com.example.a666.ui.ha.DropdownMenuItem
+import com.example.a666.ui.components.elderMaxLines
 import com.example.a666.ui.lock.overlayAllowed
 
 /**
@@ -274,6 +275,76 @@ fun RoomTempQueryScreen(nav: NavHostController) {
         }
     }
 
+    // 小区筛选胶囊（老花眼档单独占整行）
+    val communityPicker: @Composable (Modifier) -> Unit = { m ->
+        Box(m) {
+            OutlinedButton(
+                onClick = { communityMenu = true },
+                modifier = Modifier.fillMaxWidth(),
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
+            ) {
+                Text(
+                    if (community.isBlank()) "全部小区" else community,
+                    fontSize = 12.sp,
+                    maxLines = elderMaxLines(1, 2),
+                    softWrap = isElderLayout(),
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                Icon(Icons.Default.ArrowDropDown, "", Modifier.size(18.dp))
+            }
+            DropdownMenu(expanded = communityMenu && overlayAllowed(), onDismissRequest = { communityMenu = false }) {
+                DropdownMenuItem(text = { Text("全部小区", fontSize = 13.sp) },
+                    onClick = { community = ""; communityMenu = false })
+                communities.forEach { name ->
+                    DropdownMenuItem(
+                        text = { Text(name, fontSize = 13.sp) },
+                        onClick = { community = name; communityMenu = false }
+                    )
+                }
+            }
+        }
+    }
+    // 是否缴费筛选胶囊
+    val payPicker: @Composable (Modifier) -> Unit = { m ->
+        Box(m) {
+            OutlinedButton(
+                onClick = { payMenu = true },
+                modifier = Modifier.fillMaxWidth(),
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
+            ) {
+                Text(
+                    when (pay) {
+                        RoomTempBrowser.PayFilter.ALL -> "是否缴费"
+                        RoomTempBrowser.PayFilter.PAID -> "已缴"
+                        RoomTempBrowser.PayFilter.OWED -> "欠费"
+                    },
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    softWrap = false
+                )
+                Icon(Icons.Default.ArrowDropDown, "", Modifier.size(18.dp))
+            }
+            DropdownMenu(expanded = payMenu && overlayAllowed(), onDismissRequest = { payMenu = false }) {
+                RoomTempBrowser.PayFilter.entries.forEach { p ->
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                when (p) {
+                                    RoomTempBrowser.PayFilter.ALL -> "是否缴费（全部）"
+                                    RoomTempBrowser.PayFilter.PAID -> "已缴"
+                                    RoomTempBrowser.PayFilter.OWED -> "欠费"
+                                },
+                                fontSize = 13.sp
+                            )
+                        },
+                        onClick = { payName = p.name; payMenu = false }
+                    )
+                }
+            }
+        }
+    }
+
     Scaffold(
         topBar = {
             TopAppBar(
@@ -324,10 +395,16 @@ fun RoomTempQueryScreen(nav: NavHostController) {
                         Text("停止", fontSize = 13.sp)
                     }
                 }
-                Spacer(Modifier.width(10.dp))
-                if (rows.isNotEmpty()) {
-                    Text("库内 ${rows.size} 户", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
+                if (!isElderLayout()) {
+                    Spacer(Modifier.width(10.dp))
+                    if (rows.isNotEmpty()) {
+                        Text("库内 ${rows.size} 户", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
+                    }
                 }
+            }
+            if (isElderLayout() && rows.isNotEmpty()) {
+                Spacer(Modifier.height(4.dp))
+                Text("库内 ${rows.size} 户", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
             }
 
             // 关注态：把「这次更新只动关注那几户」直接写在按钮下面，点之前就知道范围
@@ -374,80 +451,28 @@ fun RoomTempQueryScreen(nav: NavHostController) {
             }
 
             // ── 筛选：小区 + 是否缴费 + 关注（三颗胶囊均分一行，窄屏也不裁字） ──
+            // 老花眼档：三颗胶囊各占一整行竖排，文字可换行不截断
             Spacer(Modifier.height(10.dp))
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.weight(1f)) {
-                    OutlinedButton(
-                        onClick = { communityMenu = true },
-                        modifier = Modifier.fillMaxWidth(),
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
-                    ) {
-                        Text(
-                            if (community.isBlank()) "全部小区" else community,
-                            fontSize = 12.sp,
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Icon(Icons.Default.ArrowDropDown, "", Modifier.size(18.dp))
-                    }
-                    DropdownMenu(expanded = communityMenu && overlayAllowed(), onDismissRequest = { communityMenu = false }) {
-                        DropdownMenuItem(text = { Text("全部小区", fontSize = 13.sp) },
-                            onClick = { community = ""; communityMenu = false })
-                        communities.forEach { name ->
-                            DropdownMenuItem(
-                                text = { Text(name, fontSize = 13.sp) },
-                                onClick = { community = name; communityMenu = false }
-                            )
-                        }
-                    }
+            if (isElderLayout()) {
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    communityPicker(Modifier.fillMaxWidth())
+                    payPicker(Modifier.fillMaxWidth())
+                    favChip(Modifier.fillMaxWidth())
                 }
-                Spacer(Modifier.width(8.dp))
-                Box(Modifier.weight(1f)) {
-                    OutlinedButton(
-                        onClick = { payMenu = true },
-                        modifier = Modifier.fillMaxWidth(),
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
-                    ) {
-                        Text(
-                            when (pay) {
-                                RoomTempBrowser.PayFilter.ALL -> "是否缴费"
-                                RoomTempBrowser.PayFilter.PAID -> "已缴"
-                                RoomTempBrowser.PayFilter.OWED -> "欠费"
-                            },
-                            fontSize = 12.sp,
-                            maxLines = 1,
-                            softWrap = false
-                        )
-                        Icon(Icons.Default.ArrowDropDown, "", Modifier.size(18.dp))
-                    }
-                    DropdownMenu(expanded = payMenu && overlayAllowed(), onDismissRequest = { payMenu = false }) {
-                        RoomTempBrowser.PayFilter.entries.forEach { p ->
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        when (p) {
-                                            RoomTempBrowser.PayFilter.ALL -> "是否缴费（全部）"
-                                            RoomTempBrowser.PayFilter.PAID -> "已缴"
-                                            RoomTempBrowser.PayFilter.OWED -> "欠费"
-                                        },
-                                        fontSize = 13.sp
-                                    )
-                                },
-                                onClick = { payName = p.name; payMenu = false }
-                            )
-                        }
-                    }
-                }
-                // 系统字体放大时三颗按钮挤不下：关注胶囊另起一行（见下面 isLargeFont 分支）
-                if (!isLargeFont()) {
+            } else {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    communityPicker(Modifier.weight(1f))
                     Spacer(Modifier.width(8.dp))
-                    favChip(Modifier.weight(1f))
+                    payPicker(Modifier.weight(1f))
+                    // 系统字体放大时三颗按钮挤不下：关注胶囊另起一行（见下面 isLargeFont 分支）
+                    if (!isLargeFont()) {
+                        Spacer(Modifier.width(8.dp))
+                        favChip(Modifier.weight(1f))
+                    }
                 }
-            }
-
-            if (isLargeFont()) {
-                favChip(Modifier.fillMaxWidth())
+                if (isLargeFont()) {
+                    favChip(Modifier.fillMaxWidth())
+                }
             }
 
             // 「清空筛选」单独一行右对齐：三颗胶囊占满宽度时不再被挤成竖排
@@ -521,17 +546,34 @@ fun RoomTempQueryScreen(nav: NavHostController) {
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text("匹配 ${pickList.size} 个", fontSize = 12.sp,
-                            color = MaterialTheme.colorScheme.outline)
-                        Spacer(Modifier.weight(1f))
-                        TextButton(onClick = { checked = checked + pickList.map { it.key } }) {
-                            Text("全选", fontSize = 12.sp)
+                    if (isElderLayout()) {
+                        Column(Modifier.fillMaxWidth()) {
+                            Text("匹配 ${pickList.size} 个", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                                TextButton(onClick = { checked = checked + pickList.map { it.key } }) {
+                                    Text("全选", fontSize = 12.sp)
+                                }
+                                TextButton(onClick = { checked = emptySet() }) { Text("清空", fontSize = 12.sp) }
+                            }
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                                TextButton(onClick = {
+                                    checked = checked + pickList.filter { it.queryable }.map { it.key }
+                                }) { Text("全选可查询", fontSize = 12.sp) }
+                            }
                         }
-                        TextButton(onClick = {
-                            checked = checked + pickList.filter { it.queryable }.map { it.key }
-                        }) { Text("全选可查询", fontSize = 12.sp) }
-                        TextButton(onClick = { checked = emptySet() }) { Text("清空", fontSize = 12.sp) }
+                    } else {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text("匹配 ${pickList.size} 个", fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.outline)
+                            Spacer(Modifier.weight(1f))
+                            TextButton(onClick = { checked = checked + pickList.map { it.key } }) {
+                                Text("全选", fontSize = 12.sp)
+                            }
+                            TextButton(onClick = {
+                                checked = checked + pickList.filter { it.queryable }.map { it.key }
+                            }) { Text("全选可查询", fontSize = 12.sp) }
+                            TextButton(onClick = { checked = emptySet() }) { Text("清空", fontSize = 12.sp) }
+                        }
                     }
                     LazyColumn(Modifier.fillMaxWidth().heightIn(max = 420.dp)) {
                         items(pickList, key = { it.key }) { item ->
@@ -639,6 +681,41 @@ private fun TempCard(
             .combinedClickable(onClick = {}, onLongClick = onLongPress)
     ) {
         Column(Modifier.padding(12.dp)) {
+            if (isElderLayout()) {
+                // 老花眼档：第一行卡号 + 缴费状态；第二行右侧室温，避免 6 段字挤一条
+                Column(Modifier.fillMaxWidth()) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            r.cardNo,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.weight(1f).pointerInput(r.cardNo) {
+                                detectTapGestures(onDoubleTap = { onDoubleTapCardNo() })
+                            }
+                        )
+                        Text(
+                            if (r.paid) "已缴" else "欠费",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (r.paid) c.ok else c.bad
+                        )
+                    }
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        if (isFav) {
+                            Text("★", fontSize = 14.sp, color = Color(0xFFE8A33D))
+                            Spacer(Modifier.width(4.dp))
+                        }
+                        Spacer(Modifier.weight(1f))
+                        Text(
+                            tempText,
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (r.online.contains("在线") && !r.online.contains("离线"))
+                                c.ok else MaterialTheme.colorScheme.outline
+                        )
+                    }
+                }
+            } else {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 // 1.3.49 起不再显示户名（库里也不存），卡号就是这一户的唯一标识；
                 // 双击卡号 → 跳到大楼矩阵里这户的房间。
@@ -669,6 +746,7 @@ private fun TempCard(
                     color = if (r.online.contains("在线") && !r.online.contains("离线"))
                         c.ok else MaterialTheme.colorScheme.outline
                 )
+            }
             }
             Spacer(Modifier.height(6.dp))
             Text(r.address.ifBlank { r.community }, fontSize = 13.sp, maxLines = 2,

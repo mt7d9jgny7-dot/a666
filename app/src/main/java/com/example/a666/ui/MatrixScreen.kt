@@ -244,7 +244,7 @@ fun MatrixScreen(
             Column(
                 Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 260.dp)
+                    .heightIn(max = if (isElderLayout()) 380.dp else 260.dp)
                     .verticalScroll(rememberScrollState())
             ) {
                 MatrixControlBar(

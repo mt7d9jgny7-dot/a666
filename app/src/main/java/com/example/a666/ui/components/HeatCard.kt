@@ -38,6 +38,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.currentStateAsState
 import com.example.a666.logic.NetHeadlineRepository
+import com.example.a666.ui.isElderLayout
 import com.example.a666.ui.isLargeFont
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -139,7 +140,9 @@ fun HeatCard(modifier: Modifier = Modifier) {
     ) {
         // 系统字体放大（老花眼）时，3 列并排会把 9 个指标名挤到互相叠字，
         // 改成「一项一行、名字在左值在右」，横向不再需要争夺宽度。
+        // 1.9.48：老花眼极限档再进一步，名字一行、数值另起一行（字号翻倍后左右并排仍放不下）。
         val bigFont = isLargeFont()
+        val elder = isElderLayout()
 
         Column(Modifier.padding(14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -147,7 +150,7 @@ fun HeatCard(modifier: Modifier = Modifier) {
                 Spacer(Modifier.width(6.dp))
                 Text(
                     "实时",
-                    fontSize = 9.sp,
+                    fontSize = elderFont(9f, 11f),
                     color = MaterialTheme.colorScheme.onPrimary,
                     modifier = Modifier
                         .clip(RoundedCornerShape(6.dp))
@@ -166,30 +169,45 @@ fun HeatCard(modifier: Modifier = Modifier) {
             }
             if (bigFont) {
                 Spacer(Modifier.height(4.dp))
-                Text(meta, fontSize = 10.sp, color = MaterialTheme.colorScheme.outline)
+                Text(meta, fontSize = elderFont(10f, 12f), color = MaterialTheme.colorScheme.outline)
             }
 
             Spacer(Modifier.height(11.dp))
 
             if (bigFont) {
                 for (i in 0 until 9) {
-                    Row(
-                        Modifier.fillMaxWidth().padding(vertical = 3.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            LABELS[i],
-                            fontSize = 10.sp,
-                            color = MaterialTheme.colorScheme.outline,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Text(
-                            items?.getOrNull(i)?.second ?: "--",
-                            fontSize = 12.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            softWrap = false
-                        )
+                    if (elder) {
+                        Column(Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
+                            Text(
+                                LABELS[i],
+                                fontSize = elderFont(10f, 12f),
+                                color = MaterialTheme.colorScheme.outline
+                            )
+                            Text(
+                                items?.getOrNull(i)?.second ?: "--",
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    } else {
+                        Row(
+                            Modifier.fillMaxWidth().padding(vertical = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                LABELS[i],
+                                fontSize = 10.sp,
+                                color = MaterialTheme.colorScheme.outline,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text(
+                                items?.getOrNull(i)?.second ?: "--",
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
                     }
                 }
             } else {

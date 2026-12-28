@@ -27,6 +27,7 @@ import com.example.a666.ui.ha.hapticPress
 import com.example.a666.ui.ha.IconButton
 import com.example.a666.ui.ha.Switch
 import com.example.a666.ui.ha.TextButton
+import com.example.a666.ui.isElderLayout
 
 /**
  * 状态配色页：六组 × 16 项。
@@ -171,6 +172,25 @@ fun DevColorsScreen(nav: NavHostController, prefs: PrefsManager) {
 
 @Composable
 private fun ColorRow(label: String, color: Int, onClick: () -> Unit) {
+    if (isElderLayout()) {
+        // 老花眼档：84dp 定宽标签会折行，标签放第一行、色块与色值放第二行
+        Column(
+            Modifier.fillMaxWidth().hapticPress().clickable(onClick = onClick).padding(vertical = 7.dp)
+        ) {
+            Text(label, fontSize = 13.sp, modifier = Modifier.fillMaxWidth())
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    Modifier.size(34.dp, 22.dp).clip(RoundedCornerShape(5.dp))
+                        .background(Color(color))
+                )
+                Spacer(Modifier.width(10.dp))
+                Text(hex(color), fontSize = 11.5.sp, color = MaterialTheme.colorScheme.outline)
+                Spacer(Modifier.weight(1f))
+                Text("›", fontSize = 13.sp, color = MaterialTheme.colorScheme.outline.copy(alpha = 0.6f))
+            }
+        }
+        return
+    }
     Row(
         Modifier.fillMaxWidth().hapticPress().clickable(onClick = onClick).padding(vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically

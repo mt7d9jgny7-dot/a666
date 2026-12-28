@@ -39,6 +39,7 @@ import com.example.a666.ui.ha.IconButton
 import com.example.a666.ui.ha.OutlinedButton
 import com.example.a666.ui.ha.Switch
 import com.example.a666.ui.ha.TextButton
+import com.example.a666.ui.isElderLayout
 import kotlinx.coroutines.flow.MutableStateFlow
 
 /** 开发者模式总开关的进程内镜像：主页入口显隐跟着它，免得每次回来都要重启才看得到 */
@@ -412,7 +413,7 @@ private fun ParamRow(p: DevParam, value: String, changed: Boolean, onToggle: (Bo
             if (p.key.isNotBlank()) {
                 Text(p.key + if (p.source.isNotBlank()) " · ${p.source}" else "",
                     fontSize = 9.5.sp, color = MaterialTheme.colorScheme.outline,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    maxLines = if (isElderLayout()) 2 else 1, overflow = TextOverflow.Ellipsis)
             }
         }
         Spacer(Modifier.width(8.dp))
@@ -432,9 +433,11 @@ private fun ParamRow(p: DevParam, value: String, changed: Boolean, onToggle: (Bo
                     modifier = Modifier.size(16.dp))
             }
             PType.TEXT -> Text(value.ifBlank { "—" }, fontSize = 12.5.sp, color = MaterialTheme.colorScheme.primary,
-                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 130.dp))
+                maxLines = if (isElderLayout()) 2 else 1, overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.widthIn(max = if (isElderLayout()) 150.dp else 130.dp))
             PType.READONLY -> Text(value, fontSize = 11.sp, color = MaterialTheme.colorScheme.outline,
-                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 140.dp))
+                maxLines = if (isElderLayout()) 2 else 1, overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.widthIn(max = if (isElderLayout()) 150.dp else 140.dp))
         }
         if (changed && editable) {
             Spacer(Modifier.width(2.dp))

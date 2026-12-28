@@ -729,7 +729,7 @@ private fun ResultCard(result: ImportRecord, elapsedMs: Long, isOwe: Boolean) {
 @Composable
 private fun KvRow(k: String, v: String, last: Boolean = false) {
     Row(Modifier.fillMaxWidth().padding(vertical = 3.5.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(k, fontSize = 11.sp, color = MaterialTheme.colorScheme.outline, modifier = Modifier.width(78.dp))
+        Text(k, fontSize = 11.sp, color = MaterialTheme.colorScheme.outline, modifier = Modifier.width(if (isElderLayout()) 128.dp else 78.dp))
         Text(v, fontSize = 11.sp)
     }
     if (!last) HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.12f))

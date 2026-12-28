@@ -32,6 +32,7 @@ import com.example.a666.ui.ha.hapticPress
 import com.example.a666.ui.lock.overlayAllowed
 import com.example.a666.ui.ha.IconButton
 import com.example.a666.ui.ha.TextButton
+import com.example.a666.ui.isElderLayout
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import net.zetetic.database.sqlcipher.SQLiteDatabase
@@ -186,8 +187,9 @@ fun DevDbScreen(nav: NavHostController) {
                     page.columns.forEach { c ->
                         Text(c, fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1, overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.width(112.dp).padding(horizontal = 6.dp))
+                            // 老花眼档：单元格列宽随字号加宽（表格本身可横向滚动），并允许折两行
+                            maxLines = if (isElderLayout()) 2 else 1, overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.width(if (isElderLayout()) 190.dp else 112.dp).padding(horizontal = 6.dp))
                     }
                 }
                 LazyColumn(Modifier.weight(1f)) {
@@ -207,8 +209,8 @@ fun DevDbScreen(nav: NavHostController) {
                                     fontSize = 10.5.sp,
                                     fontFamily = FontFamily.Monospace,
                                     color = if (decrypted) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.width(112.dp).padding(horizontal = 6.dp)
+                                    maxLines = if (isElderLayout()) 2 else 1, overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.width(if (isElderLayout()) 190.dp else 112.dp).padding(horizontal = 6.dp)
                                 )
                             }
                         }
@@ -253,7 +255,7 @@ private fun Selector(text: String, enabled: Boolean, onClick: () -> Unit) {
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
-                text, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                text, fontSize = 12.sp, maxLines = if (isElderLayout()) 2 else 1, overflow = TextOverflow.Ellipsis,
                 color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.outline,
                 modifier = Modifier.weight(1f)
             )

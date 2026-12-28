@@ -14,6 +14,7 @@ import com.example.a666.PrefsManager
 import kotlin.math.roundToInt
 import com.example.a666.ui.ha.Button
 import com.example.a666.ui.ha.OutlinedButton
+import com.example.a666.ui.isElderLayout
 
 @Composable
 fun BackgroundSettingsSection(prefs: PrefsManager) {
@@ -45,11 +46,23 @@ fun BackgroundSettingsSection(prefs: PrefsManager) {
         }
         OutlinedButton(onClick = { bgImagePicker.launch(arrayOf("image/*")) }, modifier = Modifier.fillMaxWidth()) { Text("选择本地自定义图片") }
         Spacer(Modifier.height(8.dp))
-        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text("背景透明度", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.width(100.dp))
-            Slider(value = tempBgAlpha, onValueChange = { tempBgAlpha = it }, valueRange = 0.2f..1f, modifier = Modifier.weight(1f))
-            Spacer(Modifier.width(16.dp))
-            Text("${(tempBgAlpha * 100).roundToInt()}%", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
+        if (isElderLayout()) {
+            // 老花眼档：「背景透明度」五个字在 100dp 定宽里会折行/截断，改成标签一行、滑杆一行
+            Column(Modifier.fillMaxWidth()) {
+                Text("背景透明度", style = MaterialTheme.typography.bodyMedium)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Slider(value = tempBgAlpha, onValueChange = { tempBgAlpha = it }, valueRange = 0.2f..1f, modifier = Modifier.weight(1f))
+                    Spacer(Modifier.width(8.dp))
+                    Text("${(tempBgAlpha * 100).roundToInt()}%", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
+                }
+            }
+        } else {
+            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("背景透明度", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.width(100.dp))
+                Slider(value = tempBgAlpha, onValueChange = { tempBgAlpha = it }, valueRange = 0.2f..1f, modifier = Modifier.weight(1f))
+                Spacer(Modifier.width(16.dp))
+                Text("${(tempBgAlpha * 100).roundToInt()}%", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
+            }
         }
     }
 }

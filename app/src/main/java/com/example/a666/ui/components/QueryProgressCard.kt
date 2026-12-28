@@ -2,6 +2,7 @@ package com.example.a666.ui.components
 
 import android.os.SystemClock
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -30,6 +31,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.a666.logic.QueryStats
 import com.example.a666.ui.appColors
+import com.example.a666.ui.isElderLayout
 import kotlinx.coroutines.delay
 
 /**
@@ -48,28 +50,53 @@ fun QueryProgressContent(
     modifier: Modifier = Modifier
 ) {
     val c = appColors()
+    val elder = isElderLayout()
+    val phaseText = if (stats.total == 0) (if (running) "准备中…" else "未开始")
+        else "${stats.phase} ${stats.done} / ${stats.total}"
     Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                if (stats.total == 0) (if (running) "准备中…" else "未开始")
-                else "${stats.phase} ${stats.done} / ${stats.total}",
-                style = MaterialTheme.typography.bodySmall,
-                color = if (stats.tokenInvalid) MaterialTheme.colorScheme.error else Color.Unspecified,
-                fontWeight = if (stats.tokenInvalid) FontWeight.Bold else null
-            )
-            Spacer(Modifier.weight(1f))
-            Text(
-                "${stats.percentInt}%",
-                style = MaterialTheme.typography.bodySmall,
-                fontFamily = FontFamily.Monospace,
-                color = MaterialTheme.colorScheme.primary
-            )
-            Spacer(Modifier.weight(1f))
-            Text(
-                etaText(stats),
-                style = MaterialTheme.typography.bodySmall,
-                fontFamily = FontFamily.Monospace
-            )
+        if (elder) {
+            // 老花眼档：原来一行的三段（进度 / 百分比 / 剩余时间）竖排，避免互相挤压
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    phaseText,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (stats.tokenInvalid) MaterialTheme.colorScheme.error else Color.Unspecified,
+                    fontWeight = if (stats.tokenInvalid) FontWeight.Bold else null
+                )
+                Text(
+                    "${stats.percentInt}%",
+                    style = MaterialTheme.typography.bodySmall,
+                    fontFamily = FontFamily.Monospace,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                Text(
+                    etaText(stats),
+                    style = MaterialTheme.typography.bodySmall,
+                    fontFamily = FontFamily.Monospace
+                )
+            }
+        } else {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    phaseText,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (stats.tokenInvalid) MaterialTheme.colorScheme.error else Color.Unspecified,
+                    fontWeight = if (stats.tokenInvalid) FontWeight.Bold else null
+                )
+                Spacer(Modifier.weight(1f))
+                Text(
+                    "${stats.percentInt}%",
+                    style = MaterialTheme.typography.bodySmall,
+                    fontFamily = FontFamily.Monospace,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                Spacer(Modifier.weight(1f))
+                Text(
+                    etaText(stats),
+                    style = MaterialTheme.typography.bodySmall,
+                    fontFamily = FontFamily.Monospace
+                )
+            }
         }
         LinearProgressIndicator(
             progress = { stats.percent },
@@ -77,15 +104,35 @@ fun QueryProgressContent(
             color = c.ok,
             trackColor = MaterialTheme.colorScheme.surfaceVariant
         )
-        // 3.7 万户时数字是五位数，横排一行会挤在一起，改成等宽分组
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            StatCell("欠费", stats.owed, c.bad)
-            StatCell("已缴", stats.paid, c.ok)
-            if (stats.blocked > 0) StatCell("禁缴", stats.blocked, c.warn)
-            StatCell(
-                "失败", stats.failed,
-                if (stats.failed > 0) c.bad else MaterialTheme.colorScheme.onSurface
-            )
+        // 3.7 万户时数字是五位数，横排一行会挤在一起，改成等宽分组；
+        // 老花眼档四格并排更放不下，改成两列网格。
+        if (elder) {
+            val cells = buildList {
+                add(Triple("欠费", stats.owed, c.bad))
+                add(Triple("已缴", stats.paid, c.ok))
+                if (stats.blocked > 0) add(Triple("禁缴", stats.blocked, c.warn))
+                add(Triple("失败", stats.failed, if (stats.failed > 0) c.bad else MaterialTheme.colorScheme.onSurface))
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                cells.chunked(2).forEach { line ->
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        line.forEach { (label, value, color) ->
+                            Box(Modifier.weight(1f)) { StatCell(label, value, color) }
+                        }
+                        if (line.size == 1) Spacer(Modifier.weight(1f))
+                    }
+                }
+            }
+        } else {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                StatCell("欠费", stats.owed, c.bad)
+                StatCell("已缴", stats.paid, c.ok)
+                if (stats.blocked > 0) StatCell("禁缴", stats.blocked, c.warn)
+                StatCell(
+                    "失败", stats.failed,
+                    if (stats.failed > 0) c.bad else MaterialTheme.colorScheme.onSurface
+                )
+            }
         }
         if (stats.tokenInvalid) {
             // token 失效是「必须人工处理才能继续」的状态，单独用错误色块提示，别混在灰色说明里
@@ -162,8 +209,8 @@ private fun CurrentQueryRow(s: QueryStats, running: Boolean) {
             else -> "正在查询：${s.currentPlace}"
         },
         style = MaterialTheme.typography.bodySmall,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
+        maxLines = elderMaxLines(1, 3),
+        overflow = elderOverflow(),
         modifier = Modifier.fillMaxWidth()
     )
 }

@@ -18,8 +18,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.a666.PrefsManager
+import com.example.a666.ui.components.elderFont
+import com.example.a666.ui.components.elderMaxLines
+import com.example.a666.ui.components.elderOverflow
 import com.example.a666.ui.ha.TextButton
 import com.example.a666.ui.ha.Switch
+import com.example.a666.ui.isElderLayout
 import com.example.a666.ui.lock.overlayAllowed
 
 /**
@@ -64,6 +68,7 @@ private fun StateColorCard(prefs: PrefsManager, key: PrefsManager.StateColorKey)
     // 0 无 / 1 单元格背景 / 2 房间号颜色 / 3 标识 / 4 卡片背景 / 5 卡片字体
     var pick by remember { mutableStateOf(0) }
     val dim = if (spec.enabled) 1f else 0.45f
+    val elder = isElderLayout()
 
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp)) {
@@ -74,8 +79,8 @@ private fun StateColorCard(prefs: PrefsManager, key: PrefsManager.StateColorKey)
                     spec.title,
                     fontSize = 15.sp,
                     fontWeight = FontWeight.Medium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                    maxLines = elderMaxLines(1, 2),
+                    overflow = elderOverflow(),
                     modifier = Modifier.weight(1f).clickable { showTitle = true }
                 )
                 Text(if (spec.enabled) "开" else "关", fontSize = 11.sp, color = MaterialTheme.colorScheme.outline)
@@ -92,60 +97,109 @@ private fun StateColorCard(prefs: PrefsManager, key: PrefsManager.StateColorKey)
             Spacer(Modifier.height(8.dp))
 
             // ── 三框横排、五色并排：左框（单元格背景 + 房间号颜色）／中框（标识）／右框（卡片背景 + 卡片字体）──
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                ColorGroup(Modifier.weight(2f)) {
-                    ColorItem(
-                        "单元格背景", spec.cellBg, spec.cellBgOn, spec.enabled, dim,
-                        Modifier.weight(1f),
-                        onPick = { pick = 1 },
-                        onToggle = { on -> prefs.updateSpec(key) { s -> s.copy(cellBgOn = on) } }
-                    )
-                    ColorItem(
-                        "房间号颜色", spec.roomFont, spec.roomFontOn, spec.enabled, dim,
-                        Modifier.weight(1f),
-                        onPick = { pick = 2 },
-                        onToggle = { on -> prefs.updateSpec(key) { s -> s.copy(roomFontOn = on) } }
-                    )
+            // 老花眼档：五色并排放不下（标题与十六进制值都会截断），改为两列网格。
+            if (elder) {
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        ColorGroup(Modifier.weight(1f)) {
+                            ColorItem("单元格背景", spec.cellBg, spec.cellBgOn, spec.enabled, dim, Modifier.weight(1f), onPick = { pick = 1 }, onToggle = { on -> prefs.updateSpec(key) { s -> s.copy(cellBgOn = on) } })
+                        }
+                        ColorGroup(Modifier.weight(1f)) {
+                            ColorItem("房间号颜色", spec.roomFont, spec.roomFontOn, spec.enabled, dim, Modifier.weight(1f), onPick = { pick = 2 }, onToggle = { on -> prefs.updateSpec(key) { s -> s.copy(roomFontOn = on) } })
+                        }
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        ColorGroup(Modifier.weight(1f)) {
+                            ColorItem("标识", spec.tag, spec.tagOn, spec.enabled, dim, Modifier.weight(1f), onPick = { pick = 3 }, onToggle = { on -> prefs.updateSpec(key) { s -> s.copy(tagOn = on) } })
+                        }
+                        ColorGroup(Modifier.weight(1f)) {
+                            ColorItem("卡片背景", spec.cardBg, spec.cardBgOn, spec.enabled, dim, Modifier.weight(1f), onPick = { pick = 4 }, onToggle = { on -> prefs.updateSpec(key) { s -> s.copy(cardBgOn = on) } })
+                        }
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        ColorGroup(Modifier.weight(1f)) {
+                            ColorItem("卡片字体", spec.cardFont, spec.cardFontOn, spec.enabled, dim, Modifier.weight(1f), onPick = { pick = 5 }, onToggle = { on -> prefs.updateSpec(key) { s -> s.copy(cardFontOn = on) } })
+                        }
+                        Spacer(Modifier.weight(1f))
+                    }
                 }
-                ColorGroup(Modifier.weight(1f)) {
-                    ColorItem(
-                        "标识", spec.tag, spec.tagOn, spec.enabled, dim,
-                        Modifier.weight(1f),
-                        onPick = { pick = 3 },
-                        onToggle = { on -> prefs.updateSpec(key) { s -> s.copy(tagOn = on) } }
-                    )
-                }
-                ColorGroup(Modifier.weight(2f)) {
-                    ColorItem(
-                        "卡片背景", spec.cardBg, spec.cardBgOn, spec.enabled, dim,
-                        Modifier.weight(1f),
-                        onPick = { pick = 4 },
-                        onToggle = { on -> prefs.updateSpec(key) { s -> s.copy(cardBgOn = on) } }
-                    )
-                    ColorItem(
-                        "卡片字体", spec.cardFont, spec.cardFontOn, spec.enabled, dim,
-                        Modifier.weight(1f),
-                        onPick = { pick = 5 },
-                        onToggle = { on -> prefs.updateSpec(key) { s -> s.copy(cardFontOn = on) } }
-                    )
+            } else {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    ColorGroup(Modifier.weight(2f)) {
+                        ColorItem(
+                            "单元格背景", spec.cellBg, spec.cellBgOn, spec.enabled, dim,
+                            Modifier.weight(1f),
+                            onPick = { pick = 1 },
+                            onToggle = { on -> prefs.updateSpec(key) { s -> s.copy(cellBgOn = on) } }
+                        )
+                        ColorItem(
+                            "房间号颜色", spec.roomFont, spec.roomFontOn, spec.enabled, dim,
+                            Modifier.weight(1f),
+                            onPick = { pick = 2 },
+                            onToggle = { on -> prefs.updateSpec(key) { s -> s.copy(roomFontOn = on) } }
+                        )
+                    }
+                    ColorGroup(Modifier.weight(1f)) {
+                        ColorItem(
+                            "标识", spec.tag, spec.tagOn, spec.enabled, dim,
+                            Modifier.weight(1f),
+                            onPick = { pick = 3 },
+                            onToggle = { on -> prefs.updateSpec(key) { s -> s.copy(tagOn = on) } }
+                        )
+                    }
+                    ColorGroup(Modifier.weight(2f)) {
+                        ColorItem(
+                            "卡片背景", spec.cardBg, spec.cardBgOn, spec.enabled, dim,
+                            Modifier.weight(1f),
+                            onPick = { pick = 4 },
+                            onToggle = { on -> prefs.updateSpec(key) { s -> s.copy(cardBgOn = on) } }
+                        )
+                        ColorItem(
+                            "卡片字体", spec.cardFont, spec.cardFontOn, spec.enabled, dim,
+                            Modifier.weight(1f),
+                            onPick = { pick = 5 },
+                            onToggle = { on -> prefs.updateSpec(key) { s -> s.copy(cardFontOn = on) } }
+                        )
+                    }
                 }
             }
 
             HorizontalDivider(Modifier.padding(top = 10.dp, bottom = 4.dp))
 
-            // ── 四列一行：标签在上、开关在下 ──
-            Row(Modifier.fillMaxWidth()) {
-                ScopeCell("用户卡片", spec.inCard, spec.enabled, Modifier.weight(1f)) {
-                    prefs.updateSpec(key) { s -> s.copy(inCard = it) }
+            // ── 四列一行：标签在上、开关在下（老花眼档改两列两行）──
+            if (elder) {
+                Column(Modifier.fillMaxWidth()) {
+                    Row(Modifier.fillMaxWidth()) {
+                        ScopeCell("用户卡片", spec.inCard, spec.enabled, Modifier.weight(1f)) {
+                            prefs.updateSpec(key) { s -> s.copy(inCard = it) }
+                        }
+                        ScopeCell("大楼矩阵", spec.inMatrix, spec.enabled, Modifier.weight(1f)) {
+                            prefs.updateSpec(key) { s -> s.copy(inMatrix = it) }
+                        }
+                    }
+                    Row(Modifier.fillMaxWidth()) {
+                        ScopeCell("用户卡片标识", spec.tagInCard, spec.enabled, Modifier.weight(1f)) {
+                            prefs.updateSpec(key) { s -> s.copy(tagInCard = it) }
+                        }
+                        ScopeCell("大楼矩阵标识", spec.tagInMatrix, spec.enabled, Modifier.weight(1f)) {
+                            prefs.updateSpec(key) { s -> s.copy(tagInMatrix = it) }
+                        }
+                    }
                 }
-                ScopeCell("大楼矩阵", spec.inMatrix, spec.enabled, Modifier.weight(1f)) {
-                    prefs.updateSpec(key) { s -> s.copy(inMatrix = it) }
-                }
-                ScopeCell("用户卡片标识", spec.tagInCard, spec.enabled, Modifier.weight(1f)) {
-                    prefs.updateSpec(key) { s -> s.copy(tagInCard = it) }
-                }
-                ScopeCell("大楼矩阵标识", spec.tagInMatrix, spec.enabled, Modifier.weight(1f)) {
-                    prefs.updateSpec(key) { s -> s.copy(tagInMatrix = it) }
+            } else {
+                Row(Modifier.fillMaxWidth()) {
+                    ScopeCell("用户卡片", spec.inCard, spec.enabled, Modifier.weight(1f)) {
+                        prefs.updateSpec(key) { s -> s.copy(inCard = it) }
+                    }
+                    ScopeCell("大楼矩阵", spec.inMatrix, spec.enabled, Modifier.weight(1f)) {
+                        prefs.updateSpec(key) { s -> s.copy(inMatrix = it) }
+                    }
+                    ScopeCell("用户卡片标识", spec.tagInCard, spec.enabled, Modifier.weight(1f)) {
+                        prefs.updateSpec(key) { s -> s.copy(tagInCard = it) }
+                    }
+                    ScopeCell("大楼矩阵标识", spec.tagInMatrix, spec.enabled, Modifier.weight(1f)) {
+                        prefs.updateSpec(key) { s -> s.copy(tagInMatrix = it) }
+                    }
                 }
             }
 
@@ -235,8 +289,9 @@ private fun ColorItem(
 ) {
     Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
         Text(
-            title, fontSize = 10.sp, maxLines = 1, softWrap = false,
-            overflow = TextOverflow.Ellipsis,
+            title, fontSize = elderFont(10f, 12f), maxLines = elderMaxLines(1, 2),
+            softWrap = elderMaxLines(1, 2) > 1,
+            overflow = elderOverflow(),
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
         Spacer(Modifier.height(4.dp))
@@ -248,7 +303,7 @@ private fun ColorItem(
         )
         Spacer(Modifier.height(3.dp))
         Text(
-            hexOf(color), fontSize = 8.sp,
+            hexOf(color), fontSize = elderFont(8f, 11f),
             fontFamily = FontFamily.Monospace,
             color = MaterialTheme.colorScheme.outline.copy(alpha = dim),
             maxLines = 1
@@ -275,10 +330,11 @@ private fun ScopeCell(
 ) {
     Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
         Text(
-            name, fontSize = 11.sp, maxLines = 1, softWrap = false,
-            overflow = TextOverflow.Ellipsis
+            name, fontSize = elderFont(11f, 12f), maxLines = elderMaxLines(1, 2),
+            softWrap = elderMaxLines(1, 2) > 1,
+            overflow = elderOverflow()
         )
-        Box(Modifier.height(26.dp), contentAlignment = Alignment.Center) {
+        Box(Modifier.heightIn(min = 26.dp), contentAlignment = Alignment.Center) {
             Switch(
                 checked = on,
                 onCheckedChange = onToggle,

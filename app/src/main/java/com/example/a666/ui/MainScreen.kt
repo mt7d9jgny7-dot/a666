@@ -35,6 +35,7 @@ import com.example.a666.license.LicenseFeature
 import com.example.a666.license.LicenseLevel
 import com.example.a666.license.LicenseStore
 import com.example.a666.ui.components.HeatCard
+import com.example.a666.ui.components.elderFont
 import com.example.a666.ui.ha.hapticPress
 
 /**
@@ -247,7 +248,7 @@ private fun MainMenuColumn(
 private fun SectionLabel(text: String) {
     Text(
         text,
-        fontSize = 10.5.sp,
+        fontSize = elderFont(10.5f, 12f),
         color = MaterialTheme.colorScheme.outline,
         modifier = Modifier.padding(start = 3.dp, top = 4.dp)
     )
@@ -266,7 +267,7 @@ private fun MenuTile(title: String, subtitle: String, modifier: Modifier, onClic
                 Text("›", fontSize = 15.sp, color = MaterialTheme.colorScheme.outline.copy(alpha = 0.6f))
             }
             Spacer(Modifier.height(4.dp))
-            Text(subtitle, fontSize = 10.5.sp, color = MaterialTheme.colorScheme.outline)
+            Text(subtitle, fontSize = elderFont(10.5f, 12f), color = MaterialTheme.colorScheme.outline)
         }
     }
 }
@@ -285,7 +286,7 @@ private fun RowEntry(title: String, subtitle: String, onClick: () -> Unit) {
     ) {
         Column(Modifier.weight(1f)) {
             Text(title, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
-            Text(subtitle, fontSize = 10.5.sp, color = MaterialTheme.colorScheme.outline)
+            Text(subtitle, fontSize = elderFont(10.5f, 12f), color = MaterialTheme.colorScheme.outline)
         }
         Text("›", fontSize = 15.sp, color = MaterialTheme.colorScheme.outline.copy(alpha = 0.6f))
     }

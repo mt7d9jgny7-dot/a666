@@ -19,6 +19,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.a666.logic.RankSnapshot
+import com.example.a666.ui.isElderLayout
 
 /**
  * 「只选小区、未选大楼」时直接铺在大楼查看页下方的排行区。
@@ -86,18 +87,33 @@ fun WarmRankSection(
                 Spacer(Modifier.height(6.dp))
             }
             item {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    top3.forEachIndexed { i, b ->
-                        TopCard(
-                            modifier = Modifier.weight(1f),
-                            rank = i + 1,
-                            name = shortName(community, b.building),
-                            b = b,
-                            onDoubleClick = { onDoubleClickBuilding(b.building) }
-                        )
+                if (isElderLayout()) {
+                    // 老花眼档：前三名从三列并排改成一列纵向，每张卡占满宽度
+                    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        top3.forEachIndexed { i, b ->
+                            TopCard(
+                                modifier = Modifier.fillMaxWidth(),
+                                rank = i + 1,
+                                name = shortName(community, b.building),
+                                b = b,
+                                onDoubleClick = { onDoubleClickBuilding(b.building) }
+                            )
+                        }
                     }
-                    // 楼栋不足三栋时占位，保证前几名卡片宽度一致
-                    repeat(3 - top3.size) { Spacer(Modifier.weight(1f)) }
+                } else {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        top3.forEachIndexed { i, b ->
+                            TopCard(
+                                modifier = Modifier.weight(1f),
+                                rank = i + 1,
+                                name = shortName(community, b.building),
+                                b = b,
+                                onDoubleClick = { onDoubleClickBuilding(b.building) }
+                            )
+                        }
+                        // 楼栋不足三栋时占位，保证前几名卡片宽度一致
+                        repeat(3 - top3.size) { Spacer(Modifier.weight(1f)) }
+                    }
                 }
                 Spacer(Modifier.height(14.dp))
             }

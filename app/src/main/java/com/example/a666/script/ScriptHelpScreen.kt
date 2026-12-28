@@ -19,6 +19,7 @@ import androidx.compose.ui.unit.sp
 import androidx.navigation.NavHostController
 import com.example.a666.ui.ha.hapticPress
 import com.example.a666.ui.ha.IconButton
+import com.example.a666.ui.isElderLayout
 
 /**
  * 脚本帮助页：从没写过代码也能照着做出第一个定时任务。
@@ -227,6 +228,17 @@ private fun Step(n: Int, text: String) {
 
 @Composable
 private fun TableRow(left: String, right: String) {
+    if (isElderLayout()) {
+        // 老花眼档：150dp 定宽左列会被截，改成上下两行
+        Column(Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
+            Text(
+                left, fontSize = 11.5.sp, fontFamily = FontFamily.Monospace,
+                color = MaterialTheme.colorScheme.primary
+            )
+            Text(right, fontSize = 11.5.sp, lineHeight = 18.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        return
+    }
     Row(Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
         Text(
             left, fontSize = 11.5.sp, fontFamily = FontFamily.Monospace,

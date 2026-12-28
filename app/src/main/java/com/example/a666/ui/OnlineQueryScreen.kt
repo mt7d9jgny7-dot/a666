@@ -21,6 +21,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -37,6 +38,7 @@ import com.example.a666.logic.OnlineQueryRunner
 import com.example.a666.logic.QueryStats
 import com.example.a666.network.WeChatTokenHelper
 import com.example.a666.ui.components.QueryProgressCard
+import com.example.a666.ui.components.dialogMaxHeight
 import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
 import com.example.a666.ui.ha.Button
@@ -309,6 +311,43 @@ private fun ConcurrencyRow(
     var raw by remember { mutableFloatStateOf(prefs.concurrency.toFloat()) }
     val shown = snapConcurrency(raw, min, max, step)
 
+    if (isElderLayout()) {
+        // 老花眼档：标题与数值一行、滑杆独占一行、操作按钮另起一行
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("并发数", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
+                Spacer(Modifier.weight(1f))
+                Text("$shown 路", fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
+                when {
+                    running -> TextButton(onClick = onStop) {
+                        Text("停止", fontSize = 12.sp, color = MaterialTheme.colorScheme.error)
+                    }
+                    paused -> TextButton(onClick = onDiscard) {
+                        Text("放弃本批", fontSize = 12.sp, color = MaterialTheme.colorScheme.error)
+                    }
+                }
+            }
+            Slider(
+                value = raw,
+                onValueChange = {
+                    raw = it
+                    OnlineQueryRunner.setConcurrency(snapConcurrency(it, min, max, step))
+                },
+                onValueChangeFinished = {
+                    val v = snapConcurrency(raw, min, max, step)
+                    raw = v.toFloat()
+                    prefs.concurrency = v
+                    prefs.updateInt("query_concurrency", v)
+                    OnlineQueryRunner.setConcurrency(v)
+                },
+                valueRange = min.toFloat()..max.toFloat(),
+                steps = (max - min) / step - 1,
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+        return
+    }
+
     Row(
         Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
@@ -366,7 +405,7 @@ private fun QueryScopeDialog(
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
         Surface(
-            modifier = Modifier.fillMaxWidth(0.94f).heightIn(max = 620.dp),
+            modifier = Modifier.fillMaxWidth(0.94f).heightIn(max = dialogMaxHeight(620.dp)),
             shape = MaterialTheme.shapes.large
         ) {
             Column(Modifier.padding(16.dp)) {
@@ -429,11 +468,28 @@ private fun QueryScopeDialog(
                 }
 
                 Spacer(Modifier.height(8.dp))
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    TextButton(onClick = onDismiss) { Text("取消") }
-                    Spacer(Modifier.width(8.dp))
-                    Button(onClick = { onConfirm(draft.toSet()) }) {
-                        Text(if (draft.isEmpty()) "开始查询（全部）" else "开始查询（${draft.size} 个小区）")
+                // 老花眼档：「开始查询（N 个小区）」整行按钮，避免和「取消」挤一条
+                if (isElderLayout()) {
+                    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
+                        OutlinedButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) { Text("取消") }
+                        Spacer(Modifier.height(6.dp))
+                        Button(
+                            onClick = { onConfirm(draft.toSet()) },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                if (draft.isEmpty()) "开始查询（全部）" else "开始查询（${draft.size} 个小区）",
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                    }
+                } else {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        TextButton(onClick = onDismiss) { Text("取消") }
+                        Spacer(Modifier.width(8.dp))
+                        Button(onClick = { onConfirm(draft.toSet()) }) {
+                            Text(if (draft.isEmpty()) "开始查询（全部）" else "开始查询（${draft.size} 个小区）")
+                        }
                     }
                 }
             }
