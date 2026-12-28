@@ -180,6 +180,8 @@ fun QuanwangStationScreen(nav: NavHostController) {
                         if (at > 0) snapAt = at
                     }
                 }
+            } catch (e: java.util.concurrent.CancellationException) {
+                throw e
             } catch (e: QuanwangClient.CredentialError) {
                 // 平台明确拒绝：只显示原话，不自动重试（连续错密码会锁号）
                 error = "登录失败：${e.message}"
@@ -193,7 +195,9 @@ fun QuanwangStationScreen(nav: NavHostController) {
 
     // 进页面：① 专业及以上先读 all_rezhan.db 快照秒开；② 有账号再立刻刷新一次覆盖它
     // 标准不读也不写这份全量快照，只走有权限接口实时取。
-    LaunchedEffect(Unit) {
+    // key 绑定 includeAll：停留在本页期间授权降级时立即清掉内存中的全量快照卡片，
+    // 绝不把专业级的权限外小区继续展示给标准账号；升级时也会切到对应口径。
+    LaunchedEffect(includeAll) {
         if (includeAll) {
             val cached = runCatching { RezhanStore.read(ctx) }.getOrNull()
             if (cached != null) {
@@ -201,15 +205,16 @@ fun QuanwangStationScreen(nav: NavHostController) {
                 cards = SystemConfigStore.enrichAsync(ctx, cached.cards)
                 snapAt = cached.savedAt
             }
+        } else {
+            cards = emptyList()
+            snapAt = 0L
         }
         val acc = PlatformAccountStore.selected(ctx, PlatformAccountStore.ALL_NET)
         account = acc
         accId = acc?.id ?: 0L
-        if (!favLoaded) {
-            favs = FavStore.load(ctx, FavStore.KIND_QW, accId)
-            favMode = FavStore.mode(ctx, FavStore.KIND_QW, accId)
-            favLoaded = true
-        }
+        favs = FavStore.load(ctx, FavStore.KIND_QW, accId)
+        favMode = FavStore.mode(ctx, FavStore.KIND_QW, accId)
+        favLoaded = true
         // 关注筛选态会记忆：进来就只刷关注的那几个小区，不再整站跑一遍
         if (acc != null) refresh(acc, onlyFav = favMode)
     }

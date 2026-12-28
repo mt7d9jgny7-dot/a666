@@ -24,10 +24,6 @@ import com.example.a666.script.ScriptStore
 object LicenseEnforcer {
 
     fun apply(ctx: Context, newLevel: LicenseLevel) {
-        apply(ctx, LicenseStore.currentLevel(), newLevel)
-    }
-
-    fun apply(ctx: Context, oldLevel: LicenseLevel, newLevel: LicenseLevel) {
         if (!AccessPolicy.allows(newLevel, LicenseFeature.LAB_OA)) {
             runCatching { OaAlarmScheduler.cancelAll(ctx) }
             // 1.9.39：外出单闹钟与「窗口内常驻」服务也是 LAB_OA 能力，降级时原来没一起收口——

@@ -64,8 +64,14 @@ object OaAlarmScheduler {
 
     fun scheduleAll(ctx: Context) {
         runCatching {
-            if (!OaPrefs.enabled(ctx) || !OaDeviceCode.allowed(ctx)) {
+            if (!OaPrefs.enabled(ctx) || !OaDeviceCode.allowed(ctx) ||
+                !com.example.a666.license.AccessPolicy.allows(
+                    com.example.a666.license.LicenseStore.currentLevel(),
+                    com.example.a666.license.LicenseFeature.LAB_OA
+                )
+            ) {
                 cancelAll(ctx)
+                runCatching { OaOutingScheduler.cancelAll(ctx) }
                 return
             }
             val am = ctx.getSystemService(AlarmManager::class.java) ?: return
@@ -389,38 +395,45 @@ class OaCheckinService : Service() {
         // 没有就进 OaCheckinRunner —— 它一定先查 OA 本时段的打卡流水，查到了按成功记账、不提交，
         // 只有确实一条都没有才补打一次，所以「一个时段只成功一次」不会被这一路打破。
         scope.launch {
-            if (check) {
-                val done = runCatching {
-                    OaLogStore.hasSuccessToday(this@OaCheckinService, index)
-                }.getOrDefault(false)
-                val w = OaWindows.all(this@OaCheckinService).getOrNull(index)
-                val now = System.currentTimeMillis()
-                val inWindow = w != null &&
-                    now >= OaTime.start(OaTime.today(), w) && now <= OaTime.end(OaTime.today(), w)
-                if (done || !inWindow) {
-                    // 已成功 / 闹钟被系统推迟到窗口外：都不该再补打，直接按当前状态重排
-                    runCatching { OaAlarmScheduler.scheduleAll(this@OaCheckinService) }
-                    release()
+            try {
+                if (check) {
+                    val done = runCatching {
+                        OaLogStore.hasSuccessToday(this@OaCheckinService, index)
+                    }.getOrDefault(false)
+                    val w = OaWindows.all(this@OaCheckinService).getOrNull(index)
+                    val now = System.currentTimeMillis()
+                    val inWindow = w != null &&
+                        now >= OaTime.start(OaTime.today(), w) && now <= OaTime.end(OaTime.today(), w)
+                    if (done || !inWindow) {
+                        // 已成功 / 闹钟被系统推迟到窗口外：都不该再补打，直接按当前状态重排
+                        runCatching { OaAlarmScheduler.scheduleAll(this@OaCheckinService) }
+                        return@launch
+                    }
+                    // 计划时刻传 0：执行端回落到这个时段原本抽好的时刻，记录里不会把「核对时刻」当计划
+                    execute(index, 0L, retry = true)
                     return@launch
                 }
-                // 计划时刻传 0：执行端回落到这个时段原本抽好的时刻，记录里不会把「核对时刻」当计划
-                execute(index, 0L, retry = true)
-                return@launch
-            }
-            if (warm) {
-                // 预热：先把会话热起来，失败不影响到点再登一次
-                runCatching {
-                    val a = OaAccountStore.current(this@OaCheckinService)
-                    if (a != null) OaSessionKeeper.session(a.account, a.password)
+                if (warm) {
+                    // 预热：先把会话热起来，失败不影响到点再登一次
+                    runCatching {
+                        val a = OaAccountStore.current(this@OaCheckinService)
+                        if (a != null) OaSessionKeeper.session(a.account, a.password)
+                    }
+                    val waitMs = plannedAt - System.currentTimeMillis()
+                    if (waitMs in 1..OaAlarmScheduler.WARM_MAX_LEAD_MS) {
+                        notifyProgress(notification(true, plannedAt, "即将执行"))
+                        // wakelock 在手，delay 才不会被 Doze 拉长
+                        delay(waitMs)
+                    }
                 }
-                val waitMs = plannedAt - System.currentTimeMillis()
-                if (waitMs in 1..OaAlarmScheduler.WARM_MAX_LEAD_MS) {
-                    notifyProgress(notification(true, plannedAt, "即将执行"))
-                    // wakelock 在手，delay 才不会被 Doze 拉长
-                    delay(waitMs)
-                }
+                execute(index, plannedAt, retry = check)
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                runCatching { OaAlarmScheduler.scheduleAll(this@OaCheckinService) }
+            } finally {
+                release()
             }
-            execute(index, plannedAt, retry = check)
         }
         return START_NOT_STICKY
     }
@@ -431,7 +444,6 @@ class OaCheckinService : Service() {
         if (retry) {
             OaPlanStore.markFired(this, OaTime.dateKey(), index)
         } else if (!OaPlanStore.markFiredOnce(this, OaTime.dateKey(), index)) {
-            release()
             return
         }
         notifyProgress(notification(false, plannedAt, "执行中"))
@@ -440,7 +452,6 @@ class OaCheckinService : Service() {
         // 同一时段已有别的路径在跑（抢不到执行门锁）：这一次跳过，不发成功/失败通知，免得吓人
         if (result.errcode != "BUSY") notifyResult(result)
         runCatching { OaAlarmScheduler.scheduleAll(this) }
-        release()
     }
 
     private fun notification(warm: Boolean, plannedAt: Long, state: String): android.app.Notification {
@@ -513,6 +524,7 @@ class OaCheckinService : Service() {
         scope.cancel()
         runCatching { wake?.takeIf { it.isHeld }?.release() }
         wake = null
+        busy.set(false)
         super.onDestroy()
     }
 }

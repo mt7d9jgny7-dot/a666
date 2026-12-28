@@ -12,7 +12,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -28,8 +27,6 @@ import com.example.a666.ui.ha.IconButton
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ScriptHelpScreen(nav: NavHostController) {
-    val ctx = LocalContext.current
-
     Scaffold(
         topBar = {
             TopAppBar(

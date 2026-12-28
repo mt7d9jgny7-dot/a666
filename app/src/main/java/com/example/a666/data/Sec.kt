@@ -22,7 +22,5 @@ object Sec {
     /** 定位哈希：空串 → 空串（`h_* <> ''` 这种写法因此仍然成立） */
     fun loc(plain: String?): String = WhCrypto.loc(plain)
 
-    fun encList(items: List<String>): List<String> = items.map { enc(it) }
-
     fun locList(items: List<String>): List<String> = items.map { loc(it) }
 }

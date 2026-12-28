@@ -135,8 +135,10 @@ class QueryForegroundService : Service() {
                 // 两个 runner 任意一个的状态变化都重算一次通知内容
                 combine(
                     OnlineQueryRunner.stats,
-                    RoomTempQueryRunner.state
-                ) { _, _ -> snapshot() }
+                    OnlineQueryRunner.running,
+                    RoomTempQueryRunner.state,
+                    RoomTempQueryRunner.running
+                ) { _, _, _, _ -> snapshot() }
                     .distinctUntilChanged()
                     .collect { snap ->
                         runCatching {
@@ -168,7 +170,7 @@ class QueryForegroundService : Service() {
             val pm = getSystemService(PowerManager::class.java)
             wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "a666:online_query").apply {
                 setReferenceCounted(false)
-                acquire()
+                acquire(6 * 3600_000L)
             }
         }
         // WiFi 不降功耗（HIGH_PERF 在高版本已标记废弃，但仍是唯一能在息屏后保持 WiFi 活跃的模式）

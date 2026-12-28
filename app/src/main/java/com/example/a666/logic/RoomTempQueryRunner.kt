@@ -92,7 +92,13 @@ object RoomTempQueryRunner {
      *                   false：标准，只列「全网账号有权限名单 ∩ 5300 有设备小区」；
      *                   没有全网账号 / 名单为空 / 匹配不到时失败关闭，不出列表。
      */
+    /** 手动停止当前登录拉列表或室温查询：已入库数据保留，运行标志由协程 finally 正常复位 */
+    fun stop() {
+        job?.cancel()
+    }
+
     fun login(ctx: Context, includeAll: Boolean = false) {
+        if (!AccessPolicy.allows(LicenseStore.currentLevel(), com.example.a666.license.LicenseFeature.ROOM_TEMP)) return
         if (!gate.compareAndSet(false, true)) return
         val app = ctx.applicationContext
         // 级别兜底：数据范围只认当前授权级别。调用方即使传了 includeAll=true，
@@ -219,6 +225,8 @@ object RoomTempQueryRunner {
                 }
             } catch (e: OpengisClient.CredentialError) {
                 phase(e.message ?: "登录被平台拒绝", error = true)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 phase("登录失败：${e.message ?: e.javaClass.simpleName}", error = true)
             } finally {
@@ -288,6 +296,7 @@ object RoomTempQueryRunner {
      * [ids] 是勾选的 key 快照，页面退出后任务照这个快照往下跑。
      */
     fun querySelected(ctx: Context, ids: Set<String>) {
+        if (!AccessPolicy.allows(LicenseStore.currentLevel(), com.example.a666.license.LicenseFeature.ROOM_TEMP)) return
         if (!gate.compareAndSet(false, true)) return
         val app = ctx.applicationContext
         // 勾选快照：页面退出后任务照这个快照往下跑
@@ -301,9 +310,13 @@ object RoomTempQueryRunner {
             it.copy(running = true, error = false, summary = "", done = 0, total = 0, phase = "准备查询…")
         }
         job = scope.launch {
+            var cards = 0
+            var inserted = 0
+            var updated = 0
+            var unchanged = 0
+            var failedComms = 0
             try {
-                // 级别兜底（1.9.39）：只放行「当前级别可见范围」内的小区（专业及以上 visibleFor 返回 null = 不限）。
-                // 级别在进页面之后被降级、手里还留着上一轮全量 picker 的情况，也在这里被收口。
+                // 级别兜底：只放行「当前级别可见范围」内的小区（专业及以上 visibleFor 返回 null = 不限）。
                 val visible = RoomTempScopeStore.visibleFor(app, LicenseStore.currentLevel())
                 val selected = chosen.filter { visible == null || it.name in visible }
                 val picked = selected.filter { it.queryable && it.station != null }
@@ -339,32 +352,52 @@ object RoomTempQueryRunner {
                 }
                 val user = account.username
                 val password = account.password
-                var cards = 0
-                var inserted = 0
-                var updated = 0
-                var unchanged = 0
-                var pages = 0
-                picked.forEachIndexed { idx, item ->
-                    val st = item.station ?: return@forEachIndexed
-                    phase("查询 ${item.name}（${idx + 1}/${picked.size}）…")
-                    val fetch = OpengisClient.records(app, user, password, st.org, st.id) { text ->
-                        if (!text.startsWith("沿用")) phase("${item.name}（${idx + 1}/${picked.size}）：$text")
+                var failStreak = 0
+                var firstFailMsg = ""
+                var abortedByStreak = false
+                for (idx in picked.indices) {
+                    val item = picked[idx]
+                    val st = item.station
+                    if (st == null) {
+                        failedComms++
+                        _state.update { it.copy(done = idx + 1) }
+                        continue
                     }
-                    pages += fetch.pages
-                    if (fetch.records.isNotEmpty()) {
-                        val dist = RoomTempImporter.saveMerged(
-                            db = AppDatabase.get(app),
-                            rtisDb = RtisDatabase.get(app),
-                            records = fetch.records, pages = fetch.pages,
-                            rows = fetch.records.size,
-                            scope = item.name
-                        ) { }
-                        cards += dist.cards
-                        inserted += dist.inserted
-                        updated += dist.updated
-                        unchanged += dist.unchanged
+                    phase("查询 ${item.name}（${idx + 1}/${picked.size}）…")
+                    try {
+                        val fetch = OpengisClient.records(app, user, password, st.org, st.id) { text ->
+                            if (!text.startsWith("沿用")) phase("${item.name}（${idx + 1}/${picked.size}）：$text")
+                        }
+                        if (fetch.records.isNotEmpty()) {
+                            val dist = RoomTempImporter.saveMerged(
+                                db = AppDatabase.get(app),
+                                rtisDb = RtisDatabase.get(app),
+                                records = fetch.records, pages = fetch.pages,
+                                rows = fetch.records.size,
+                                scope = item.name
+                            ) { }
+                            cards += dist.cards
+                            inserted += dist.inserted
+                            updated += dist.updated
+                            unchanged += dist.unchanged
+                        }
+                        failStreak = 0
+                    } catch (ce: kotlinx.coroutines.CancellationException) {
+                        throw ce
+                    } catch (ce: OpengisClient.CredentialError) {
+                        throw ce
+                    } catch (se: Exception) {
+                        failedComms++
+                        failStreak++
+                        if (firstFailMsg.isBlank()) firstFailMsg = se.message ?: se.javaClass.simpleName
                     }
                     _state.update { it.copy(done = idx + 1) }
+                    // 连续 3 个小区拉取失败：多半是断网或服务端异常，提前收口不再空转几十个小区；
+                    // 前面已成功查到的数据已全部入库，统计照实展示。
+                    if (failStreak >= 3) {
+                        abortedByStreak = true
+                        break
+                    }
                 }
                 val skipped = selected.size - picked.size
                 _state.update {
@@ -375,14 +408,27 @@ object RoomTempQueryRunner {
                             append(" · 更新 ").append(updated)
                             append(" · 跳过 ").append(unchanged)
                             if (skipped > 0) append(" · 无数据跳过 ").append(skipped).append(" 个小区")
+                            if (failedComms > 0) append(" · 失败 ").append(failedComms).append(" 个小区")
                         },
-                        phase = "查询完成，已写入数据库"
+                        phase = if (abortedByStreak) "连续 3 个小区失败已提前结束（已查到的已入库）：$firstFailMsg"
+                        else if (failedComms > 0) "部分小区失败（已入库 ${cards} 户，首个失败：$firstFailMsg）"
+                        else "查询完成，已写入数据库",
+                        error = false
                     )
                 }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                _state.update {
+                    it.copy(
+                        summary = "已手动停止：已查到的 ${cards} 户数据已写入数据库",
+                        phase = "已停止（已查到的数据已保留）",
+                        error = false
+                    )
+                }
+                throw e
             } catch (e: OpengisClient.CredentialError) {
                 phase(e.message ?: "登录被平台拒绝", error = true)
             } catch (e: Exception) {
-                phase("查询失败：${e.message ?: e.javaClass.simpleName}", error = true)
+                phase("查询失败：${e.message ?: e.javaClass.simpleName}（已入库 ${cards} 户）", error = true)
             } finally {
                 _state.update { it.copy(running = false) }
                 _running.value = false

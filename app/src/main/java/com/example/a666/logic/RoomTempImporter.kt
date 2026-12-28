@@ -4,6 +4,8 @@ import com.example.a666.data.AppDatabase
 import com.example.a666.data.RtisDatabase
 import com.example.a666.data.entity.RoomTempEntity
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
@@ -26,6 +28,8 @@ import org.json.JSONObject
  *  - 与库里已有记录比对，只写「变新」的行，同新 / 更旧算跳过。
  */
 object RoomTempImporter {
+
+    private val saveMutex = Mutex()
 
     /** 一条室温记录（对应接口 records[] 的一行） */
     data class TempRecord(
@@ -108,7 +112,8 @@ object RoomTempImporter {
         rows: Int,
         scope: String = "",
         onLog: (String) -> Unit
-    ): Summary = withContext(Dispatchers.IO) {
+    ): Summary = saveMutex.withLock {
+        withContext(Dispatchers.IO) {
         val merged = HashMap<String, TempRecord>(records.size * 2)
         for (r in records) {
             val old = merged[r.cardNo]
@@ -172,5 +177,6 @@ object RoomTempImporter {
         )
         onLog("入库完成，库里现有 ${runCatching { rtisDb.roomTempDao().count() }.getOrDefault(0)} 户室温记录")
         sum
+        }
     }
 }

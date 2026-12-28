@@ -25,9 +25,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Calendar
 
 /**
@@ -39,102 +40,131 @@ import java.util.Calendar
 object ScriptEngine {
 
     val running = MutableStateFlow(false)
+    private val runMutex = kotlinx.coroutines.sync.Mutex()
 
     /** 执行一个脚本；返回最后一行结果摘要（同时写进运行日志）。plannedAt = 定时触发的计划时刻（手动运行为 0） */
-    suspend fun run(ctx: Context, entry: ScriptEntry, plannedAt: Long = 0L): String {
-        if (running.value) return "已有脚本在运行，本次跳过"
-        // 脚本和位置模拟前台服务互斥：先开始的占住，后来的让路
-        if (MockEngine.running.value) {
-            val msg = "位置模拟正在运行，脚本未启动（先停止位置模拟再跑脚本）"
-            ScriptStore.appendLog(ctx, "[${entry.name}] $msg")
-            return msg
+    suspend fun run(ctx: Context, entry: ScriptEntry, plannedAt: Long = 0L, waitTurn: Boolean = false): String {
+        val app = ctx.applicationContext
+        if (!com.example.a666.license.AccessPolicy.allows(
+                com.example.a666.license.LicenseStore.currentLevel(),
+                com.example.a666.license.LicenseFeature.LAB_SCRIPT
+            )
+        ) {
+            runCatching { ScriptScheduler.scheduleAll(app) }
+            return "当前授权不可用此功能，本次跳过"
         }
-        running.value = true
+        // 手动触发：已有脚本在跑直接告知；定时触发（waitTurn）：排队等前一个跑完，不丢这一轮定时任务
+        if (!runMutex.tryLock()) {
+            if (!waitTurn) return "已有脚本在运行，本次跳过"
+            val got = withTimeoutOrNull(30 * 60_000L) {
+                runMutex.lock()
+                true
+            } ?: false
+            if (!got) {
+                val msg = "排队等待超过 30 分钟未轮到，本次跳过"
+                ScriptStore.appendLog(app, "[${entry.name}] $msg")
+                return msg
+            }
+        }
         try {
-            val program = runCatching { DslParser.parse(entry.body) }
-                .getOrElse { e ->
-                    val msg = "语法错误：" + (e.message ?: "未知")
-                    ScriptStore.appendLog(ctx, "[${entry.name}] $msg")
-                    return msg
-                }
-            ScriptStore.appendLog(ctx, "[${entry.name}] 开始执行")
-            // 定时触发的这一轮把「计划 / 实际 / 偏差」写清楚：提前两分钟是闹钟送达偏了，
-            // 还是脚本自己算早了，看这一行就能分清
-            if (plannedAt > 0) {
-                ScriptStore.appendLog(ctx, "[${entry.name}] 定时触发：计划 ${hmText(plannedAt)}，实际 ${hmText(System.currentTimeMillis())}${driftText(plannedAt)}")
+            if (running.value) return "已有脚本在运行，本次跳过"
+            // 脚本和位置模拟前台服务互斥：先开始的占住，后来的让路
+            if (MockEngine.running.value) {
+                val msg = "位置模拟正在运行，脚本未启动（先停止位置模拟再跑脚本）"
+                ScriptStore.appendLog(app, "[${entry.name}] $msg")
+                return msg
             }
-            var summary = "完成"
-            for (a in program.actions) {
-                summary = when (a) {
-                    is DslAction.Log -> {
-                        ScriptStore.appendLog(ctx, "[${entry.name}] ${a.text}"); a.text
+            running.value = true
+            try {
+                val program = runCatching { DslParser.parse(entry.body) }
+                    .getOrElse { e ->
+                        val msg = "语法错误：" + (e.message ?: "未知")
+                        ScriptStore.appendLog(app, "[${entry.name}] $msg")
+                        return msg
                     }
-                    is DslAction.Notify -> {
-                        notify(ctx, entry.name, a.text); ScriptStore.appendLog(ctx, "[${entry.name}] 通知：${a.text}"); a.text
-                    }
-                    is DslAction.SetConcurrency -> {
-                        val p = PrefsManager(ctx)
-                        p.updateInt("query_concurrency", a.value.coerceIn(8, 256))
-                        p.concurrency = a.value.coerceIn(8, 256)
-                        ScriptStore.appendLog(ctx, "[${entry.name}] 并发设为 ${a.value}")
-                        "并发 ${a.value}"
-                    }
-                    is DslAction.QueryOnline -> runQuery(ctx, entry, a)
-                    is DslAction.MockSet -> {
-                        MockStore.setTarget(ctx, a.lat, a.lon)
-                        MockStore.appendLog(ctx, "[${entry.name}] 模拟坐标设为 %.6f, %.6f".format(a.lat, a.lon))
-                        "坐标 %.5f,%.5f".format(a.lat, a.lon)
-                    }
-                    is DslAction.MockStart -> {
-                        val la = a.lat ?: MockStore.lat(ctx)
-                        val lo = a.lon ?: MockStore.lon(ctx)
-                        MockService.start(ctx, la, lo, null, fromScript = true)
-                        ScriptStore.appendLog(ctx, "[${entry.name}] 开始位置模拟 → %.6f, %.6f".format(la, lo))
-                        "模拟已开始"
-                    }
-                    is DslAction.MockCruise -> {
-                        MockService.start(
-                            ctx, a.fromLat, a.fromLon,
-                            Cruise(a.fromLat, a.fromLon, a.toLat, a.toLon, a.speed, true),
-                            fromScript = true
-                        )
-                        ScriptStore.appendLog(
-                            ctx,
-                            "[${entry.name}] 开始巡航 %.5f,%.5f → %.5f,%.5f @%.1fm/s".format(
-                                a.fromLat, a.fromLon, a.toLat, a.toLon, a.speed
+                ScriptStore.appendLog(app, "[${entry.name}] 开始执行")
+                // 定时触发的这一轮把「计划 / 实际 / 偏差」写清楚：提前两分钟是闹钟送达偏了，
+                // 还是脚本自己算早了，看这一行就能分清
+                if (plannedAt > 0) {
+                    ScriptStore.appendLog(app, "[${entry.name}] 定时触发：计划 ${hmText(plannedAt)}，实际 ${hmText(System.currentTimeMillis())}${driftText(plannedAt)}")
+                }
+                var summary = "完成"
+                for (a in program.actions) {
+                    // 协程被取消（服务销毁/超时）：立刻停止后续动作，不再继续执行剩下的查询或模拟开关
+                    kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                    summary = when (a) {
+                        is DslAction.Log -> {
+                            ScriptStore.appendLog(app, "[${entry.name}] ${a.text}"); a.text
+                        }
+                        is DslAction.Notify -> {
+                            notify(app, entry.name, a.text); ScriptStore.appendLog(app, "[${entry.name}] 通知：${a.text}"); a.text
+                        }
+                        is DslAction.SetConcurrency -> {
+                            val p = PrefsManager(app)
+                            p.updateInt("query_concurrency", a.value.coerceIn(8, 256))
+                            p.concurrency = a.value.coerceIn(8, 256)
+                            ScriptStore.appendLog(app, "[${entry.name}] 并发设为 ${a.value}")
+                            "并发 ${a.value}"
+                        }
+                        is DslAction.QueryOnline -> runQuery(app, entry, a)
+                        is DslAction.MockSet -> {
+                            MockStore.setTarget(app, a.lat, a.lon)
+                            MockStore.appendLog(app, "[${entry.name}] 模拟坐标设为 %.6f, %.6f".format(a.lat, a.lon))
+                            "坐标 %.5f,%.5f".format(a.lat, a.lon)
+                        }
+                        is DslAction.MockStart -> {
+                            val la = a.lat ?: MockStore.lat(app)
+                            val lo = a.lon ?: MockStore.lon(app)
+                            MockService.start(app, la, lo, null, fromScript = true)
+                            ScriptStore.appendLog(app, "[${entry.name}] 开始位置模拟 → %.6f, %.6f".format(la, lo))
+                            "模拟已开始"
+                        }
+                        is DslAction.MockCruise -> {
+                            MockService.start(
+                                app, a.fromLat, a.fromLon,
+                                Cruise(a.fromLat, a.fromLon, a.toLat, a.toLon, a.speed, true),
+                                fromScript = true
                             )
-                        )
-                        "巡航已开始"
-                    }
-                    is DslAction.MockStop -> {
-                        MockService.stop(ctx)
-                        ScriptStore.appendLog(ctx, "[${entry.name}] 已停止位置模拟")
-                        "模拟已停止"
-                    }
-                    is DslAction.When -> {
-                        val hit = test(OnlineQueryRunner.stats.value, a)
-                        if (hit) {
-                            when (val inner = a.action) {
-                                is DslAction.Log -> {
-                                    ScriptStore.appendLog(ctx, "[${entry.name}] 条件命中：${inner.text}")
-                                    inner.text
+                            ScriptStore.appendLog(
+                                app,
+                                "[${entry.name}] 开始巡航 %.5f,%.5f → %.5f,%.5f @%.1fm/s".format(
+                                    a.fromLat, a.fromLon, a.toLat, a.toLon, a.speed
+                                )
+                            )
+                            "巡航已开始"
+                        }
+                        is DslAction.MockStop -> {
+                            MockService.stop(app)
+                            ScriptStore.appendLog(app, "[${entry.name}] 已停止位置模拟")
+                            "模拟已停止"
+                        }
+                        is DslAction.When -> {
+                            val hit = test(OnlineQueryRunner.stats.value, a)
+                            if (hit) {
+                                when (val inner = a.action) {
+                                    is DslAction.Log -> {
+                                        ScriptStore.appendLog(app, "[${entry.name}] 条件命中：${inner.text}")
+                                        inner.text
+                                    }
+                                    is DslAction.Notify -> {
+                                        notify(app, entry.name, inner.text)
+                                        ScriptStore.appendLog(app, "[${entry.name}] 条件命中，通知：${inner.text}")
+                                        inner.text
+                                    }
+                                    else -> "条件命中"
                                 }
-                                is DslAction.Notify -> {
-                                    notify(ctx, entry.name, inner.text)
-                                    ScriptStore.appendLog(ctx, "[${entry.name}] 条件命中，通知：${inner.text}")
-                                    inner.text
-                                }
-                                else -> "条件命中"
-                            }
-                        } else "条件未命中"
+                            } else "条件未命中"
+                        }
                     }
                 }
+                ScriptStore.appendLog(app, "[${entry.name}] 执行结束：$summary")
+                return summary
+            } finally {
+                running.value = false
             }
-            ScriptStore.appendLog(ctx, "[${entry.name}] 执行结束：$summary")
-            return summary
         } finally {
-            running.value = false
-            ScriptScheduler.reschedule(ctx)
+            runMutex.unlock()
+            runCatching { ScriptScheduler.reschedule(app) }
         }
     }
 
@@ -150,32 +180,52 @@ object ScriptEngine {
             notify(ctx, entry.name, "没有可用 Token，脚本未执行")
             return "缺少 Token"
         }
-        val concurrency = a.limit ?: prefs.concurrency
-        prefs.updateInt("query_concurrency", concurrency.coerceIn(8, 256))
-        prefs.concurrency = concurrency.coerceIn(8, 256)
-
-        val communities = a.communities.split(',', '，')
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-            .toSet()
-
-        ScriptStore.appendLog(ctx, "[${entry.name}] 开始在线查询（并发 $concurrency）")
-        OnlineQueryRunner.start(ctx, prefs, token, communities)
-
-        // 最多等 40 分钟：超长跑批也不会把脚本协程挂死
-        val finished = withTimeoutOrNull(40 * 60 * 1000L) {
-            while (OnlineQueryRunner.running.value) delay(700)
-            true
-        } ?: false
-        val s = OnlineQueryRunner.stats.value
-        val text = if (!finished) {
-            "查询超时未结束（已查 ${s.done}/${s.total}）"
-        } else {
-            "查询完成：已查 ${s.done}/${s.total}，欠费 ${s.owed}，已缴 ${s.paid}" +
-                if (s.failed > 0) "，失败 ${s.failed}" else ""
+        // 只在 DSL 显式给了 limit 时临时改并发，跑完恢复原值（不影响脚本里 SetConcurrency 已设的值）
+        val oldConcurrency = prefs.concurrency
+        val tempLimit = a.limit
+        if (tempLimit != null) {
+            val c = tempLimit.coerceIn(8, 256)
+            prefs.updateInt("query_concurrency", c)
+            prefs.concurrency = c
         }
-        ScriptStore.appendLog(ctx, "[${entry.name}] $text")
-        return text
+        val concurrency = a.limit?.coerceIn(8, 256) ?: oldConcurrency
+        try {
+            val communities = a.communities.split(',', '，')
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .toSet()
+
+            ScriptStore.appendLog(ctx, "[${entry.name}] 开始在线查询（并发 $concurrency）")
+            val started = OnlineQueryRunner.start(ctx, prefs, token, communities)
+            if (!started) {
+                ScriptStore.appendLog(ctx, "[${entry.name}] 在线查询启动失败（可能已有查询在跑），本次跳过")
+                return "查询未启动（已有查询在跑或启动失败）"
+            }
+
+            // 最多等 40 分钟：超长跑批也不会把脚本协程挂死；超时或取消时主动停掉查询
+            val finished = withTimeoutOrNull(40 * 60 * 1000L) {
+                while (OnlineQueryRunner.running.value) delay(700)
+                true
+            } ?: false
+            val s = OnlineQueryRunner.stats.value
+            val text = if (!finished) {
+                OnlineQueryRunner.stop(prefs)
+                "查询超时未结束（已查 ${s.done}/${s.total}），已停止本次脚本查询"
+            } else {
+                "查询完成：已查 ${s.done}/${s.total}，欠费 ${s.owed}，已缴 ${s.paid}" +
+                    if (s.failed > 0) "，失败 ${s.failed}" else ""
+            }
+            ScriptStore.appendLog(ctx, "[${entry.name}] $text")
+            return text
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            runCatching { OnlineQueryRunner.stop(prefs) }
+            throw ce
+        } finally {
+            if (tempLimit != null) {
+                prefs.updateInt("query_concurrency", oldConcurrency)
+                prefs.concurrency = oldConcurrency
+            }
+        }
     }
 
     private fun test(s: QueryStats, w: DslAction.When): Boolean {
@@ -287,13 +337,20 @@ object ScriptScheduler {
         runCatching {
             val am = ctx.getSystemService(AlarmManager::class.java) ?: return
             ScriptStore.load(ctx)
+            // 先清掉列表内全部脚本（含已禁用项与旧版 requestCode）的闹钟，再按当前级别与启用状态重排（已删脚本在 delete 时已单独取消）
+            ScriptStore.scripts.value.forEach { cancel(ctx, it.id) }
+            if (!com.example.a666.license.AccessPolicy.allows(
+                    com.example.a666.license.LicenseStore.currentLevel(),
+                    com.example.a666.license.LicenseFeature.LAB_SCRIPT
+                )
+            ) {
+                return
+            }
             val now = System.currentTimeMillis()
             val exact = exactAllowed(ctx)
             ScriptStore.scripts.value.filter { it.enabled }.forEach { s ->
                 val trigger = runCatching { DslParser.parse(s.body).trigger }.getOrNull() ?: return@forEach
-                // 把「上一轮的计划时刻」交给 nextTriggerAt 当基准：
-                // 非精确闹钟可能提前几分钟送达，若直接拿 now 当基准会算出「今天 08:00」再排一次，
-                // 同一天就跑两遍（上一轮还在跑时被 running 挡住，跑完了就真重复查一遍）
+                // 把「上一轮的计划时刻」交给 nextTriggerAt 当基准：以上一轮计划时刻为锚点网格推进，不累计漂移
                 val at = nextTriggerAt(now, trigger, lastFire(ctx, s.id)) ?: return@forEach
                 val pi = pendingIntent(ctx, s.id, at)
                 if (!exact) {
@@ -308,7 +365,20 @@ object ScriptScheduler {
 
     fun cancel(ctx: Context, id: Long) {
         runCatching {
-            ctx.getSystemService(AlarmManager::class.java)?.cancel(pendingIntent(ctx, id))
+            val am = ctx.getSystemService(AlarmManager::class.java) ?: return
+            val pi = pendingIntent(ctx, id)
+            am.cancel(pi)
+            pi.cancel()
+            // 兼容清理旧版 (id % 1000) + 200 requestCode 的残留闹钟（只匹配已存在的 PI，不新建）
+            val legacyIntent = Intent(ctx, ScriptAlarmReceiver::class.java).setAction(ACTION_RUN)
+            val legacy = PendingIntent.getBroadcast(
+                ctx, (id % 1000).toInt() + 200, legacyIntent,
+                PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
+            )
+            if (legacy != null) {
+                am.cancel(legacy)
+                legacy.cancel()
+            }
         }
     }
 
@@ -319,10 +389,11 @@ object ScriptScheduler {
      */
     fun nextTriggerAt(now: Long, t: DslTrigger, floor: Long = 0L): Long? = when (t.kind) {
         DslTrigger.Kind.EVERY_MINUTES -> {
-            val step = t.everyMinutes * 60_000L
-            val anchor = maxOf(now, floor)
-            val next = anchor + step
-            if (next <= now) now + step else next
+            val step = (t.everyMinutes.coerceAtLeast(1)) * 60_000L
+            // 锚定上一轮计划时刻的等距网格：跨过卡顿/休眠错过的轮次，不把错过的轮次挪到 now 导致永久累计漂移
+            val base = if (floor > 0L) floor else now
+            if (base + step > now) base + step
+            else base + ((now - base) / step + 1L) * step
         }
         DslTrigger.Kind.DAILY -> {
             val next = Calendar.getInstance().apply {
@@ -350,8 +421,9 @@ object ScriptScheduler {
             // 计划时刻随闹钟带走：到点后用来算偏差（提前/延后几秒、几分钟都能看出来）
             putExtra("armed_at", plannedAt)
         }
+        // requestCode 直接用脚本 id：旧版 (id % 1000) + 200 会让相差 1000 的 id 共用同一个 PendingIntent 互相覆盖
         return PendingIntent.getBroadcast(
-            ctx, (id % 1000).toInt() + 200, i,
+            ctx, id.toInt(), i,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
     }
@@ -373,7 +445,12 @@ class ScriptAlarmReceiver : BroadcastReceiver() {
         }
         // 先把「本轮计划时刻」记账，再重排：否则提前送达的闹钟会把今天这一轮又算成下一次
         ScriptScheduler.markFired(ctx, id, planned)
-        runCatching { ContextCompat.startForegroundService(ctx, ScriptRunnerService.intent(ctx, id, planned)) }
+        val startedOk = runCatching {
+            ContextCompat.startForegroundService(ctx, ScriptRunnerService.intent(ctx, id, planned))
+        }.isSuccess
+        if (!startedOk) {
+            runCatching { ScriptStore.appendLog(ctx, "脚本 #$id 到点但系统拦截了后台前台服务启动，本次未能拉起") }
+        }
         ScriptScheduler.scheduleAll(ctx)
     }
 }
@@ -407,6 +484,7 @@ class ScriptRunnerService : Service() {
     companion object {
         private const val CH = "a666_script_run"
         private const val NID = 6611
+        private const val WAKE_TAG = "a666:script-run"
 
         fun intent(ctx: Context, id: Long, plannedAt: Long = 0L): Intent =
             Intent(ctx, ScriptRunnerService::class.java)
@@ -414,58 +492,110 @@ class ScriptRunnerService : Service() {
                 .putExtra("armed_at", plannedAt)
     }
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val activeIds = java.util.concurrent.ConcurrentHashMap.newKeySet<Long>()
+    @Volatile private var wake: android.os.PowerManager.WakeLock? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val nm = getSystemService(NotificationManager::class.java)
-        if (nm.getNotificationChannel(CH) == null) {
-            nm.createNotificationChannel(
-                NotificationChannel(CH, "脚本运行中", NotificationManager.IMPORTANCE_LOW)
+    private fun ensureForeground() {
+        runCatching {
+            val nm = getSystemService(NotificationManager::class.java)
+            if (nm.getNotificationChannel(CH) == null) {
+                nm.createNotificationChannel(
+                    NotificationChannel(CH, "脚本运行中", NotificationManager.IMPORTANCE_LOW)
+                )
+            }
+            startForeground(
+                NID,
+                NotificationCompat.Builder(this, CH)
+                    .setSmallIcon(android.R.drawable.stat_notify_sync)
+                    .setContentTitle("自动化脚本执行中")
+                    .setContentText("定时任务正在运行，完成后自动结束")
+                    .setOngoing(true)
+                    .setSilent(true)
+                    .build()
             )
         }
-        startForeground(
-            NID,
-            NotificationCompat.Builder(this, CH)
-                .setSmallIcon(android.R.drawable.stat_notify_sync)
-                .setContentTitle("自动化脚本执行中")
-                .setContentText("定时任务正在运行，完成后自动结束")
-                .setOngoing(true)
-                .setSilent(true)
-                .build()
-        )
+    }
 
+    private fun acquireWakeIfNeeded() {
+        if (wake?.isHeld == true) return
+        runCatching {
+            val pm = getSystemService(android.os.PowerManager::class.java)
+            wake = pm.newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, WAKE_TAG).apply {
+                setReferenceCounted(false)
+                acquire(45 * 60_000L)
+            }
+        }
+    }
+
+    /** 只有所有已收下的脚本都结束后才退前台、释放锁并销毁服务；绝不误杀正在跑的兄弟任务 */
+    private fun finishOne(startId: Int) {
+        synchronized(activeIds) {
+            if (activeIds.isEmpty()) {
+                runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+                runCatching { wake?.takeIf { it.isHeld }?.release() }
+                wake = null
+                stopSelfResult(startId)
+            }
+        }
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        ensureForeground()
         val id = intent?.getLongExtra("script_id", -1L) ?: -1L
-        if (!com.example.a666.license.AccessPolicy.allows(
-                com.example.a666.license.LicenseStore.currentLevel(),
-                com.example.a666.license.LicenseFeature.LAB_SCRIPT
-            )
-        ) {
-            stopSelf()
+        val allowed = com.example.a666.license.AccessPolicy.allows(
+            com.example.a666.license.LicenseStore.currentLevel(),
+            com.example.a666.license.LicenseFeature.LAB_SCRIPT
+        )
+        if (!allowed) {
+            runCatching { ScriptScheduler.scheduleAll(this) }
+            finishOne(startId)
             return START_NOT_STICKY
         }
         ScriptStore.load(this)
         val entry = ScriptStore.scripts.value.firstOrNull { it.id == id && it.enabled }
-        if (entry == null) {
-            stopSelf()
+        if (id <= 0L || entry == null) {
+            finishOne(startId)
             return START_NOT_STICKY
         }
-        scope.launch {
-            runCatching {
-                ScriptEngine.run(
-                    this@ScriptRunnerService, entry,
-                    intent?.getLongExtra("armed_at", 0L) ?: 0L
-                )
+        synchronized(activeIds) {
+            // 同一脚本上一轮还没跑完（含排队中）：不叠加相同实例，重排下一轮即可；正在跑的那轮继续
+            if (!activeIds.add(id)) {
+                runCatching { ScriptScheduler.scheduleAll(this) }
+                finishOne(startId)
+                return START_NOT_STICKY
             }
-            runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
-            stopSelf()
+        }
+        acquireWakeIfNeeded()
+        val planned = intent?.getLongExtra("armed_at", 0L) ?: 0L
+        scope.launch {
+            try {
+                ScriptEngine.run(this@ScriptRunnerService, entry, planned, waitTurn = true)
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                runCatching {
+                    ScriptStore.appendLog(
+                        this@ScriptRunnerService,
+                        "[${entry.name}] 运行异常中断：${t.message ?: t.javaClass.simpleName}"
+                    )
+                }
+            } finally {
+                synchronized(activeIds) { activeIds.remove(id) }
+                finishOne(startId)
+            }
         }
         return START_NOT_STICKY
     }
 
     override fun onDestroy() {
         scope.cancel()
+        runCatching { wake?.takeIf { it.isHeld }?.release() }
+        wake = null
+        synchronized(activeIds) { activeIds.clear() }
+        runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
         super.onDestroy()
     }
 }

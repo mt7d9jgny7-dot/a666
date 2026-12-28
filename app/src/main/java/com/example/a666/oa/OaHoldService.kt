@@ -55,7 +55,11 @@ class OaHoldService : Service() {
         val index = if (raw == null) -1 else raw
         val windows = OaWindows.all(this)
         val w = windows.firstOrNull { it.index == index }
-        val guarded = KeepAliveConfig.holdWindow(this) && OaPrefs.enabled(this) && OaDeviceCode.allowed(this)
+        val guarded = KeepAliveConfig.holdWindow(this) && OaPrefs.enabled(this) && OaDeviceCode.allowed(this) &&
+            com.example.a666.license.AccessPolicy.allows(
+                com.example.a666.license.LicenseStore.currentLevel(),
+                com.example.a666.license.LicenseFeature.LAB_OA
+            )
         if (w == null || !guarded) {
             stopSelf()
             return START_NOT_STICKY

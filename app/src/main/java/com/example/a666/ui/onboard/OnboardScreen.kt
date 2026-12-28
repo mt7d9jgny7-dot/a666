@@ -203,7 +203,12 @@ fun OnboardScreen(nav: NavHostController) {
                     StepHeader(
                         tag = "第 ${cursor + 1} 步 · 导入数据",
                         title = "导入用户和欠费数据",
-                        desc = "在线查询、室温查询、全网小区都要靠这两张表；没导入也能用，只是查不到人。"
+                        desc = buildString {
+                            append("在线查询")
+                            if (com.example.a666.license.AccessPolicy.allows(level, com.example.a666.license.LicenseFeature.ROOM_TEMP)) append("、室温查询")
+                            if (com.example.a666.license.AccessPolicy.allows(level, com.example.a666.license.LicenseFeature.QUANWANG_STATIONS)) append("、全网小区")
+                            append("都要靠这两张表；没导入也能用，只是查不到人。")
+                        }
                     )
                     Spacer(Modifier.height(12.dp))
                     StatusCard(
@@ -240,7 +245,7 @@ fun OnboardScreen(nav: NavHostController) {
                         label = "当前状态",
                         value = if (snap.platformOk) "已录入 ${snap.platformAccounts} 个账号" else "未录入",
                         ok = snap.platformOk,
-                        extra = "这一步只有高级及以上级别才有，基础级不显示"
+                        extra = null
                     )
                     Spacer(Modifier.height(12.dp))
                     TutorialCard(
@@ -270,7 +275,7 @@ fun OnboardScreen(nav: NavHostController) {
                         label = "当前状态",
                         value = if (snap.oaOk) "已录入 ${snap.oaAccounts} 个 OA 账号" else "未录入",
                         ok = snap.oaOk,
-                        extra = "这一步只有开发者及以上级别才有"
+                        extra = null
                     )
                     Spacer(Modifier.height(12.dp))
                     TutorialCard(
@@ -293,7 +298,7 @@ fun OnboardScreen(nav: NavHostController) {
                     StepHeader(
                         tag = "第 ${cursor + 1} 步 · 准备就绪",
                         title = "可以开始用了",
-                        desc = "下面这四项按当前真实状态列出；哪项没配好，随时可以回到对应页面补。"
+                        desc = "下面这些按当前真实状态列出；哪项没配好，随时可以回到对应页面补。"
                     )
                     Spacer(Modifier.height(12.dp))
                     Card(Modifier.fillMaxWidth()) {
@@ -312,11 +317,13 @@ fun OnboardScreen(nav: NavHostController) {
                     }
                     Spacer(Modifier.height(12.dp))
                     TutorialCard(
-                        listOf(
-                            "首页能做什么" to "在线查询、室温查询、全网小区三个入口；数据导入在首页顶部",
-                            "OA 自动打卡在哪" to "开发者级别：实验室 → OA 自动打卡（四时段、窗口内只成功一次）",
-                            "以后想再走一遍" to "设置 → 首次使用向导，随时按当前状态重新检查"
-                        )
+                        buildList {
+                            add("首页能做什么" to "首页按你的授权级别列出可用功能；数据导入在首页工具区")
+                            if (com.example.a666.license.AccessPolicy.allows(level, com.example.a666.license.LicenseFeature.LAB_OA)) {
+                                add("OA 自动打卡在哪" to "实验室 → OA 自动打卡（四时段、窗口内只成功一次）")
+                            }
+                            add("以后想再走一遍" to "设置 → 首次使用向导，随时按当前状态重新检查")
+                        }
                     )
                     Spacer(Modifier.height(16.dp))
                     PrimaryButton("进入主页") { finish() }

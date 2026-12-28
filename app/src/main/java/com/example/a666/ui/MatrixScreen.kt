@@ -112,7 +112,7 @@ fun MatrixScreen(
 
     fun updateRoomTempOnline() {
         if (!canUpdate) {
-            Toast.makeText(ctx, "当前级别不支持更新室温", Toast.LENGTH_SHORT).show()
+            Toast.makeText(ctx, "当前功能暂不可用", Toast.LENGTH_SHORT).show()
             return
         }
         if (tempRunning) return
@@ -137,6 +137,7 @@ fun MatrixScreen(
                 tempSummary = sum.detailText()
                 Toast.makeText(ctx, sum.toastText(), Toast.LENGTH_LONG).show()
             } catch (e: Exception) {
+                if (e is java.util.concurrent.CancellationException) throw e
                 android.util.Log.e("RoomTemp", "在线更新中断", e)
                 tempLogs.add("更新中断：${e.message ?: e.javaClass.simpleName}")
                 tempSummary = "更新中断，详见上方日志"
@@ -175,12 +176,16 @@ fun MatrixScreen(
                                         if (tk == null) {
                                             Toast.makeText(ctx, "Token 库里没有可用的有效 token", Toast.LENGTH_SHORT).show()
                                         } else {
-                                            showUpdateDialog = true
-                                            OnlineQueryRunner.refreshScope(
+                                            val started = OnlineQueryRunner.refreshScope(
                                                 ctx, prefs, tk,
                                                 communities = setOf(c),
                                                 buildings = if (b == null) emptySet() else setOf(b)
                                             )
+                                            if (started) {
+                                                showUpdateDialog = true
+                                            } else {
+                                                Toast.makeText(ctx, "已有查询在跑或启动失败，本次未开始更新", Toast.LENGTH_SHORT).show()
+                                            }
                                         }
                                     }
                                 }

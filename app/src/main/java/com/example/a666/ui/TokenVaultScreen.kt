@@ -93,7 +93,7 @@ fun TokenVaultScreen(nav: NavHostController) {
                     TokenProbe.Status.DEAD -> toast("Token 已失效，未保存")
                     else -> {
                         val alive = status == TokenProbe.Status.OK
-                        when (val r = TokenVaultStore.add(
+                        when (TokenVaultStore.add(
                             context = ctx,
                             token = token,
                             signTime = now,                      // 手工录入：添加时间即排序依据

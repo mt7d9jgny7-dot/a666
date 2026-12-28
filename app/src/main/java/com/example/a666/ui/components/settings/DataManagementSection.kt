@@ -51,7 +51,7 @@ fun DataManagementSection(nav: NavHostController) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             // 导入已迁走：这里只留一句指路，避免用户以为功能被删了
             Text(
-                "采暖用户信息表与往年欠费表都已迁到首页「工具 · 数据导入」里，本页不再导入。",
+                "采暖用户信息表与往年欠费表都已迁到首页「工具 · 导入中心」里，本页不再导入。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.outline
             )

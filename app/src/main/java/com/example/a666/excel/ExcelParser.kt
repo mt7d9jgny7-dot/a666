@@ -217,15 +217,14 @@ class ExcelParser {
         for (round in 1..8) {
             if (sizeHint > 0 && copied >= sizeHint) break
             val input = cr.openInputStream(uri) ?: throw IllegalStateException("无法获取文件流，请重新选择文件")
-            var progressed = 0L
-            input.use { i ->
+            val progressed = input.use { i ->
                 var skip = copied
                 while (skip > 0) {
                     val n = i.read(buf, 0, minOf(buf.size.toLong(), skip).toInt())
                     if (n < 0) break
                     skip -= n
                 }
-                FileOutputStream(out, true).use { o -> progressed = i.copyTo(o) }
+                FileOutputStream(out, true).use { o -> i.copyTo(o) }
             }
             copied += progressed
             if (progressed == 0L) {

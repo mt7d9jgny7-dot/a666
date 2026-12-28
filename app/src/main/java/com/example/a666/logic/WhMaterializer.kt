@@ -50,7 +50,6 @@ object WhMaterializer {
      * 内部起后台协程，调用方不必 await。
      */
     fun invalidate(context: Context, wh: WhHeatingDatabase = WhHeatingDatabase.get(context)) {
-        val app = context.applicationContext
         scope.launch {
             runCatching { invalidate(wh) }
         }

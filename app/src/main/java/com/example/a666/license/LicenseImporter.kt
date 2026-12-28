@@ -215,7 +215,6 @@ object LicenseImporter {
     suspend fun commit(ctx: Context, parsed: Parsed): Result = withContext(Dispatchers.IO) {
         try {
             val now = System.currentTimeMillis()
-            val old = LicenseStore.current()
             val db = UsDatabase.get(ctx)
             db.withTransaction {
                 db.licenseDao().write(
@@ -254,7 +253,7 @@ object LicenseImporter {
                 fileVersion = LicenseKeys.FILE_VERSION
             )
             LicenseStore.applyState(ctx, newState)
-            LicenseEnforcer.apply(ctx, old.level, parsed.level)
+            LicenseEnforcer.apply(ctx, parsed.level)
             Result.Ok(parsed)
         } catch (e: Exception) {
             Result.Err("Key 写入失败：${e.message ?: e.javaClass.simpleName}")

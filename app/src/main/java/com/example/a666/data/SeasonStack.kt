@@ -57,12 +57,6 @@ object SeasonStack {
         return n[LEN - 1 - fromTop]
     }
 
-    /** 写本季结论：换状态码 + 换 Q30 位，其余 29 位原样 */
-    fun withResult(s: String?, code: String, bit: Char = bitOfCode(code)): String {
-        val n = normalize(s)
-        return code + n.substring(HEAD, LEN - 1) + bit
-    }
-
     /** 所有「用暖（缴费）」季离本季的偏移，从近到远 */
     fun warmOffsets(s: String?): List<Int> {
         val n = normalize(s)

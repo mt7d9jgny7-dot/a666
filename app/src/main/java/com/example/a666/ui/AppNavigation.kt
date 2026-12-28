@@ -80,26 +80,33 @@ fun AppNavigation(prefsManager: PrefsManager) {
     // 由那一页的导入流程接手；判不出类型或拷不到文件时回数据导入页让用户自己选
     val pendingExcel by com.example.a666.excel.ExcelShareInbox.pending.collectAsStateWithLifecycle()
     LaunchedEffect(pendingExcel) {
-        val route = when (val s = pendingExcel) {
-            null -> return@LaunchedEffect
+        val signal = pendingExcel ?: return@LaunchedEffect
+        val route = when (val s = signal) {
             is com.example.a666.excel.ExcelShareInbox.Signal.FileReady ->
                 if (s.kind == com.example.a666.excel.ImportKind.OWE) "import_owe" else "import_users"
             com.example.a666.excel.ExcelShareInbox.Signal.NeedPick -> "data_import"
         }
+        // 冷启动分享进来时 startRoute 仍在探测、NavHost 未挂图，直接 navigate 会抛
+        // 「Navigation graph has not been set」崩掉进程：与抓包导入共用同一等待保护。
+        if (!nav.awaitGraphReady()) return@LaunchedEffect
         nav.navigate(route) { launchSingleTop = true }
+        // NeedPick 落在导入中心（无页面消费该信号）：导航后清掉信号，
+        // 避免旋转 / 切换深色模式重建后 LaunchedEffect 再次触发把用户强行拉回导入页。
+        if (signal is com.example.a666.excel.ExcelShareInbox.Signal.NeedPick) {
+            com.example.a666.excel.ExcelShareInbox.take()
+        }
     }
     // 分享进来的抓包文件：直接进抓包导入页，页面自己取 [TokenFileInbox] 里的缓存文件解析
     val pendingTokenFile by com.example.a666.logic.TokenFileInbox.pending.collectAsStateWithLifecycle()
     LaunchedEffect(pendingTokenFile) {
         if (pendingTokenFile == null) return@LaunchedEffect
-        // 首启时 startRoute 还在探测、NavHost 没挂上，这里直接 navigate 会抛
-        // 「Navigation graph has not been set」把进程崩掉：等图挂好再进
-        var waited = 0
-        while (nav.currentDestination == null && waited < 5_000) {
-            kotlinx.coroutines.delay(50)
-            waited += 50
+        if (!AccessPolicy.allows(com.example.a666.license.LicenseStore.currentLevel(), LicenseFeature.TOKEN_FILE_IMPORT)) {
+            // 级别不足时按「不支持的文件类型」中性处理：不进 Gate 页、不暴露抓包导入功能的存在，并清掉收件箱防残留
+            com.example.a666.logic.TokenFileInbox.take()
+            runCatching { android.widget.Toast.makeText(ctx, "不支持的文件类型", android.widget.Toast.LENGTH_SHORT).show() }
+            return@LaunchedEffect
         }
-        if (nav.currentDestination == null) return@LaunchedEffect
+        if (!nav.awaitGraphReady()) return@LaunchedEffect
         nav.navigate("token_file_import") { launchSingleTop = true }
     }
     CompositionLocalProvider(LocalPrefs provides prefsManager) {
@@ -214,6 +221,15 @@ fun AppNavigation(prefsManager: PrefsManager) {
     }
 }
 
+/** 等 NavHost 挂上导航图（首启路由探测期间 currentDestination 为空，最多等 5 秒） */
+private suspend fun androidx.navigation.NavHostController.awaitGraphReady(timeoutMs: Long = 5_000L): Boolean {
+    val deadline = System.currentTimeMillis() + timeoutMs
+    while (currentDestination == null && System.currentTimeMillis() < deadline) {
+        kotlinx.coroutines.delay(50)
+    }
+    return currentDestination != null
+}
+
 /**
  * 路由级门禁：隐藏入口只是第一层，直接记住路由也进不来。
  * 当前级别不够时停在提示页，用户可返回；不会自动弹栈，避免刚进来就被踢回。
@@ -229,8 +245,8 @@ private fun Gate(feature: LicenseFeature, nav: NavHostController, content: @Comp
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Text("当前授权级别不可用", style = MaterialTheme.typography.titleMedium)
-                Text("请导入对应级别的 Key 后再使用该功能", color = MaterialTheme.colorScheme.outline)
+                Text("当前功能暂不可用", style = MaterialTheme.typography.titleMedium)
+                Text("你可以返回上一页继续使用其他功能", color = MaterialTheme.colorScheme.outline)
                 Button(onClick = { nav.popBackStack() }) { Text("返回") }
             }
         }

@@ -153,7 +153,7 @@ object OpengisClient {
         }
 
         onLog("登录供热运营平台（$user）…")
-        val token = login(ctx, sp, user, password, onLog)
+        val token = login(sp, user, password, onLog)
         val expAt = jwtExpireAt(token) ?: (System.currentTimeMillis() + 6 * 3600_000L)
         // 凭证走 Keystore 加密再落盘（历史明文 token 读出来照样能用，下次登录覆盖成密文）
         SecretPrefs.put(sp, keyToken, token)
@@ -169,7 +169,6 @@ object OpengisClient {
      * 账号密码提交**只做一次**，被平台拒了就抛 [CredentialError] 交给界面，绝不自动重投。
      */
     private fun login(
-        ctx: Context,
         sp: android.content.SharedPreferences,
         user: String,
         password: String,
@@ -179,6 +178,8 @@ object OpengisClient {
         repeat(CAPTCHA_TRIES) { attempt ->
             val captchaToken = try {
                 passCaptcha(attempt, onLog)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 lastError = e.message ?: e.javaClass.simpleName
                 onLog("第 ${attempt + 1} 次验证码未通过：$lastError")
@@ -191,6 +192,8 @@ object OpengisClient {
                     captchaToken,
                     "登录"
                 )
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 val msg = e.message ?: e.javaClass.simpleName
                 // 验证码本身被判失效：不是密码错，换一张再试
@@ -481,6 +484,8 @@ object OpengisClient {
                     "/opengis/dataManagement/temperature/getRealRoomTempDeviceTable",
                     body, token, "拉取室温"
                 ).optJSONObject("data")
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 if (!isAuthError(e.message)) throw e
                 onLog("登录状态已失效，重新登录…")

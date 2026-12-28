@@ -253,7 +253,7 @@ fun MockScreen(nav: NavHostController) {
                             OutlinedButton(
                                 onClick = {
                                     MockService.stop(ctx)
-                                    MockOverlay.hide(ctx)
+                                    MockOverlay.hide()
                                 },
                                 modifier = Modifier.weight(1f), enabled = running
                             ) { Text("停止模拟", fontSize = 13.sp) }
@@ -265,7 +265,7 @@ fun MockScreen(nav: NavHostController) {
                         Row(
                             Modifier.fillMaxWidth().hapticPress().clickable {
                                 if (overlayOn) {
-                                    MockOverlay.hide(ctx); MockStore.setOverlayCache(ctx, false); overlayOn = false
+                                    MockOverlay.hide(); MockStore.setOverlayCache(ctx, false); overlayOn = false
                                 } else if (!MockOverlay.canDraw(ctx)) {
                                     runCatching { ctx.startActivity(MockOverlay.permissionIntent(ctx).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
                                     Toast.makeText(ctx, "授权「显示在其他应用上层」后，回来再点一次开关", Toast.LENGTH_LONG).show()
@@ -476,7 +476,7 @@ fun MockScreen(nav: NavHostController) {
                                 modifier = Modifier.weight(1f)
                             ) { Text("开始巡航", fontSize = 13.sp) }
                             OutlinedButton(
-                                onClick = { MockService.stop(ctx); MockOverlay.hide(ctx) },
+                                onClick = { MockService.stop(ctx); MockOverlay.hide() },
                                 modifier = Modifier.weight(1f)
                             ) { Text("停止", fontSize = 13.sp) }
                         }

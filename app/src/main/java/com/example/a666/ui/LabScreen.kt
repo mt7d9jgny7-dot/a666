@@ -66,7 +66,7 @@ fun LabScreen(nav: NavHostController) {
                     Text("实验功能", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        "这些工具会直接读库、改系统状态或跑后台任务，只在测试环境使用。当前级别：${level.label}",
+                        "这些工具会直接读库、改系统状态或跑后台任务，只在测试环境使用。",
                         fontSize = 11.sp,
                         color = MaterialTheme.colorScheme.outline
                     )

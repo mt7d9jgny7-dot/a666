@@ -44,6 +44,8 @@ fun WarmStatEntity.toWarmStatRow() = WarmStatRow(building, unit, total, warmCur,
  * 改成先按哈希分组、再在内存里解密排序（一个小区几十个楼栋，开销可忽略）。
  * 对外方法签名保持明文入参，调用方不用关心哈希。
  */
+private const val IN_CHUNK = 800
+
 @Dao
 interface UserInfoDao {
     @Query("SELECT * FROM user_info") fun observeAll(): Flow<List<UserInfoEntity>>
@@ -67,8 +69,12 @@ interface UserInfoDao {
     @Query("SELECT * FROM user_info WHERE h_comm IN (:hComms)")
     suspend fun byCommsRaw(hComms: List<String>): List<UserInfoEntity>
 
-    @Query("SELECT * FROM user_info WHERE h_comm IN (:hComms) AND h_bld IN (:hBlds)")
-    suspend fun byCommsBldsRaw(hComms: List<String>, hBlds: List<String>): List<UserInfoEntity>
+    /** 按 (h_comm, h_bld) 精确配对查询，避免两列 IN 产生跨小区交叉命中 */
+    @Query("SELECT * FROM user_info WHERE (h_comm || '|' || h_bld) IN (:pairs)")
+    suspend fun byCommBldPairsRaw(pairs: List<String>): List<UserInfoEntity>
+
+    @Query("SELECT * FROM user_info WHERE h_bld IN (:hBlds)")
+    suspend fun byBldsRaw(hBlds: List<String>): List<UserInfoEntity>
 
     @Query("SELECT MAX(c_comm) AS v FROM user_info WHERE c_comm <> '' GROUP BY h_comm")
     fun communitiesRaw(): Flow<List<CipherCell>>
@@ -84,7 +90,6 @@ interface UserInfoDao {
     @Update suspend fun updateAll(items: List<UserInfoEntity>)
     @Query("DELETE FROM user_info") suspend fun clearAll()
 
-    @Query("SELECT COUNT(*) FROM user_info") fun observeCount(): Flow<Int>
     @Query("SELECT COUNT(*) FROM user_info") suspend fun count(): Int
 
     @Query("DELETE FROM user_info WHERE h_card IN (:hCards)")
@@ -104,21 +109,36 @@ interface UserInfoDao {
 
     /** 按卡号集合取户（批量查档案用）：只读这批卡的行，不再把整表搬进内存 */
     suspend fun getByCardNos(cardNos: List<String>): List<UserInfoEntity> =
-        if (cardNos.isEmpty()) emptyList() else byCardsRaw(Sec.locList(cardNos).filter { it.isNotEmpty() })
+        Sec.locList(cardNos).filter { it.isNotEmpty() }.distinct().let { h ->
+            if (h.isEmpty()) emptyList() else h.chunked(IN_CHUNK).flatMap { byCardsRaw(it) }
+        }
 
     /** 只取这些小区的户（按小区跑批用），SQL 层过滤，不读全表再在内存里筛 */
+    /** 只取这些小区的户（按小区跑批用），SQL 层过滤，不读全表再在内存里筛；自动分片避开 SQLite 999 变量上限 */
     suspend fun getByCommunities(communities: List<String>): List<UserInfoEntity> =
-        if (communities.isEmpty()) emptyList() else byCommsRaw(Sec.locList(communities).filter { it.isNotEmpty() })
+        Sec.locList(communities).filter { it.isNotEmpty() }.distinct().let { h ->
+            if (h.isEmpty()) emptyList() else h.chunked(IN_CHUNK).flatMap { byCommsRaw(it) }
+        }
 
     /** 只取指定小区里指定几栋楼的户（大楼查看页的「更新」用） */
+    /** 只取指定小区里指定几栋楼的户（大楼查看页的「更新」用），严格按 (小区, 楼栋) 配对 */
     suspend fun getByCommunitiesAndBuildings(
         communities: List<String>,
         buildings: List<String>
     ): List<UserInfoEntity> {
-        val c = Sec.locList(communities).filter { it.isNotEmpty() }
-        val b = Sec.locList(buildings).filter { it.isNotEmpty() }
-        return if (c.isEmpty() || b.isEmpty()) emptyList() else byCommsBldsRaw(c, b)
+        val c = Sec.locList(communities).filter { it.isNotEmpty() }.distinct()
+        val b = Sec.locList(buildings).filter { it.isNotEmpty() }.distinct()
+        if (c.isEmpty() || b.isEmpty()) return emptyList()
+        val pairs = ArrayList<String>(c.size * b.size)
+        for (ch in c) for (bh in b) pairs.add("$ch|$bh")
+        return pairs.chunked(IN_CHUNK).flatMap { byCommBldPairsRaw(it) }
     }
+
+    /** 只知道楼栋名（未指定小区）时按楼栋哈希取户，自动分片 */
+    suspend fun getByBuildingsOnly(buildings: List<String>): List<UserInfoEntity> =
+        Sec.locList(buildings).filter { it.isNotEmpty() }.distinct().let { b ->
+            if (b.isEmpty()) emptyList() else b.chunked(IN_CHUNK).flatMap { byBldsRaw(it) }
+        }
 
     fun observeCommunities(): Flow<List<String>> =
         communitiesRaw().map { cells -> cells.map { Sec.dec(it.v) }.sorted() }
@@ -129,9 +149,17 @@ interface UserInfoDao {
     fun observeBuildings(community: String): Flow<List<String>> =
         observeBuildingsRaw(Sec.loc(community)).map { cells -> cells.map { Sec.dec(it.v) }.sorted() }
 
+    @Query("UPDATE user_info SET last_status = :cStatus, last_pay_date = :cPayDate WHERE h_card IN (:hCards)")
+    suspend fun setLastLedgerGroupRaw(hCards: List<String>, cStatus: String, cPayDate: String)
+
     suspend fun deleteByCommunities(communities: List<String>) {
-        val h = Sec.locList(communities).filter { it.isNotEmpty() }
-        if (h.isNotEmpty()) deleteCommsRaw(h)
+        val h = Sec.locList(communities).filter { it.isNotEmpty() }.distinct()
+        h.chunked(IN_CHUNK).forEach { deleteCommsRaw(it) }
+    }
+
+    /** 按 h_card 哈希批量删除，分片防 IN 变量超限 */
+    suspend fun deleteByCardHashes(hCards: List<String>) {
+        hCards.filter { it.isNotEmpty() }.distinct().chunked(IN_CHUNK).forEach { deleteCardsRaw(it) }
     }
 
     suspend fun deleteByBuilding(community: String, building: String) =
@@ -178,10 +206,6 @@ interface UserInfoDao {
     )
     suspend fun setSeasonBitRaw(hCards: List<String>, head: Int, tail: Int, bit: String)
 
-    /** 写上一季台账原文（导入往年欠费表且目标季 = 上一季时用） */
-    @Query("UPDATE user_info SET last_status = :cStatus, last_pay_date = :cPayDate WHERE h_card = :hCard")
-    suspend fun setLastLedgerRaw(hCard: String, cStatus: String, cPayDate: String)
-
     /** 清本季结论（全新一批查询前）：状态码回「未查询」，季度栈 30 位原样保留，q_* 清零 */
     @Query(
         """
@@ -207,10 +231,20 @@ interface UserInfoDao {
         UPDATE user_info
         SET season = '11' || substr(season, 3, 30),
             q_note = '', q_build_area = 0, q_heat_area = 0, q_receivable = 0, q_at = 0
-        WHERE h_comm IN (:hComms) AND h_bld IN (:hBlds)
+        WHERE (h_comm || '|' || h_bld) IN (:pairs)
         """
     )
-    suspend fun clearResultsInBldsRaw(hComms: List<String>, hBlds: List<String>)
+    suspend fun clearResultsInPairsRaw(pairs: List<String>)
+
+    @Query(
+        """
+        UPDATE user_info
+        SET season = '11' || substr(season, 3, 30),
+            q_note = '', q_build_area = 0, q_heat_area = 0, q_receivable = 0, q_at = 0
+        WHERE h_bld IN (:hBlds)
+        """
+    )
+    suspend fun clearResultsBldsOnlyRaw(hBlds: List<String>)
 
     /**
      * 换季推进（整库一次 SQL）：状态码重置「未查询」、季度栈左移一位并补 `1`、
@@ -241,21 +275,8 @@ interface UserInfoDao {
     @Query("SELECT COUNT(*) FROM user_info WHERE h_card = :hCard AND ((season >= '01' AND season < '02') OR (season >= '10' AND season < '11'))")
     suspend fun countUnpaidRaw(hCard: String): Int
 
-    @Query("SELECT COUNT(*) FROM user_info WHERE h_card = :hCard AND substr(season, 31, 1) = '1'")
-    suspend fun countLastUnpaidRaw(hCard: String): Int
-
     @Query("SELECT COUNT(*) FROM user_info WHERE ((season >= '01' AND season < '02') OR (season >= '10' AND season < '11'))")
     suspend fun countUnpaid(): Int
-
-    /** 待查：本季尚未查询的户（替代原来的 owe_current 待查队列） */
-    @Query("SELECT * FROM user_info WHERE (season >= '11' AND season < '12')")
-    suspend fun uncheckedAllRaw(): List<UserInfoEntity>
-
-    @Query("SELECT * FROM user_info WHERE (season >= '11' AND season < '12') AND h_comm IN (:hComms)")
-    suspend fun uncheckedInRaw(hComms: List<String>): List<UserInfoEntity>
-
-    @Query("SELECT * FROM user_info WHERE (season >= '11' AND season < '12') AND h_comm IN (:hComms) AND h_bld IN (:hBlds)")
-    suspend fun uncheckedInBldsRaw(hComms: List<String>, hBlds: List<String>): List<UserInfoEntity>
 
     // ── 明文接口 ───────────────────────────────────────────────────────
     /** 写一户本季查询结论：[code] ∈ 00/01/10，本季位自动按状态码推 */
@@ -284,12 +305,40 @@ interface UserInfoDao {
 
     suspend fun lastUnpaidCardNos(): List<String> = lastUnpaidCardNosRaw().map { Sec.dec(it.v) }
 
-    suspend fun setLastLedger(cardNo: String, status: String, payDate: String) =
-        setLastLedgerRaw(Sec.loc(cardNo), Sec.enc(status), Sec.enc(payDate))
+    /** 按 (状态, 缴费日期) 分组批量写上年台账：几万行导入从几万次单条 UPDATE 降为几十次 IN 批量 UPDATE */
+    suspend fun setLastLedgerMany(entries: Collection<Triple<String, String, String>>) {
+        entries.groupBy({ it.second to it.third }, { Sec.loc(it.first) }).forEach { (pair, hCards) ->
+            val cStatus = Sec.enc(pair.first)
+            val cPayDate = Sec.enc(pair.second)
+            hCards.filter { it.isNotEmpty() }.distinct().chunked(IN_CHUNK).forEach { part ->
+                setLastLedgerGroupRaw(part, cStatus, cPayDate)
+            }
+        }
+    }
+
+    /** 清指定小区查询结果（自动分片） */
+    suspend fun clearResultsInCommsFiltered(communities: List<String>) {
+        val h = Sec.locList(communities).filter { it.isNotEmpty() }.distinct()
+        h.chunked(IN_CHUNK).forEach { clearResultsInCommsRaw(it) }
+    }
+
+    /** 按 (小区, 楼栋) 精确配对清查询结果，绝不交叉误清其他同名楼栋 */
+    suspend fun clearResultsInCommBldPairs(communities: List<String>, buildings: List<String>) {
+        val c = Sec.locList(communities).filter { it.isNotEmpty() }.distinct()
+        val b = Sec.locList(buildings).filter { it.isNotEmpty() }.distinct()
+        if (c.isEmpty() || b.isEmpty()) return
+        val pairs = ArrayList<String>(c.size * b.size)
+        for (ch in c) for (bh in b) pairs.add("$ch|$bh")
+        pairs.chunked(IN_CHUNK).forEach { clearResultsInPairsRaw(it) }
+    }
+
+    suspend fun clearResultsInBldsOnly(buildings: List<String>) {
+        val b = Sec.locList(buildings).filter { it.isNotEmpty() }.distinct()
+        b.chunked(IN_CHUNK).forEach { clearResultsBldsOnlyRaw(it) }
+    }
 
     suspend fun allCardNos(): List<String> = allCardNosRaw().map { Sec.dec(it.v) }
 
     suspend fun countUnpaid(cardNo: String): Int = countUnpaidRaw(Sec.loc(cardNo))
-
 
 }

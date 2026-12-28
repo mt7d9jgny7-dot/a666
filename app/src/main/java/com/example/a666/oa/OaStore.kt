@@ -288,9 +288,6 @@ object OaFenceStore {
         Unit
     }
 
-    fun randomFence(fences: List<OaFence>): OaFence? =
-        fences.filter { it.enabled && it.points.size >= 3 }.randomOrNull()
-
     private fun toFence(e: OaFenceEntity) = OaFence(
         id = e.id, name = e.name, address = e.address,
         points = decodePoints(e.pointsJson), enabled = e.enabled, updatedAt = e.updatedAt
@@ -364,14 +361,6 @@ object OaPinStore {
         e.commit()
     }
 
-    /** 改时段 / 改围栏后作废今天的固定点，下一轮按新围栏重抽 */
-    fun clearToday(ctx: Context) {
-        val p = sp(ctx)
-        val today = OaTime.dateKey()
-        val e = p.edit()
-        p.all.keys.filter { it.startsWith("pin:$today:") }.forEach { e.remove(it) }
-        e.commit()
-    }
 }
 
 /** 执行记录（oa_checkin_log）。只保留当天：界面只看今天，跨天自动清空。 */

@@ -140,7 +140,7 @@ fun RoomTempQueryScreen(nav: NavHostController) {
 
     // 拉小区这一段结束：拿到列表就弹勾选框，失败（红字）就什么都不做，按钮已解锁
     LaunchedEffect(snap.running, snap.picker, snap.error) {
-        if (pendingPick && !snap.running) {
+        if (pendingPick && !snap.running && !snap.error) {
             if (snap.picker.isNotEmpty()) {
                 if (favPickOnly) {
                     // 关注态：只把关注卡片所在的小区勾上，直接开查，不再弹勾选框
@@ -202,23 +202,23 @@ fun RoomTempQueryScreen(nav: NavHostController) {
             val u = withContext(Dispatchers.IO) {
                 runCatching { db.userInfoDao().getByCardNo(no) }.getOrNull()
             }
-            var community = u?.community.orEmpty().trim()
-            var building = u?.building.orEmpty().trim()
+            var targetComm = u?.community.orEmpty().trim()
+            var targetBld = u?.building.orEmpty().trim()
 
             // 用户信息里没有这张卡（或整表还没导入这个小区）时，退一步从室温记录的地址里拆楼号
-            if (community.isEmpty() || building.isEmpty()) {
-                community = r.community.trim()
+            if (targetComm.isEmpty() || targetBld.isEmpty()) {
+                targetComm = r.community.trim()
                 val buildings = withContext(Dispatchers.IO) {
-                    runCatching { db.userInfoDao().getBuildings(community) }.getOrDefault(emptyList())
+                    runCatching { db.userInfoDao().getBuildings(targetComm) }.getOrDefault(emptyList())
                 }
                 if (buildings.isEmpty()) {
-                    Toast.makeText(ctx, "本地用户信息里还没有「$community」，先导入该小区再跳转", Toast.LENGTH_LONG).show()
+                    Toast.makeText(ctx, "本地用户信息里还没有「$targetComm」，先导入该小区再跳转", Toast.LENGTH_LONG).show()
                     return@launch
                 }
-                val want = parseBuildingNo(community, r.address)
-                building = buildings.firstOrNull { buildingNo(it) == want }.orEmpty()
-                if (building.isEmpty()) {
-                    Toast.makeText(ctx, "大楼名称对不上：$community $want", Toast.LENGTH_SHORT).show()
+                val want = parseBuildingNo(targetComm, r.address)
+                targetBld = buildings.firstOrNull { buildingNo(it) == want }.orEmpty()
+                if (targetBld.isEmpty()) {
+                    Toast.makeText(ctx, "大楼名称对不上：$targetComm $want", Toast.LENGTH_SHORT).show()
                     return@launch
                 }
             }
@@ -228,7 +228,7 @@ fun RoomTempQueryScreen(nav: NavHostController) {
                 returnOffset = listState.firstVisibleItemScrollOffset
             }
             nav.navigate(
-                "matrix?c=${Uri.encode(community)}&b=${Uri.encode(building)}&f=${Uri.encode(no)}"
+                "matrix?c=${Uri.encode(targetComm)}&b=${Uri.encode(targetBld)}&f=${Uri.encode(no)}"
             )
         }
     }
@@ -317,6 +317,12 @@ fun RoomTempQueryScreen(nav: NavHostController) {
                         Spacer(Modifier.width(6.dp))
                     }
                     Text(if (busy) "更新中…" else "更新数据")
+                }
+                if (busy) {
+                    Spacer(Modifier.width(10.dp))
+                    OutlinedButton(onClick = { RoomTempQueryRunner.stop() }) {
+                        Text("停止", fontSize = 13.sp)
+                    }
                 }
                 Spacer(Modifier.width(10.dp))
                 if (rows.isNotEmpty()) {

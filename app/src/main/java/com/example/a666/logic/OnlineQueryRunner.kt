@@ -25,6 +25,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.sync.withLock
 import androidx.room.withTransaction
 import java.util.Collections
 import java.util.concurrent.atomic.AtomicInteger
@@ -36,6 +38,8 @@ import java.util.concurrent.atomic.AtomicInteger
  * 再次进入页面时订阅同一份日志与统计，接着看到最新进度。
  */
 object OnlineQueryRunner {
+
+    @Volatile private var lastPrefs: PrefsManager? = null
 
     /** 并行数默认值（可在「设置 → 在线查询并行数」里改，范围见下面两个常量） */
     const val DEFAULT_CONCURRENCY = 32
@@ -210,13 +214,14 @@ object OnlineQueryRunner {
         resume: Boolean,
         buildings: Set<String> = emptySet(),
         clearBefore: Boolean = true
-    ) {
-        if (_running.value) return
+    ): Boolean {
+        if (_running.value) return false
         val tk = token.trim()
-        if (tk.isBlank()) return
+        if (tk.isBlank()) return false
         // 原子占闸：两路同时点进来只有一路能继续（见 startGate 上的说明）
-        if (!startGate.compareAndSet(false, true)) return
+        if (!startGate.compareAndSet(false, true)) return false
 
+        lastPrefs = prefs
         try {
             prefs.token = tk
             prefs.updateString("token", tk)
@@ -251,11 +256,13 @@ object OnlineQueryRunner {
                     BatchScope(communities, buildings), clearBefore, prefs
                 )
             }
+            return true
         } catch (e: Exception) {
             // 起批失败（配置写盘 / 库打不开）：把闸放开，别让后面再也点不动「查询」
             startGate.set(false)
             _running.value = false
             append("启动查询失败：${e.message}", LogKind.ERROR)
+            return false
         }
     }
 
@@ -281,8 +288,8 @@ object OnlineQueryRunner {
         // 提前把 _running 置 false 会让界面以为已经空闲，此时再点「查询」会被还握在手里的
         // startGate 静默拒掉（点了没反应）。统一让 finally 收尾，_running=false 时闸一定已放开。
         _paused.value = false
-        prefs?.updateQueryBatchOpen(false)
-        prefs?.updateQueryTokenInvalid(false)
+        (prefs ?: lastPrefs)?.updateQueryBatchOpen(false)
+        (prefs ?: lastPrefs)?.updateQueryTokenInvalid(false)
         append("已手动停止", LogKind.ERROR)
         runCatching { publishLogs() }
     }
@@ -358,6 +365,7 @@ object OnlineQueryRunner {
         var stopped = false
         // 卡顿看门狗协程（批结束时取消）
         var watchJob: Job? = null
+        var dbWriterJob: Job? = null
         /** 本批开始前已完成户数（继续查询的基数），算速度时要扣掉 */
         var baseDone = 0
 
@@ -412,18 +420,42 @@ object OnlineQueryRunner {
         // 否则点「停止」时正在缓冲区里、还没到 300 条的那些结果会整批丢掉）
         val rowBuf = ArrayList<PendingResult>(DB_BATCH)
         val rowLock = Any()
+        val flushMutex = kotlinx.coroutines.sync.Mutex()
+        var lastFlushAt = SystemClock.elapsedRealtime()
 
         suspend fun flush(force: Boolean = false) {
-            val batch = synchronized(rowLock) {
-                if (rowBuf.isEmpty() || (!force && rowBuf.size < DB_BATCH)) null
-                else ArrayList(rowBuf).also { rowBuf.clear() }
-            } ?: return
-            // 结果直接改写 user_info.season + q_*（v23 起 query_result 已并入 user_info），
-            // 一批一次事务，逐户 UPDATE：状态码 / 本季位 / 备注 / 面积一次落定。
-            db.withTransaction {
-                val dao = db.userInfoDao()
-                for (p in batch) {
-                    dao.writeResult(p.cardNo, p.code, p.note, p.buildArea, p.heatArea, p.receivable, p.at)
+            flushMutex.withLock {
+                val batch = synchronized(rowLock) {
+                    if (rowBuf.isEmpty() || (!force && rowBuf.size < DB_BATCH)) null
+                    else ArrayList(rowBuf).also { rowBuf.clear() }
+                } ?: return@withLock
+                // 哈希定位与字段加密放在数据库事务外，缩短事务持锁时间；写失败时整批放回缓冲区头部防丢
+                val prepared = batch.map {
+                    RawResultWrite(
+                        hCard = Sec.loc(it.cardNo),
+                        code = it.code,
+                        bit = SeasonStack.bitOfCode(it.code).toString(),
+                        cNote = Sec.enc(it.note),
+                        buildArea = it.buildArea,
+                        heatArea = it.heatArea,
+                        receivable = it.receivable,
+                        at = it.at
+                    )
+                }
+                try {
+                    db.withTransaction {
+                        val dao = db.userInfoDao()
+                        for (r in prepared) {
+                            dao.writeResultRaw(
+                                r.hCard, r.code, r.bit, r.cNote,
+                                r.buildArea, r.heatArea, r.receivable, r.at
+                            )
+                        }
+                    }
+                    synchronized(rowLock) { lastFlushAt = SystemClock.elapsedRealtime() }
+                } catch (t: Throwable) {
+                    synchronized(rowLock) { rowBuf.addAll(0, batch) }
+                    throw t
                 }
             }
         }
@@ -529,7 +561,6 @@ object OnlineQueryRunner {
                 if (r.isOwed) owed.incrementAndGet() else paid.incrementAndGet()
                 if (countDone) done.incrementAndGet()
                 refresh()
-                flush()
             }
 
             /** 记一条「禁止缴费」：查不出欠缴状态，但同样入表，备注里写明原因 */
@@ -548,7 +579,27 @@ object OnlineQueryRunner {
                 blockedCount.incrementAndGet()
                 if (countDone) done.incrementAndGet()
                 refresh()
-                flush()
+            }
+
+            // 写库与网络并发解耦：worker 只往缓冲入队，独立写库协程攒批或最多 1.5 秒落库一次
+            dbWriterJob = scope.launch(Dispatchers.IO) {
+                while (isActive) {
+                    delay(150)
+                    val nowMs = SystemClock.elapsedRealtime()
+                    val should = synchronized(rowLock) {
+                        rowBuf.isNotEmpty() && (rowBuf.size >= DB_BATCH || nowMs - lastFlushAt >= 1500L)
+                    }
+                    if (should) {
+                        try {
+                            flush(force = false)
+                        } catch (ce: kotlinx.coroutines.CancellationException) {
+                            throw ce
+                        } catch (t: Throwable) {
+                            append("结果落库暂时受阻，稍后自动重试：${t.message ?: t.javaClass.simpleName}", LogKind.HINT)
+                            delay(800)
+                        }
+                    }
+                }
             }
 
             /**
@@ -599,15 +650,17 @@ object OnlineQueryRunner {
                             // 每户只做一次 volatile 读；值真变了才写回去并调名额、打日志。
                             // 原来是无条件 getAndSet（原子读改写），88 户/秒时每秒近百次没必要的写屏障。
                             val t = dynamicConcurrency.get()
-                            if (t != announced.get()) {
-                                announced.set(t)
+                            if (announced.getAndSet(t) != t) {
                                 permits.resize(t)
                                 append("并发数已调整为 $t 路，正在按新并发继续", LogKind.HINT)
                             }
-                            val i = nextIndex.getAndIncrement()
-                            if (i >= queueCards.size) break
-                            // 挂起等名额；暂停 / 停止时立刻返回 false，不再傻等
+                            // 先拿并发名额再取任务号：暂停/停止未拿到名额直接退出，不吞掉户号造成漏查
                             if (!permits.acquire { stopped || pauseRequested }) break
+                            val i = nextIndex.getAndIncrement()
+                            if (i >= queueCards.size) {
+                                permits.release()
+                                break
+                            }
                             try {
                                 // 真要发请求了：记下正在查哪一户（不带结果）
                                 val cardNo = queueCards[i]
@@ -777,10 +830,16 @@ object OnlineQueryRunner {
             append("批量查询中断：${e.message}", LogKind.ERROR)
         } finally {
             watchJob?.cancel()
+            if (stopRequested) {
+                runCatching { prefs.updateQueryBatchOpen(false); prefs.updateQueryTokenInvalid(false) }
+            }
             // 停止 / 出错 / 协程被取消时，缓冲区里可能还有不到 300 条结果没落库：
             // 取消态下 Room 的挂起调用会立刻抛 CancellationException，所以挪到 NonCancellable 里写
             runCatching {
-                withContext(NonCancellable) { flush(force = true) }
+                withContext(NonCancellable) {
+                    runCatching { dbWriterJob?.cancelAndJoin() }
+                    flush(force = true)
+                }
             }
             statsFlusher?.cancel()
             statsFlusher = null
@@ -818,6 +877,17 @@ object OnlineQueryRunner {
      * 待落库的一户查询结果。
      * v23 起不再有 `query_result` 表：状态码 / 备注 / 面积直接写进 `user_info`（season + q_*）。
      */
+    private data class RawResultWrite(
+        val hCard: String,
+        val code: String,
+        val bit: String,
+        val cNote: String,
+        val buildArea: Double,
+        val heatArea: Double,
+        val receivable: Double,
+        val at: Long
+    )
+
     private data class PendingResult(
         val cardNo: String,
         val code: String,
@@ -853,22 +923,22 @@ object OnlineQueryRunner {
 
         /** 待查户：直接按范围在 SQL 层取，不把整张用户表读进内存 */
         suspend fun loadUsers(db: AppDatabase): List<UserInfoEntity> = when {
-            buildingScoped && communities.size == 1 ->
+            wholeDb -> db.userInfoDao().getAll()
+            buildingScoped && communities.isNotEmpty() ->
                 db.userInfoDao().getByCommunitiesAndBuildings(communities.toList(), buildings.toList())
-            !wholeDb -> db.userInfoDao().getByCommunities(communities.toList())
-            else -> db.userInfoDao().getAll()
+            buildingScoped -> db.userInfoDao().getByBuildingsOnly(buildings.toList())
+            else -> db.userInfoDao().getByCommunities(communities.toList())
         }
 
-        /** 全新一批：只清本次范围内的本季结果（状态码回「未查询」+ 清掉 q_*），别的小区结果留着 */
+        /** 全新一批：只清本次范围内的本季结果（状态码回「未查询」+ 清掉 q_*），范围口径与 loadUsers 严格一致 */
         suspend fun clearResults(db: AppDatabase) {
             val d = db.userInfoDao()
             when {
                 wholeDb -> d.clearResultsAllRaw()
-                buildingScoped -> d.clearResultsInBldsRaw(
-                    Sec.locList(communities.toList()).filter { it.isNotEmpty() },
-                    Sec.locList(buildings.toList()).filter { it.isNotEmpty() }
-                )
-                else -> d.clearResultsInCommsRaw(Sec.locList(communities.toList()).filter { it.isNotEmpty() })
+                buildingScoped && communities.isNotEmpty() ->
+                    d.clearResultsInCommBldPairs(communities.toList(), buildings.toList())
+                buildingScoped -> d.clearResultsInBldsOnly(buildings.toList())
+                else -> d.clearResultsInCommsFiltered(communities.toList())
             }
         }
 

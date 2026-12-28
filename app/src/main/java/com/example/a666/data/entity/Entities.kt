@@ -91,10 +91,6 @@ data class UserInfoEntity(
     @Ignore private var pCard: String? = null
     @Ignore private var pRoomId: String? = null
     @Ignore private var pNote: String? = null
-    @Ignore private var pCurStatus: String? = null
-    @Ignore private var pCurPayDate: String? = null
-    @Ignore private var pLastStatus: String? = null
-    @Ignore private var pLastPayDate: String? = null
     @Ignore private var pQNote: String? = null
 
     val community: String get() = pComm ?: Sec.dec(cComm).also { pComm = it }

@@ -72,6 +72,7 @@ object ScriptStore {
 
     fun delete(ctx: Context, id: Long) {
         save(ctx, scripts.value.filterNot { it.id == id })
+        ScriptScheduler.cancel(ctx, id)
     }
 
     fun nextId(): Long = (scripts.value.maxOfOrNull { it.id } ?: 0L) + 1

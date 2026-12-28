@@ -51,10 +51,4 @@ object OaSigns {
         return out
     }
 
-    /**
-     * 本时段窗口里是否已经有打卡记录；命中返回最早那条的时间文本（HH:mm:ss）。
-     * 返回非空即代表「这个时段的卡已经打过了」。
-     */
-    fun hitInWindow(status: JSONObject, startMs: Long, endMs: Long): String? =
-        hitsInWindow(status, startMs, endMs).firstOrNull()
 }

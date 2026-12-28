@@ -67,12 +67,4 @@ object KeepAliveConfig {
     /** 两个「高代价」开关任一打开，就需要常驻服务；都关掉时调用方应该把它停掉 */
     fun persistNeeded(ctx: Context) = wakeLock(ctx) || silentAudio(ctx)
 
-    /** 五组开关里已打开的数量，向导页顶部进度用 */
-    fun readiness(ctx: Context): Pair<Int, Int> {
-        val on = listOf(
-            alarmClock(ctx), checkJob(ctx), holdWindow(ctx),
-            acc(ctx), notifyListener(ctx), wakeLock(ctx), silentAudio(ctx)
-        ).count { it }
-        return on to 7
-    }
 }

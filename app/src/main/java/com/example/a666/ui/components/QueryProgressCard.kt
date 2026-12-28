@@ -72,7 +72,7 @@ fun QueryProgressContent(
             )
         }
         LinearProgressIndicator(
-            progress = stats.percent,
+            progress = { stats.percent },
             modifier = Modifier.fillMaxWidth().height(3.dp),
             color = c.ok,
             trackColor = MaterialTheme.colorScheme.surfaceVariant

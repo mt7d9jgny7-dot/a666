@@ -114,7 +114,7 @@ class ExcelImporter(private val db: AppDatabase) {
 
             // 新表里已经消失的卡号：连行一起删掉（原来靠「先删整小区再插」达到同样效果）
             val gone = old.mapNotNull { o -> o.hCard.takeIf { it.isNotEmpty() && it !in seen } }
-            if (gone.isNotEmpty()) dao.deleteCardsRaw(gone)
+            if (gone.isNotEmpty()) dao.deleteByCardHashes(gone)
         }
 
         if (userCount == 0) warnings.add("勾选的小区里没有解析到有效用户信息，请检查表头")
@@ -194,7 +194,7 @@ class ExcelImporter(private val db: AppDatabase) {
             dao.setSeasonBit(present.toList(), fromTop, '1')
             dao.setSeasonBit(absent, fromTop, '0')
             if (fromTop == 1) {
-                for ((k, v) in ledger) dao.setLastLedger(k, v.first, v.second)
+                dao.setLastLedgerMany(ledger.map { Triple(it.key, it.value.first, it.value.second) })
             }
             // 用暖口径变了：物化统计作废，下次打开大楼 / 用暖率时重算
             db.warmStatDao().clearAll()

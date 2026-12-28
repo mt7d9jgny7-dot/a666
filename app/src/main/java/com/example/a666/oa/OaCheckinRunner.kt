@@ -42,12 +42,6 @@ object OaCheckinRunner {
     private const val VERIFY_TRIES = 5
     private const val VERIFY_GAP_MS = 2_000L
 
-    /**
-     * 自动打卡的时间窗是闭区间 [时段开始, 时段结束]，早一秒、晚一秒都不打。
-     * 这里不留任何提前容差：口径就是「必须在规定时段内」。
-     */
-    const val EARLY_GRACE_MS = 0L
-
     /** 单次尝试的结果 */
     private class Try(
         val ok: Boolean,
@@ -93,6 +87,13 @@ object OaCheckinRunner {
         /** >0 时给这一轮加个总时长上限（JobScheduler 补跑用：job 本身不能跑太久） */
         budgetMs: Long = 0L
     ): OaRunResult {
+        if (!com.example.a666.license.AccessPolicy.allows(
+                com.example.a666.license.LicenseStore.currentLevel(),
+                com.example.a666.license.LicenseFeature.LAB_OA
+            )
+        ) {
+            return OaRunResult(false, "当前授权不可用此功能", "NO_LEVEL", "")
+        }
         val gate = gateFor(ctx, windowIndex, manual)
         if (!gate.tryLock()) return OaRunResult(false, "本时段已有一次执行在进行，本次跳过", "BUSY", "")
         return try {
@@ -184,7 +185,7 @@ object OaCheckinRunner {
             val windowStart = if (!manual && windowIndex in windows.indices) {
                 OaTime.start(OaTime.today(), windows[windowIndex])
             } else 0L
-            if (!manual && windowIndex in windows.indices && now < windowStart - EARLY_GRACE_MS) {
+            if (!manual && windowIndex in windows.indices && now < windowStart) {
                 return@withContext failWith(account.id, "还没到本时段窗口", "EARLY")
             }
 
@@ -204,6 +205,7 @@ object OaCheckinRunner {
             var attempt = 0
             var lastMsg = "打卡失败"
             var lastCode = ""
+            var hardFailStreak = 0
 
             while (true) {
                 attempt++
@@ -304,6 +306,7 @@ object OaCheckinRunner {
                 val t = try {
                     attemptOnce()
                 } catch (e: Throwable) {
+                    if (e is kotlinx.coroutines.CancellationException) throw e
                     Try(false, "EXCEPTION", e.message ?: e.javaClass.simpleName)
                 }
 
@@ -352,14 +355,36 @@ object OaCheckinRunner {
                     return@withContext OaRunResult(false, t.msg, t.code, t.msg)
                 }
 
-                if (System.currentTimeMillis() + RETRY_DELAY_MS > deadline) {
+                // 成员 ID 缺失是结构性异常，重试到窗口结束也拿不到，立刻交还上层提示用户
+                if (t.code == "NO_MEMBER") {
+                    return@withContext OaRunResult(false, "成员信息异常，已停止本轮：$lastMsg", t.code, t.msg)
+                }
+
+                // 会话 401 / 网络异常做有限次数重试与指数退避，避免死会话每 5 秒空转到窗口结束
+                if (t.code == "SESSION" || t.code == "EXCEPTION") {
+                    hardFailStreak++
+                    if (hardFailStreak >= 8) {
+                        return@withContext OaRunResult(
+                            false,
+                            "连续多次认证/网络失败，本轮先停交由下轮核对（共试 $attempt 次）：$lastMsg",
+                            lastCode, lastMsg
+                        )
+                    }
+                } else {
+                    hardFailStreak = 0
+                }
+
+                val waitMs = if (t.code == "SESSION" && hardFailStreak > 1) {
+                    minOf(30_000L, RETRY_DELAY_MS * (1L shl (hardFailStreak - 1).coerceIn(0, 3)))
+                } else RETRY_DELAY_MS
+                if (System.currentTimeMillis() + waitMs > deadline) {
                     return@withContext OaRunResult(
                         false,
                         "重试到时间窗结束仍未成功（共试 $attempt 次）：$lastMsg",
                         lastCode, lastMsg
                     )
                 }
-                delay(RETRY_DELAY_MS)
+                delay(waitMs)
             }
             // 循环里所有分支都带 return，走不到这里；写上只是为了让 when/while 有返回值
             error("unreachable")

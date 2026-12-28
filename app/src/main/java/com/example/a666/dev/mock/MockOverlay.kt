@@ -42,7 +42,6 @@ object MockOverlay {
     private val handler = Handler(Looper.getMainLooper())
     private var repeat: Runnable? = null
 
-    val showing: Boolean get() = root != null
 
     fun canDraw(ctx: Context): Boolean =
         Settings.canDrawOverlays(ctx)
@@ -194,7 +193,7 @@ object MockOverlay {
         return true
     }
 
-    fun hide(ctx: Context) {
+    fun hide() {
         stopRepeat()
         val r = root ?: return
         runCatching { wm?.removeView(r) }

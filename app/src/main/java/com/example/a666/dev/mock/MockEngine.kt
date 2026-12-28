@@ -1,3 +1,4 @@
+@file:Suppress("DEPRECATION")
 package com.example.a666.dev.mock
 
 import android.Manifest
@@ -70,6 +71,8 @@ data class ProbeRow(
  * 否则 setTestProviderLocation 会抛 SecurityException —— 这里全部 runCatching，
  * 出错写进 lastError，界面上的黄条会告诉用户去授权。
  */
+@Suppress("DEPRECATION")
+@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 object MockEngine {
 
     val running = MutableStateFlow(false)

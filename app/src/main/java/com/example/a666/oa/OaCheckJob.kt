@@ -33,7 +33,11 @@ object OaCheckJob {
     fun schedule(ctx: Context) {
         runCatching {
             val jm = ctx.getSystemService(JobScheduler::class.java) ?: return
-            if (!OaPrefs.enabled(ctx) || !OaDeviceCode.allowed(ctx) || !KeepAliveConfig.checkJob(ctx)) {
+            val levelOk = com.example.a666.license.AccessPolicy.allows(
+                com.example.a666.license.LicenseStore.currentLevel(),
+                com.example.a666.license.LicenseFeature.LAB_OA
+            )
+            if (!OaPrefs.enabled(ctx) || !OaDeviceCode.allowed(ctx) || !KeepAliveConfig.checkJob(ctx) || !levelOk) {
                 jm.cancel(JOB_ID)
                 return
             }
@@ -66,7 +70,7 @@ object OaCheckJob {
             val start = OaTime.start(today, w)
             // 窗口还没开始就不是「漏打」：这一层原来只挡了「窗口已结束」，结果 15 分钟核对
             // 会在上午就把下午、晚上的时段提前打掉（OA 对提前打卡是放行的）。
-            if (now < start - OaCheckinRunner.EARLY_GRACE_MS) continue
+            if (now < start) continue
             val end = OaTime.end(today, w)
             if (now > end) continue                         // 窗口已结束，窗口外不打卡
             if (OaLogStore.hasSuccessToday(ctx, w.index)) continue
@@ -86,26 +90,37 @@ object OaCheckJob {
 
 class OaCheckJobService : JobService() {
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var jobScope: CoroutineScope? = null
 
     override fun onStartJob(params: JobParameters?): Boolean {
-        val allowed = runCatching { OaDeviceCode.allowed(this) }.getOrDefault(false)
-        if (!allowed || !OaPrefs.enabled(this) || !KeepAliveConfig.checkJob(this)) {
-            jobFinished(params, false)
+        val allowed = runCatching {
+            OaDeviceCode.allowed(this) && OaPrefs.enabled(this) && KeepAliveConfig.checkJob(this) &&
+                com.example.a666.license.AccessPolicy.allows(
+                    com.example.a666.license.LicenseStore.currentLevel(),
+                    com.example.a666.license.LicenseFeature.LAB_OA
+                )
+        }.getOrDefault(false)
+        if (!allowed) {
+            OaCheckJob.cancel(this)
             return false
         }
-        scope.launch {
-            runCatching { OaCheckJob.fillFirstMissing(this@OaCheckJobService) }
-            withContext(Dispatchers.Main) { jobFinished(params, false) }
-            scope.cancel()
+        // JobService 实例可能被系统复用：每次 onStartJob 新建独立作用域，避免复用已取消的旧 scope
+        val js = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        jobScope = js
+        js.launch {
+            try {
+                runCatching { OaCheckJob.fillFirstMissing(this@OaCheckJobService) }
+            } finally {
+                jobFinished(params, false)
+                js.cancel()
+            }
         }
-        // 返回 true 表示还在干活，收工后自己调 jobFinished
         return true
     }
 
     override fun onStopJob(params: JobParameters?): Boolean {
-        scope.cancel()
-        // 被系统叫停的话下一轮还会来，不用重排
+        jobScope?.cancel()
+        jobScope = null
         return false
     }
 }

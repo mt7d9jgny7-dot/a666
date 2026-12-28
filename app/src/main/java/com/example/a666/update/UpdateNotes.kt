@@ -42,6 +42,8 @@ object UpdateNotes {
 
     /** `- [AE532891] 文案`；标记后面没写文案的行当作空行处理 */
     private val TAGGED = Regex("""^\s*[-*+]?\s*\[([0-9A-Fa-f]{8})\]\s*(.*)$""")
+    /** 任意位置的 8 位十六进制标记：只要含标记语法就走分级过滤，绝不按老版本整段裸放 */
+    private val ANY_TAG = Regex("""\[[0-9A-Fa-f]{8}\]""")
 
     private fun isHeading(line: String): Boolean = line.trimStart().startsWith("#")
 
@@ -55,8 +57,9 @@ object UpdateNotes {
         val raw = body.trim()
         if (raw.isEmpty()) return "- $TAIL"
 
-        // 没有任何标记：老版本的说明，原样显示（只补一句稳定性，避免等级化以后正文消失）
-        if (BY_TAG.keys.none { raw.contains("[${it.uppercase()}]", ignoreCase = true) }) {
+        // 只有完全不含任何 8 位 hex 标记语法才按老版本整段兼容（只补一句稳定性）；
+        // 只要出现了标记语法（哪怕打错一位 hex 导致不认识）就走过滤，避免整段向低级别泄露。
+        if (!ANY_TAG.containsMatchIn(raw)) {
             return if (raw.contains(TAIL)) raw else raw + "\n\n- $TAIL"
         }
 
@@ -86,8 +89,9 @@ object UpdateNotes {
                 val text = m.groupValues[2].trim()
                 val owner = BY_TAG[tag]
                 if (owner == null) {
-                    // 认不出的标记：当作通用条目显示（原文保留），不吞内容
-                    lines += Line(l.trim(), RANK_ALL, true)
+                    // 未识别的 8 位标记：失败关闭，整行隐藏（既不裸漏标记原文，也不向低级别泄露内容）。
+                    // 旧实现会连标记带正文对所有级别显示，打错一位 hex 或新版新增级别都会全量泄露。
+                    lines += Line("", 0, false)
                 } else {
                     lines += Line(if (text.isEmpty()) "" else "- $text", owner.rank, level.rank >= owner.rank)
                 }

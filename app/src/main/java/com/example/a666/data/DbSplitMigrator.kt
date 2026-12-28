@@ -155,8 +155,6 @@ object DbSplitMigrator {
         return if (idx < 0 || isNull(idx)) "" else getString(idx)
     }
 
-    private fun Cursor.txtOrEmpty(name: String): String = txt(name)
-
     private fun Cursor.dbl(name: String): Double {
         val idx = getColumnIndex(name)
         return if (idx < 0 || isNull(idx)) 0.0 else getDouble(idx)

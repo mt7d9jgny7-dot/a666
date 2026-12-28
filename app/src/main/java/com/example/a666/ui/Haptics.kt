@@ -26,6 +26,7 @@ import androidx.compose.runtime.setValue
  * 两道闸门：应用内「触感反馈」开关（默认开）+ 系统「触摸震动」开关（view.isHapticFeedbackEnabled）。
  * 系统关掉就全静，不绕过系统做「安全例外」。
  */
+@Suppress("DEPRECATION")
 object Haptics {
 
     private const val TAG = "Haptics"
@@ -118,7 +119,7 @@ object Haptics {
     private fun systemHapticsOn(): Boolean {
         val c = appContext ?: return false
         return runCatching {
-            Settings.System.getInt(c.contentResolver, Settings.System.HAPTIC_FEEDBACK_ENABLED, 1) == 1
+            Settings.System.getInt(c.contentResolver, "haptic_feedback_enabled", 1) == 1
         }.getOrDefault(true)
     }
 

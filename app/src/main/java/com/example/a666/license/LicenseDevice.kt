@@ -63,6 +63,7 @@ object LicenseDevice {
         fun deviceHash(): String = deviceDigest { key -> values[key].orEmpty() }
     }
 
+    @Suppress("DEPRECATION")
     fun collect(ctx: Context): Profile {
         val screen = runCatching {
             val dm = ctx.resources.displayMetrics

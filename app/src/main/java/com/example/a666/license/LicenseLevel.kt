@@ -7,9 +7,9 @@ package com.example.a666.license
  * 6 级模型：
  *  基础 basic(0)      原有基础业务
  *  标准 standard(1)   账号可见范围内的全网小区 / 室温
- *  专业 pro(2)        全量范围 + 大楼更新
- *  内测 insider(3)    标准 + 实验室 / 用户扫描 / Token 库
- *  开发者 developer(4) 开发者模式、OA 自动打卡
+ *  专业 pro(2)        全量范围 + Token 库 + 大楼更新
+ *  内测 insider(3)    专业 + 实验室（数据库 / 脚本 / 位置模拟）/ 后台运行向导
+ *  开发者 developer(4) 内测全部 + 开发者模式 / OA 自动打卡 / 抓包导入 Token
  *  所有者 owner(5)     开发者全部 + 系统截屏 / 录屏开关
  *
  * 注意：旧 `advanced`（高级）已停用，不再兼容旧 Key。

@@ -11,6 +11,8 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -196,7 +198,7 @@ object QuanwangStationReader {
         val cachedCfg = SystemConfigStore.load(ctx)
         val cfgUsable = SystemConfigStore.fresh(ctx) && cachedCfg != null &&
             systems.all { cachedCfg.hasName(it.name) }
-        val cfgTask = if (cfgUsable) null else async { fetchConfig(ctx, session, systems, onCfg) }
+        val cfgTask = if (cfgUsable) null else async { runCatching { fetchConfig(ctx, session, systems, onCfg) }.getOrElse { e -> if (e is kotlinx.coroutines.CancellationException) throw e; null } }
         val benchTask = async { PumpBench.of(ctx) }
 
         val pumps = java.util.concurrent.ConcurrentHashMap<Card, Pump>()
@@ -264,9 +266,15 @@ object QuanwangStationReader {
             val batchSuspect = batchCards.filter { it.pumpSuspect }
             if (batchSuspect.isNotEmpty()) {
                 pumpJobs += launch {
-                    val (bench, _) = benchTask.await()
-                    if (bench != null) bench.recheck(batchSuspect, pumps, pumpDone, pumpTotal, onPump)
-                    else pumpDone.addAndGet(batchSuspect.size)
+                    try {
+                        val (bench, _) = benchTask.await()
+                        if (bench != null) bench.recheck(batchSuspect, pumps, pumpDone, pumpTotal, onPump)
+                        else pumpDone.addAndGet(batchSuspect.size)
+                    } catch (ce: kotlinx.coroutines.CancellationException) {
+                        throw ce
+                    } catch (t: Throwable) {
+                        pumpDone.addAndGet(batchSuspect.size)
+                    }
                 }
             }
         }
@@ -371,54 +379,64 @@ object QuanwangStationReader {
             onPump: (Int, Int) -> Unit,
         ) {
             total.addAndGet(cards.size)
+            var lastCb = java.lang.System.currentTimeMillis()
             withContext(Dispatchers.Main) { onPump(done.get(), total.get()) }
             gate.withLock {
                 coroutineScope {
                     cards.chunked(PUMP_CONCURRENCY).forEach { chunk ->
                         chunk.map { c ->
                             async {
-                                resolver.resolve(c.title + c.zone, c.zone)?.let { into[c] = it }
+                                runCatching { resolver.resolve(c.title + c.zone, c.zone)?.let { into[c] = it } }
                                 val d = done.incrementAndGet()
-                                withContext(Dispatchers.Main) { onPump(d, total.get()) }
+                                val nowMs = java.lang.System.currentTimeMillis()
+                                if (nowMs - lastCb >= 120L || d >= total.get()) {
+                                    lastCb = nowMs
+                                    withContext(Dispatchers.Main) { onPump(d, total.get()) }
+                                }
                             }
                         }.forEach { it.await() }
                     }
+                    withContext(Dispatchers.Main) { onPump(done.get(), total.get()) }
                 }
             }
         }
 
         /** 8543 取不到的小区 → 一张卡 + 5300 能给的全部信息；返回 (卡片, 其中泵频率来自 5300 的条数) */
         suspend fun fallbackCards(missing: List<System>): Pair<List<Card>, Int> {
-            val fallback = ArrayList<Card>(missing.size)
-            var fromRt = 0
-            for (sys in missing) {
-                val display = sys.display.ifBlank { sys.name }
-                val (title, zone) = splitZone(display)
-                val pump = resolver.resolve(display, zone)
-                val hit = if (sys.name.isBlank()) null else OpengisClient.matchStation(tree, display)
-                val sum = hit?.let { runCatching { OpengisClient.summary(token, it.org, it.id) }.getOrNull() }
-                if (pump?.src == Card.SRC_RT) fromRt++
-                if (hit == null) {
-                    fallback.add(
-                        cardOf(sys, "5300 未登记该小区").let {
-                            if (pump == null) it else it.copy(pump = pump.text, pumpSrc = pump.src)
+            if (missing.isEmpty()) return emptyList<Card>() to 0
+            val sem = kotlinx.coroutines.sync.Semaphore(PUMP_CONCURRENCY)
+            val rows = coroutineScope {
+                missing.map { sys ->
+                    async {
+                        sem.withPermit {
+                            val display = sys.display.ifBlank { sys.name }
+                            val (title, zone) = splitZone(display)
+                            val pump = resolver.resolve(display, zone)
+                            val hit = if (sys.name.isBlank()) null else OpengisClient.matchStation(tree, display)
+                            val sum = hit?.let {
+                                runCatching { OpengisClient.summary(token, it.org, it.id) }.getOrNull()
+                            }
+                            val card = if (hit == null) {
+                                cardOf(sys, "5300 未登记该小区").let {
+                                    if (pump == null) it else it.copy(pump = pump.text, pumpSrc = pump.src)
+                                }
+                            } else {
+                                Card(
+                                    stationCode = sys.stationCode, title = title, zone = zone, dataTime = "",
+                                    values = emptyMap(), source = Card.SRC_RT,
+                                    extra = summaryFields(sum, hit.devices),
+                                    note = "供热运营平台（5300）",
+                                    pump = pump?.text.orEmpty(),
+                                    pumpSrc = pump?.src.orEmpty(),
+                                    sysName = sys.name
+                                )
+                            }
+                            card to (pump?.src == Card.SRC_RT)
                         }
-                    )
-                } else {
-                    fallback.add(
-                        Card(
-                            stationCode = sys.stationCode, title = title, zone = zone, dataTime = "",
-                            values = emptyMap(), source = Card.SRC_RT,
-                            extra = summaryFields(sum, hit.devices),
-                            note = "供热运营平台（5300）",
-                            pump = pump?.text.orEmpty(),
-                            pumpSrc = pump?.src.orEmpty(),
-                            sysName = sys.name
-                        )
-                    )
-                }
+                    }
+                }.awaitAll()
             }
-            return fallback to fromRt
+            return rows.map { it.first } to rows.count { it.second }
         }
 
         companion object {
@@ -461,9 +479,9 @@ object QuanwangStationReader {
         private val token: String,
         private val objids: List<OpengisClient.ObjStation>
     ) {
-        private val setCache = HashMap<String, List<OpengisClient.StationSet>>()
-        private val paramCache = HashMap<String, Map<String, String>>()
-        private val resultCache = HashMap<String, Pump>()
+        private val setCache = java.util.concurrent.ConcurrentHashMap<String, List<OpengisClient.StationSet>>()
+        private val paramCache = java.util.concurrent.ConcurrentHashMap<String, Map<String, String>>()
+        private val resultCache = java.util.concurrent.ConcurrentHashMap<String, Pump>()
 
         fun resolve(display: String, zone: String): Pump? {
             val key = display

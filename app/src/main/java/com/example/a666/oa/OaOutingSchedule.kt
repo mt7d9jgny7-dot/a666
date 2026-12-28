@@ -22,6 +22,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.launch
 import java.time.LocalDate
 import java.time.LocalTime
@@ -306,8 +307,7 @@ object OaOutingScheduler {
                     // 第二道保险：填报窗口结束前 2 分钟核对，还没上报就当场补一次
                     val end = parseHm(p.fillEnd)?.let { OaTime.at(OaTime.today(), it.hour, it.minute) }
                     val checkAt = end?.minus(OaAlarmScheduler.CHECK_LEAD_MS)
-                    val fired = OaOutingRunStore.isFired(ctx, OaTime.dateKey(), t.slot, index)
-                    if (!fired && checkAt != null && end != null &&
+                    if (checkAt != null &&
                         checkAt > now + 20_000L && checkAt < end
                     ) {
                         scheduleCheck(ctx, t.slot, index, checkAt, false)
@@ -460,6 +460,7 @@ class OaOutingService : Service() {
 
     companion object {
         private const val CH = "a666_oa_outing"
+        private val runMutex = kotlinx.coroutines.sync.Mutex()
         private const val NID = 7800
         fun intent(
             ctx: Context, slot: Int, index: Int, plannedAt: Long = 0L,
@@ -474,9 +475,8 @@ class OaOutingService : Service() {
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private var wake: PowerManager.WakeLock? = null
-    // 预热与主闹钟可能先后 start 同一个 Service，只跑一条流程
-    private val busy = java.util.concurrent.atomic.AtomicBoolean(false)
+    /** 本实例当前在执行（含排队等待写锁）的外出单任务数；归零才统一退前台并 stopSelf */
+    private val activeCount = java.util.concurrent.atomic.AtomicInteger(0)
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -492,99 +492,108 @@ class OaOutingService : Service() {
                 NotificationChannel(CH, "OA 自动报外出单", NotificationManager.IMPORTANCE_LOW)
             )
         }
-        val nid = NID + slot.coerceIn(0, 9) * 10 + index.coerceIn(0, 9)
-        // 由 startForegroundService 拉起：先进入前台再校验，避免提前 stopSelf 触发前台超时异常。
-        startForeground(
-            nid,
-            NotificationCompat.Builder(this, CH)
-                .setSmallIcon(android.R.drawable.stat_notify_sync)
-                .setContentTitle("OA 自动报外出单")
-                .setContentText(
-                    when {
-                        check -> "兜底核对，未上报就当场补"
-                        warm -> "预热中，到点立即提交"
-                        else -> "准备执行…"
-                    }
-                )
-                .setOngoing(true)
-                .setSilent(true)
-                .build()
-        )
-
-        if (!busy.compareAndSet(false, true)) return START_NOT_STICKY
-        wake = acquireWake(warm, plannedAt)
-
-        val t = if (slot in 1..OaOutingTemplateStore.SLOTS) OaOutingTemplateStore.load(this, slot) else null
-        val p = t?.period(index)
-        if (t == null || p == null || index !in 0..1 || !t.active ||
-            !OaOutingPrefs.enabled(this) || !OaDeviceCode.allowed(this) ||
-            !AccessPolicy.allows(LicenseStore.currentLevel(), LicenseFeature.LAB_OA)
-        ) {
-            release(nid)
-            return START_NOT_STICKY
-        }
-
-        // 第二道保险：填报窗口结束前 2 分钟核对。已上报成功就不动；
-        // 没跑过 → 当场补；跑过但失败了 → 再补一次
-        if (check) {
-            val st = runCatching {
-                OaOutingRunStore.state(this, OaTime.dateKey(), slot, index)
-            }.getOrNull()
-            if (st?.ok == true) {
-                runCatching { OaOutingScheduler.scheduleAll(this) }
-                release(nid)
-                return START_NOT_STICKY
-            }
-        }
-
+        // 统一使用固定前台通知 ID，配合 activeCount 归零统一收尾；多任务并发不再互相误删通知或丢单
         runCatching {
-            nm.notify(
-                nid,
+            startForeground(
+                NID,
                 NotificationCompat.Builder(this, CH)
                     .setSmallIcon(android.R.drawable.stat_notify_sync)
-                    .setContentTitle(if (warm) "OA 自动报外出单预热中 · 第${index + 1}段"
-                    else "OA 自动报外出单执行中 · 第${index + 1}段")
+                    .setContentTitle("OA 自动报外出单")
                     .setContentText(
-                        if (warm) "填报 ${p.fillStart}–${p.fillEnd} · 计划 ${OaTime.format(plannedAt)} 提交"
-                        else "填报 ${p.fillStart}–${p.fillEnd} · 外出 ${p.outStart}–${p.outEnd}"
+                        when {
+                            check -> "兜底核对，未上报就当场补"
+                            warm -> "预热中，到点立即提交"
+                            else -> "准备执行…"
+                        }
                     )
                     .setOngoing(true)
                     .setSilent(true)
                     .build()
             )
         }
+        activeCount.incrementAndGet()
 
         scope.launch {
-            if (warm) {
-                // 预热：把会话热好，然后等计划时刻再提交，避免登录耗时把提交推过时段
-                runCatching {
-                    val acc = OaAccountStore.current(this@OaOutingService)
-                    if (acc != null) OaSessionKeeper.session(acc.account, acc.password)
+            val localWake = acquireWake(warm, plannedAt)
+            try {
+                val allowed = slot in 1..OaOutingTemplateStore.SLOTS && index in 0..1 &&
+                    OaOutingPrefs.enabled(this@OaOutingService) && OaDeviceCode.allowed(this@OaOutingService) &&
+                    AccessPolicy.allows(LicenseStore.currentLevel(), LicenseFeature.LAB_OA)
+                if (!allowed) {
+                    runCatching { OaOutingScheduler.scheduleAll(this@OaOutingService) }
+                    return@launch
                 }
-                val waitMs = plannedAt - System.currentTimeMillis()
-                if (waitMs in 1..OaAlarmScheduler.WARM_MAX_LEAD_MS) delay(waitMs)
+                val t = OaOutingTemplateStore.load(this@OaOutingService, slot)
+                val p = t.period(index)
+                if (p == null || !t.active) {
+                    runCatching { OaOutingScheduler.scheduleAll(this@OaOutingService) }
+                    return@launch
+                }
+
+                // ① 预热与等待不占写锁：不同模板段各自热会话、各自等计划时刻，互不拖慢
+                if (warm && !check) {
+                    runCatching {
+                        val acc = OaAccountStore.current(this@OaOutingService)
+                        if (acc != null) OaSessionKeeper.session(acc.account, acc.password)
+                    }
+                    val waitMs = plannedAt - System.currentTimeMillis()
+                    if (waitMs in 1..OaAlarmScheduler.WARM_MAX_LEAD_MS) delay(waitMs)
+                }
+
+                // ② 查重、标记与写单在写锁内串行执行：预热/主闹钟/兜底同到不并发写两份；不同段排队依次提交
+                runMutex.withLock {
+                    if (!OaOutingPrefs.enabled(this@OaOutingService) ||
+                        !AccessPolicy.allows(LicenseStore.currentLevel(), LicenseFeature.LAB_OA)
+                    ) return@withLock
+
+                    if (check) {
+                        val st = runCatching {
+                            OaOutingRunStore.state(this@OaOutingService, OaTime.dateKey(), slot, index)
+                        }.getOrNull()
+                        if (st?.ok == true) {
+                            runCatching { OaOutingScheduler.scheduleAll(this@OaOutingService) }
+                            return@withLock
+                        }
+                        OaOutingRunStore.markFired(this@OaOutingService, OaTime.dateKey(), slot, index)
+                    } else if (!OaOutingRunStore.markFiredOnce(this@OaOutingService, OaTime.dateKey(), slot, index)) {
+                        return@withLock
+                    }
+
+                    // 排队后若锁超时释放，进入真正提交前重新确保 CPU 唤醒
+                    if (localWake != null && !localWake.isHeld) {
+                        runCatching { localWake.acquire(300_000L) }
+                    }
+                    val result = try {
+                        run(t, p)
+                    } catch (ce: kotlinx.coroutines.CancellationException) {
+                        throw ce
+                    } catch (e: Exception) {
+                        OutingRun(false, "第${p.index + 1}段：" + (e.message ?: e.javaClass.simpleName))
+                    }
+                    OaOutingRunStore.recordResult(
+                        this@OaOutingService,
+                        OaTime.dateKey(),
+                        slot,
+                        index,
+                        result.success,
+                        result.message
+                    )
+                    notifyResult(t, p, result)
+                    runCatching { OaOutingScheduler.scheduleAll(this@OaOutingService) }
+                }
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                runCatching { OaOutingScheduler.scheduleAll(this@OaOutingService) }
+            } finally {
+                runCatching { localWake?.takeIf { it.isHeld }?.release() }
+                val left = activeCount.decrementAndGet()
+                if (left <= 0) {
+                    activeCount.set(0)
+                    runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+                    stopSelf()
+                }
             }
-            // 预热、主闹钟、兜底三路都可能到点，只有抢到标记的那一次真正提交；
-            // 兜底那一路是「上一轮失败后的重试」，强制再提交一次
-            if (check) {
-                OaOutingRunStore.markFired(this@OaOutingService, OaTime.dateKey(), slot, index)
-            } else if (!OaOutingRunStore.markFiredOnce(this@OaOutingService, OaTime.dateKey(), slot, index)) {
-                release(nid)
-                return@launch
-            }
-            val result = runCatching { run(t, p) }
-                .getOrElse { OutingRun(false, it.message ?: "执行异常") }
-            OaOutingRunStore.recordResult(
-                this@OaOutingService,
-                OaTime.dateKey(),
-                slot,
-                index,
-                result.success,
-                result.message
-            )
-            notifyResult(t, p, result)
-            runCatching { OaOutingScheduler.scheduleAll(this@OaOutingService) }
-            release(nid)
         }
         return START_NOT_STICKY
     }
@@ -592,7 +601,7 @@ class OaOutingService : Service() {
     private fun acquireWake(warm: Boolean, plannedAt: Long): PowerManager.WakeLock? = runCatching {
         val hold = if (warm && plannedAt > 0) {
             (plannedAt - System.currentTimeMillis()) + 120_000L
-        } else 300_000L
+        } else 600_000L
         getSystemService(PowerManager::class.java)
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "a666:oa-outing")
             .apply {
@@ -600,14 +609,6 @@ class OaOutingService : Service() {
                 acquire(hold.coerceIn(60_000L, 1_200_000L))
             }
     }.getOrNull()
-
-    private fun release(nid: Int) {
-        runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
-        runCatching { getSystemService(NotificationManager::class.java).cancel(nid) }
-        runCatching { wake?.takeIf { it.isHeld }?.release() }
-        wake = null
-        stopSelf()
-    }
 
     private suspend fun run(t: OaOutingTemplate, p: OaOutingTemplate.Period): OutingRun {
         val acc = OaAccountStore.current(this)
@@ -660,8 +661,7 @@ class OaOutingService : Service() {
 
     override fun onDestroy() {
         scope.cancel()
-        runCatching { wake?.takeIf { it.isHeld }?.release() }
-        wake = null
+        activeCount.set(0)
         super.onDestroy()
     }
 }

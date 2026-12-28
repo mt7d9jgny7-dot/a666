@@ -21,13 +21,8 @@ object Fmt {
     private val SHORT_TIME = DateTimeFormatter.ofPattern("MM-dd HH:mm", Locale.CHINA)
     private val CLOCK = DateTimeFormatter.ofPattern("HH:mm:ss", Locale.CHINA)
     private val FULL_TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss", Locale.CHINA)
-    private val CN_DATE = DateTimeFormatter.ofPattern("yyyy年MM月dd日", Locale.CHINA)
-
     /** 抓包文件里的本地时间写法（Charles）：`2026-12-12 17:19:03` → 毫秒，解析不了返回 null */
     private val PARSE_LOCAL_DT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss", Locale.US)
-
-    /** 抓包文件里的 Date 头（RFC 1123，Fiddler）：`Fri, 12 Dec 2026 09:19:03 GMT` */
-    private val PARSE_RFC1123 = DateTimeFormatter.ofPattern("EEE, dd MMM yyyy HH:mm:ss zzz", Locale.US)
 
     /** 38.42% */
     fun percent(v: Double): String = String.format(Locale.US, "%.2f%%", v)
@@ -50,7 +45,6 @@ object Fmt {
     /** 2026-12-13 17:19:03（违规记录等要存库的时间） */
     fun fullTime(millis: Long): String = FULL_TIME.format(local(millis))
 
-
     /** #A1B2C3 */
     fun hex(argb: Int): String = String.format(Locale.US, "#%06X", argb and 0xFFFFFF)
 
@@ -69,7 +63,6 @@ object Fmt {
         LocalDateTime.parse(s, PARSE_LOCAL_DT)
             .atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
     }.getOrNull()
-
 
     private fun local(millis: Long) = Instant.ofEpochMilli(millis).atZone(ZoneId.systemDefault())
 }

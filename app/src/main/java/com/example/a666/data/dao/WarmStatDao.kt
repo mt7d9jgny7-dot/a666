@@ -117,13 +117,14 @@ interface WarmStatDao {
     suspend fun aggregateUnits(): List<UnitAggRow> = aggregateUnitsRaw().map { it.toRow() }
 
     suspend fun aggregateUnitsIn(communities: List<String>): List<UnitAggRow> {
-        val h = Sec.locList(communities).filter { it.isNotEmpty() }
-        return if (h.isEmpty()) emptyList() else aggregateUnitsInRaw(h).map { it.toRow() }
+        val h = Sec.locList(communities).filter { it.isNotEmpty() }.distinct()
+        if (h.isEmpty()) return emptyList()
+        return h.chunked(800).flatMap { part -> aggregateUnitsInRaw(part).map { it.toRow() } }
     }
 
     suspend fun deleteByCommunities(communities: List<String>) {
-        val h = Sec.locList(communities).filter { it.isNotEmpty() }
-        if (h.isNotEmpty()) deleteCommsRaw(h)
+        val h = Sec.locList(communities).filter { it.isNotEmpty() }.distinct()
+        h.chunked(800).forEach { deleteCommsRaw(it) }
     }
 
     suspend fun countCommunity(community: String): Int = countCommunityRaw(Sec.loc(community))

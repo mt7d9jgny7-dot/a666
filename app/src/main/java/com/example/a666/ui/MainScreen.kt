@@ -166,20 +166,36 @@ private fun MainMenuColumn(
                 }
             }
         }
-        if (AccessPolicy.allows(level, LicenseFeature.ROOM_TEMP)) {
-            if (bigFont) {
-                MenuTile("室温查询", "登录平台按小区查", Modifier.fillMaxWidth()) {
-                    nav.navigate("room_temp_query")
-                }
-                MenuTile("全网小区", "全网平衡实时数据", Modifier.fillMaxWidth()) {
-                    nav.navigate("quanwang_stations")
-                }
-            } else {
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    MenuTile("室温查询", "登录平台按小区查", Modifier.weight(1f)) {
+        run {
+            val canRoomTemp = AccessPolicy.allows(level, LicenseFeature.ROOM_TEMP)
+            val canQuanwang = AccessPolicy.allows(level, LicenseFeature.QUANWANG_STATIONS)
+            if (canRoomTemp && canQuanwang) {
+                if (bigFont) {
+                    MenuTile("室温查询", "登录平台按小区查", Modifier.fillMaxWidth()) {
                         nav.navigate("room_temp_query")
                     }
-                    MenuTile("全网小区", "全网平衡实时数据", Modifier.weight(1f)) {
+                    MenuTile("全网小区", "全网平衡实时数据", Modifier.fillMaxWidth()) {
+                        nav.navigate("quanwang_stations")
+                    }
+                } else {
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        MenuTile("室温查询", "登录平台按小区查", Modifier.weight(1f)) {
+                            nav.navigate("room_temp_query")
+                        }
+                        MenuTile("全网小区", "全网平衡实时数据", Modifier.weight(1f)) {
+                            nav.navigate("quanwang_stations")
+                        }
+                    }
+                }
+            } else {
+                // 两项权限独立判断：即便未来级别门槛调整，只满足其中一项也只显示该项
+                if (canRoomTemp) {
+                    MenuTile("室温查询", "登录平台按小区查", Modifier.fillMaxWidth()) {
+                        nav.navigate("room_temp_query")
+                    }
+                }
+                if (canQuanwang) {
+                    MenuTile("全网小区", "全网平衡实时数据", Modifier.fillMaxWidth()) {
                         nav.navigate("quanwang_stations")
                     }
                 }
