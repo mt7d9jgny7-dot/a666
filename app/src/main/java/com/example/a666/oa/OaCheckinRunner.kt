@@ -19,10 +19,11 @@ data class OaRunResult(
  *
  * 1. **窗口**：只在 [OaTime.start, OaTime.end] 闭区间内提交，提前（EARLY）和超窗（LATE）都不打；
  *    手动测试同样只能在某个时段窗口内提交，窗口外点测试只提示、不发送；
- * 2. **一次即止**：本地这一时段已成功 → 直接返回；OA 当日流水里本窗口已有记录 → 直接算成功不提交；
+ * 2. **一次即止**：本地这一时段已成功 → 直接返回；OA 当日流水里本时段**硬边界**内已有记录
+ *    （任意打卡方式，含考勤机/考勤服务器/地址签到）→ 直接算成功不提交；
  *    同一时段还有执行门锁，主闹钟 / 15 分钟核对 / 窗口末核对 / 手动测试不会同时进两条提交；
  * 3. **固定点**：同一时段只用 [OaPinStore] 落盘的「一个围栏 + 一个点」，重试不换围栏、不换点；
- * 4. **提交后回查**：提交完立刻用 getAppUserCheckIn 复查本窗口是否真的多了一条打卡，
+ * 4. **提交后回查**：提交完立刻用 getAppUserCheckIn 复查本时段硬边界内是否真的多了一条打卡，
  *    查到才算成功（记下 OA 的时间）；提交返回成功但没查到 / 提交请求抛任何异常（含超时、5xx）
  *    都按「结果未知」处理：本轮**不再重发**，交给下一轮先查流水再决定，
  *    避免「请求其实已经落库、又被当失败重发」造成同一分钟两条记录；
@@ -150,22 +151,20 @@ object OaCheckinRunner {
                 else -> now
             }
 
-            // 判重/回查用的时间窗：自动打卡是本时段窗口；手动测试取「当前时刻所在的那个窗口」（窗口外上面已拦）
-            val guardStart: Long
-            val guardEnd: Long
-            if (!manual && windowIndex in windows.indices) {
-                guardStart = OaTime.start(OaTime.today(), windows[windowIndex])
-                guardEnd = OaTime.end(OaTime.today(), windows[windowIndex])
-            } else if (manual) {
-                val hit = windows.firstOrNull {
-                    now in OaTime.start(OaTime.today(), it)..OaTime.end(OaTime.today(), it)
-                }
-                guardStart = if (hit != null) OaTime.start(OaTime.today(), hit) else 0L
-                guardEnd = if (hit != null) OaTime.end(OaTime.today(), hit) else 0L
-            } else {
-                guardStart = 0L
-                guardEnd = 0L
+            // 判重/回查用的时间窗：一律取该时段的**硬边界**（06:00–08:29 等），不是收窄后的自定义时段。
+            // 用户在自定义时段外（如 06:50）用考勤机/考勤服务器/OA App 等任意方式打过卡，硬边界内也算已有记录；
+            // 提交时机仍受自定义窗口约束（见上面的 EARLY/LATE 与 deadline）。
+            val dayBase = OaTime.today()
+            val guardWindow: OaWindow? = when {
+                !manual && windowIndex in windows.indices ->
+                    OaWindows.boundOf(windowIndex) ?: windows[windowIndex]
+                manual -> windows.firstOrNull {
+                    now in OaTime.start(dayBase, it)..OaTime.end(dayBase, it)
+                }?.let { OaWindows.boundOf(it.index) ?: it }
+                else -> null
             }
+            val guardStart = guardWindow?.let { OaTime.start(dayBase, it) } ?: 0L
+            val guardEnd = guardWindow?.let { OaTime.end(dayBase, it) } ?: 0L
 
             // 重试截止时间：自动打卡严格到本时段窗口结束（窗口外一律不打）；
             // 手动测试 2 分钟；传了 budgetMs 的再夹一层，保证补跑任务能在系统给的执行窗口内收尾
@@ -261,10 +260,12 @@ object OaCheckinRunner {
                     if (statusCode != "0") {
                         return Try(false, statusCode, "会话/状态失败：${OaClient.errmsg(status)}")
                     }
+                    // 全部打卡条数（含地址、考勤机/考勤服务器等任意方式），供无窗口时判断「是否多了一条」
                     val beforePunches = runCatching { OaSigns.punches(status).size }.getOrDefault(0)
 
-                    // ③ 提交前先查 OA 当天流水：本时段窗口里已经有一条，就说明这个卡打过了
-                    // （可能是另一条触发路径刚打的，也可能是用户自己在 OA 里打的），直接算成功、不再提交。
+                    // ③ 提交前先查 OA 当天流水：本时段**硬边界**内已经有一条（地址打卡、考勤机/考勤服务器等
+                    // 任意打卡方式都算），就说明这个卡打过了（可能是另一条触发路径刚打的，也可能是用户
+                    // 自己在 OA 或考勤机上打的），直接算成功、不再提交。
                     // 这一步必须放在 check_in_able 之前：已经打过卡时 OA 会把 check_in_able 置 0，
                     // 放后面就会被当成「不可打卡」去换点重试，正是重复打卡的来源之一。
                     if (guardEnd > 0L) {
@@ -272,9 +273,10 @@ object OaCheckinRunner {
                             .getOrDefault(emptyList())
                         if (hits.isNotEmpty()) {
                             val extra = if (hits.size > 1) "（共 ${hits.size} 条：${hits.joinToString("/")}）" else ""
+                            val scope = guardWindow?.let { "硬边界（${OaTime.windowText(it)}）内 " }.orEmpty()
                             return Try(
                                 true, "ALREADY",
-                                "本时段 OA 已有打卡（${hits.first()}）$extra，不重复提交",
+                                "本时段${scope}OA 已有打卡（${hits.first()}）$extra，不重复提交",
                                 oaTime = hits.first()
                             )
                         }
@@ -438,8 +440,8 @@ object OaCheckinRunner {
     /**
      * 提交后回查 OA 打卡流水。
      *
-     * - 有窗口（guardEnd > 0）：复查本窗口内是否出现打卡记录，出现即确认；
-     * - 无窗口（手动测试落在时段外）：没有窗口可比，改用「地址打卡条数是否比提交前多一条」判断。
+     * - 有窗口（guardEnd > 0）：复查本时段**硬边界**内是否出现打卡记录（任意打卡方式都算），出现即确认；
+     * - 无窗口（手动测试落在时段外）：没有窗口可比，改用「全部打卡条数是否比提交前多一条」判断。
      * 每次查询都会自动换失效会话，不会影响刚提交的那一次。
      */
     private suspend fun verify(
