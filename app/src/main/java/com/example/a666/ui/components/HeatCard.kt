@@ -132,7 +132,10 @@ fun HeatCard(modifier: Modifier = Modifier) {
 
     Card(
         modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        // 1.9.42：卡片是叠在入口列表之上的一层，给一圈很淡的投影，
+        // 让「卡片浮在上面、内容从底下过」的关系看得出来（2dp 只出柔边，不压黑边缘）。
+        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
     ) {
         // 系统字体放大（老花眼）时，3 列并排会把 9 个指标名挤到互相叠字，
         // 改成「一项一行、名字在左值在右」，横向不再需要争夺宽度。
