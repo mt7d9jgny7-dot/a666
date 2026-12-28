@@ -44,13 +44,22 @@ object OaOuting {
     private const val FORM_TYPE_ID = "2"
     private val TZ: TimeZone = TimeZone.getTimeZone("Asia/Shanghai")
 
-    /** send=false 只到考勤校验为止，会留下一条可删除的待发草稿，不会通知任何人。 */
+    /** send=false 只到考勤校验为止，会留下一张可删除的待发草稿，不会通知任何人；发送只走 send=true。 */
     data class Request(
         val start: String,
         val end: String,
         val reason: String,
         val send: Boolean = false
     )
+
+    /**
+     * 一次调用最终走到了哪一步：
+     * - [NOT_SENT]：确定没有把单据发出去（校验/前置步骤失败，或 coll/send 明确返回 success!=true）；
+     * - [UNKNOWN]：已经发出 coll/send 但没拿到确定结果（网络异常/超时/HTTP 非 2xx/响应解析失败），
+     *   服务端可能已生成单据，调用方不能自动重发，应先核对；
+     * - [OK]：coll/send 返回 success=true。
+     */
+    enum class Outcome { OK, NOT_SENT, UNKNOWN }
 
     data class Result(
         val success: Boolean,
@@ -59,10 +68,17 @@ object OaOuting {
         val summaryId: String = "",
         val formDataId: String = "",
         val hours: String = "",
-        val days: String = ""
+        val days: String = "",
+        val outcome: Outcome = if (success) Outcome.OK else Outcome.NOT_SENT
     )
 
     private class Clean(val start: String, val end: String, val reason: String)
+
+    /** 记录 coll/send 是否已经发出：发出后任何异常都不能当作「未发出」处理。 */
+    private class SendTracker {
+        @Volatile
+        var sending: Boolean = false
+    }
 
     suspend fun submit(session: OaClient.Session, req: Request): Result =
         withContext(Dispatchers.IO) {
@@ -75,14 +91,26 @@ object OaOuting {
             if ((endMs - startMs) / 3_600_000.0 > 31 * 24) {
                 return@withContext Result(false, "时间跨度超过 31 天，请拆成多条")
             }
+            val tracker = SendTracker()
             try {
-                run(session, req, clean)
+                run(session, req, clean, tracker)
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
             } catch (t: Throwable) {
-                Result(false, t.message ?: t.javaClass.simpleName)
+                Result(
+                    false,
+                    t.message ?: t.javaClass.simpleName,
+                    outcome = if (tracker.sending) Outcome.UNKNOWN else Outcome.NOT_SENT
+                )
             }
         }
 
-    private suspend fun run(session: OaClient.Session, req: Request, clean: Clean): Result {
+    private suspend fun run(
+        session: OaClient.Session,
+        req: Request,
+        clean: Clean,
+        tracker: SendTracker
+    ): Result {
         // 0. 当前登录人（申请人 = 自己）
         val me = OaClient.getJson(session, "/seeyon/rest/cmporgnization4M3/currentUser")
         val memberId = me.optString("id").orEmpty()
@@ -168,47 +196,39 @@ object OaOuting {
             ?.optJSONObject("mainData")?.optString("id").orEmpty()
 
         // 4-5. 存草稿 → 联动回填 → 考勤校验（校验不过时按服务端点名的字段补填一次再试）
-        var main = JSONObject()
-        var son = JSONObject()
-        var check: JSONObject? = null
-        var lastError = ""
-        // 字段映射和抓包里的写死 id 完全一致时不必再试老的拼法
-        val modes = if (differsFromLegacy(plan)) listOf(Mode.DYNAMIC, Mode.LEGACY) else listOf(Mode.DYNAMIC)
-        for (mode in modes) {
-            main = mainBody(ctx, mode)
-            son = sonBody(ctx, mode)
-            link(ctx, main, son)
+        val main = mainBody(ctx)
+        val son = sonBody(ctx)
+        link(ctx, main, son)
 
-            val draft = save(ctx, main, son, strict = false)
-            if (draft.id == null) {
-                lastError = "saveOrUpdate（草稿）失败：${draft.error}"
-                continue
-            }
-
-            var current = validateAttendance(ctx)
-            if (OaClient.errcode(current) != "0") {
-                val healed = heal(ctx, main, son, OaClient.errmsg(current))
-                if (healed.isNotEmpty()) {
-                    link(ctx, main, son)
-                    val again = save(ctx, main, son, strict = false)
-                    if (again.id == null) {
-                        lastError = "saveOrUpdate（补填后草稿）失败：${again.error}"
-                        continue
-                    }
-                    current = validateAttendance(ctx)
-                }
-            }
-            if (OaClient.errcode(current) != "0") {
-                lastError = "考勤校验未通过：${OaClient.errmsg(current)}"
-                continue
-            }
-            check = current
-            break
+        val draft = save(ctx, main, son, strict = false)
+        if (draft.id == null) {
+            return Result(
+                false, appendNote("saveOrUpdate（草稿）失败：${draft.error}", ctx),
+                memberName, summaryId, formDataId
+            )
         }
-        val passed = check ?: return Result(
-            false, appendNote(lastError.ifBlank { "上报未完成" }, ctx),
-            memberName, summaryId, formDataId
-        )
+        var current = validateAttendance(ctx)
+        if (OaClient.errcode(current) != "0") {
+            val healed = heal(ctx, main, son, OaClient.errmsg(current))
+            if (healed.isNotEmpty()) {
+                link(ctx, main, son)
+                val again = save(ctx, main, son, strict = false)
+                if (again.id == null) {
+                    return Result(
+                        false, appendNote("saveOrUpdate（补填后草稿）失败：${again.error}", ctx),
+                        memberName, summaryId, formDataId
+                    )
+                }
+                current = validateAttendance(ctx)
+            }
+        }
+        if (OaClient.errcode(current) != "0") {
+            return Result(
+                false, appendNote("考勤校验未通过：${OaClient.errmsg(current)}", ctx),
+                memberName, summaryId, formDataId
+            )
+        }
+        val passed = current
 
         val hours = passed.optString("leaveHour").orEmpty()
         val days = passed.optString("leaveDay").orEmpty()
@@ -327,7 +347,8 @@ object OaOuting {
         // 11. 发送前最后一次保存，contentSaveId 必须用这次的
         saveId = save(ctx, main, son, strict = true).id ?: saveId
 
-        // 12. 真正发送
+        // 12. 真正发送（写请求不自动重试：即使会话失效也不重发，避免一张单提交两次）
+        tracker.sending = true
         val sent = OaClient.postJson(
             session, "/seeyon/rest/coll/send",
             JSONObject().put(
@@ -336,11 +357,14 @@ object OaOuting {
                     put("colMainData", colMainData(summary, formDataId, saveId, formAppid, formView))
                     put("workflow_definition", workflowDefinition(match, token))
                 }.toString()
-            ).toString()
+            ).toString(),
+            retryOnDead = false
         )
         if (sent.optString("success") != "true") {
             return Result(
-                false, "发送失败：$sent", memberName, summaryId, formDataId, hours, days
+                false, appendNote("发送失败：$sent", ctx),
+                memberName, summaryId, formDataId, hours, days,
+                outcome = Outcome.NOT_SENT
             )
         }
 
@@ -360,9 +384,6 @@ object OaOuting {
     }
 
     // ───────────────────── 表单字段定义 ─────────────────────
-
-    /** 载荷用「动态（按表单定义）」还是「写死字段 id」两套拼法，动态失败时退回旧的。 */
-    private enum class Mode { DYNAMIC, LEGACY }
 
     private class Field(
         val id: String,
@@ -486,24 +507,6 @@ object OaOuting {
         "end" to listOf("返回时间", "回归时间", "结束时间")
     )
 
-    private val LEGACY_MAIN = mapOf(
-        "applicant" to "field0005",
-        "start" to "field0002",
-        "end" to "field0003",
-        "reason" to "field0006",
-        "hint" to "field0021",
-        "deptAudit" to "field0010",
-        "leaderAudit" to "field0011"
-    )
-
-    private val LEGACY_SON = mapOf(
-        "seq" to "field0037",
-        "name" to "field0038",
-        "type" to "field0039",
-        "start" to "field0040",
-        "end" to "field0041"
-    )
-
     private fun pick(fields: List<Field>, aliases: List<String>): Field? {
         fields.firstOrNull { f -> aliases.any { it == f.display } }?.let { return it }
         return fields.firstOrNull { f -> f.display.isNotBlank() && aliases.any { f.display.contains(it) } }
@@ -518,11 +521,6 @@ object OaOuting {
         }.toMap()
         return Plan(main, son)
     }
-
-    /** 当天解析出来的映射跟抓包里的写死 id 有出入时，才值得再用老拼法兜一次。 */
-    private fun differsFromLegacy(plan: Plan): Boolean =
-        LEGACY_MAIN.any { (role, id) -> plan.mainId(role) != id } ||
-            LEGACY_SON.any { (role, id) -> plan.sonId(role) != id }
 
     // ───────────────────── 载荷拼装 ─────────────────────
 
@@ -553,10 +551,10 @@ object OaOuting {
             if (withCheckNull) put("checkNull", if (strict) "1" else "0")
         }
 
-    private fun mainBody(ctx: Ctx, mode: Mode): JSONObject {
+    private fun mainBody(ctx: Ctx): JSONObject {
         val main = JSONObject()
         fun put(role: String, value: String) {
-            val id = if (mode == Mode.DYNAMIC) ctx.plan.mainId(role) else LEGACY_MAIN[role]
+            val id = ctx.plan.mainId(role)
             if (id.isNullOrBlank() || ctx.schema.mainById(id) == null) return
             main.put(id, value)
         }
@@ -570,14 +568,14 @@ object OaOuting {
         return main
     }
 
-    private fun sonBody(ctx: Ctx, mode: Mode): JSONObject {
+    private fun sonBody(ctx: Ctx): JSONObject {
         val son = JSONObject().put("id", ctx.schema.rowId)
         fun put(role: String, value: String) {
-            val id = if (mode == Mode.DYNAMIC) ctx.plan.sonId(role) else LEGACY_SON[role]
+            val id = ctx.plan.sonId(role)
             if (id.isNullOrBlank() || ctx.schema.sonById(id) == null) return
             son.put(id, value)
         }
-        val typeField = if (mode == Mode.DYNAMIC) ctx.plan.sonId("type") else LEGACY_SON["type"]
+        val typeField = ctx.plan.sonId("type")
         put("seq", "1")
         put("name", ctx.memberId)
         put("type", ctx.schema.outingType(typeField))

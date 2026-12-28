@@ -135,6 +135,13 @@ object OaAccountStore {
         val row = currentRow(ctx) ?: return@withContext null
         val pass = decode(row.password) ?: return@withContext null
         if (row.account.isBlank() || pass.isEmpty() || row.deviceNo.isBlank()) return@withContext null
+        // 历史版本加密失败时把明文（p: 前缀）写进过库：读到即升级为密文，加密失败不再落明文
+        if (row.password.startsWith(PLAIN_PREFIX)) {
+            runCatching {
+                val enc = TokenCipher.encrypt(pass) ?: return@runCatching
+                ViolationDatabase.get(ctx).oaUserDao().update(row.copy(password = enc))
+            }
+        }
         OaAccount(row.id, row.account.trim(), pass, row.deviceName.trim(), row.deviceNo.trim())
     }
 
@@ -154,7 +161,8 @@ object OaAccountStore {
         val d = deviceNo.trim()
         if (a.isEmpty() || password.isEmpty() || d.isEmpty()) return@withContext 0L
         val dao = runCatching { ViolationDatabase.get(ctx).oaUserDao() }.getOrNull() ?: return@withContext 0L
-        val enc = encode(password)
+        // 加密失败直接放弃保存：绝不退回落明文
+        val enc = encode(password) ?: return@withContext 0L
         val now = System.currentTimeMillis()
         val old = dao.findByAccount(a)
         val id = runCatching {
@@ -187,10 +195,12 @@ object OaAccountStore {
         if (id <= 0L || a.isEmpty() || password.isEmpty() || d.isEmpty()) return@withContext false
         val dao = runCatching { ViolationDatabase.get(ctx).oaUserDao() }.getOrNull() ?: return@withContext false
         val old = runCatching { dao.byId(id) }.getOrNull() ?: return@withContext false
+        // 加密失败直接放弃保存：绝不退回落明文
+        val enc = encode(password) ?: return@withContext false
         runCatching {
             dao.update(
                 old.copy(
-                    account = a, password = encode(password),
+                    account = a, password = enc,
                     deviceName = deviceName.trim(), deviceNo = d, updatedAt = System.currentTimeMillis()
                 )
             )
@@ -216,8 +226,8 @@ object OaAccountStore {
         return row
     }
 
-    private fun encode(password: String): String =
-        TokenCipher.encrypt(password) ?: (PLAIN_PREFIX + password)
+    /** 加密失败返回 null，由调用方放弃保存——绝不把明文密码落到库里。 */
+    private fun encode(password: String): String? = TokenCipher.encrypt(password)
 
     private fun decode(stored: String): String? =
         if (stored.startsWith(PLAIN_PREFIX)) stored.removePrefix(PLAIN_PREFIX)
@@ -365,15 +375,11 @@ object OaPinStore {
 
 /** 执行记录（oa_checkin_log）。只保留当天：界面只看今天，跨天自动清空。 */
 object OaLogStore {
-    suspend fun insert(ctx: Context, log: OaLog) = withContext(Dispatchers.IO) {
-        runCatching { ViolationDatabase.get(ctx).oaCheckinLogDao().insert(toEntity(log)) }
-        Unit
-    }
-
     /**
      * 写一次尝试的结果。唯一索引保证一个时段只有一行：
      * - 这一行已经成功过：后面任何失败/重复成功都不覆盖（成功一次即止，界面与判重都以它为准）；
      * - 这一行还没成功：合并写入，提交时刻取最早那次，地点/OA 时间沿用已有值。
+     * 真正的读改写判断在 DAO 的 @Transaction 方法里完成，并发写入不会把成功刷回失败。
      */
     suspend fun insertAttempt(ctx: Context, log: OaLog) = withContext(Dispatchers.IO) {
         runCatching {
@@ -393,7 +399,7 @@ object OaLogStore {
                 oaTime = log.oaTime.ifBlank { old?.oaTime.orEmpty() },
                 plannedAt = if (log.plannedAt <= 0L && old != null) old.plannedAt else log.plannedAt
             )
-            dao.insert(toEntity(merged))
+            dao.upsertIfNotSuccess(toEntity(merged))
         }
         Unit
     }
@@ -432,10 +438,11 @@ object OaLogStore {
         }.collect { emit(it) }
     }
 
-    /** 这一天这个时段是否已经成功打过：兜底核对据此决定要不要补一次 */
-    suspend fun hasSuccessToday(ctx: Context, windowIndex: Int): Boolean = withContext(Dispatchers.IO) {
+    /** 这一天这个账号这个时段是否已经成功打过：兜底核对据此决定要不要补一次 */
+    suspend fun hasSuccessToday(ctx: Context, accountId: Long, windowIndex: Int): Boolean = withContext(Dispatchers.IO) {
         runCatching {
-            ViolationDatabase.get(ctx).oaCheckinLogDao().successCount(OaTime.dateKey(), windowIndex) > 0
+            ViolationDatabase.get(ctx).oaCheckinLogDao()
+                .successCount(OaTime.dateKey(), windowIndex, accountId) > 0
         }.getOrDefault(false)
     }
 

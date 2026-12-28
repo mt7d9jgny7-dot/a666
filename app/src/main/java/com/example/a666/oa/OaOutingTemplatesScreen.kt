@@ -180,7 +180,7 @@ fun OaOutingTemplatesScreen(nav: NavHostController) {
 
                     HorizontalDivider()
 
-                    // 只排周一至周五
+                    // 只排周一至周五；法定节假日自动跳过
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -196,6 +196,12 @@ fun OaOutingTemplatesScreen(nav: NavHostController) {
                             )
                         }
                     }
+                    Text(
+                        "法定节假日自动跳过（内置 2026–2027 年放假安排）；调休补班日按工作日执行；一天只成功提报一次。",
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.outline,
+                        lineHeight = 16.sp
+                    )
 
                     HorizontalDivider()
 

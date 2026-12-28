@@ -216,54 +216,62 @@ object OaClient {
      * 通用 JSON POST。coll/new、cap4/form 系列、workflow 系列、dee 系列都用它：
      * 和 attApi 共用同一个 Cookie 与 UA，只是路径和载荷不同。
      * 每条都带 cmprnd 随机数 + option.n_a_s=1，与移动端抓包（OA外出.chlz）一致。
+     *
+     * [retryOnDead] 为 false 时不经过 [withSession]：会话失效也不自动换会话重发，
+     * 用于写操作（coll/send）避免一张单被提交两次。
      */
-    suspend fun postJson(session: Session, path: String, body: String): JSONObject =
-        rest(session, "POST", path, body)
+    suspend fun postJson(
+        session: Session,
+        path: String,
+        body: String,
+        retryOnDead: Boolean = true
+    ): JSONObject {
+        val call: suspend () -> JSONObject = { restRaw(session, "POST", path, body) }
+        return if (retryOnDead) withSession(session) { call() } else call()
+    }
 
     suspend fun getJson(session: Session, path: String, query: String = ""): JSONObject =
-        rest(session, "GET", path, "", query)
+        withSession(session) { restRaw(session, "GET", path, "", query) }
 
-    private suspend fun rest(
+    private suspend fun restRaw(
         session: Session,
         method: String,
         path: String,
         body: String,
         query: String = ""
-    ): JSONObject = withSession(session) {
-        withContext(Dispatchers.IO) {
-            val q = buildString {
-                if (query.isNotBlank()) append(query).append('&')
-                append("cmprnd=").append((10_000_000..99_999_999).random())
-                append("&option.n_a_s=1")
-            }
-            val url = if (path.contains('?')) "$BASE$path&$q" else "$BASE$path?$q"
-            val conn = open(url, method).apply {
-                doOutput = method == "POST"
-                connectTimeout = 20_000
-                readTimeout = 60_000
-                setRequestProperty("Cookie", session.cookie)
-                setRequestProperty("Content-Type", "application/json; charset=utf-8")
-                setRequestProperty("Accept", "application/json; charset=utf-8")
-                setRequestProperty("User-Agent", "seeyon-m3/5.0.9")
-                setRequestProperty("accessm3-scheme", "http")
-                setRequestProperty("cmp-plugins", "cmp/faceid/login_hashordes/zxgreadstate")
-            }
-            if (method == "POST") {
-                val bytes = body.toByteArray(Charsets.UTF_8)
-                conn.setFixedLengthStreamingMode(bytes.size)
-                conn.outputStream.use { it.write(bytes) }
-            }
-            val code = conn.responseCode
-            val text = runCatching { readAll(conn) }.getOrDefault("")
-            conn.disconnect()
-            if (code !in 200..299) {
-                if (sessionDeadHttp(code, text)) throw SessionDeadException("HTTP $code（$path）")
-                error("HTTP $code（$path）：${text.take(200)}")
-            }
-            val obj = parseJson(text)
-            if (sessionDeadBody(obj)) throw SessionDeadException(sessionDeadText(obj))
-            obj
+    ): JSONObject = withContext(Dispatchers.IO) {
+        val q = buildString {
+            if (query.isNotBlank()) append(query).append('&')
+            append("cmprnd=").append((10_000_000..99_999_999).random())
+            append("&option.n_a_s=1")
         }
+        val url = if (path.contains('?')) "$BASE$path&$q" else "$BASE$path?$q"
+        val conn = open(url, method).apply {
+            doOutput = method == "POST"
+            connectTimeout = 20_000
+            readTimeout = 60_000
+            setRequestProperty("Cookie", session.cookie)
+            setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            setRequestProperty("Accept", "application/json; charset=utf-8")
+            setRequestProperty("User-Agent", "seeyon-m3/5.0.9")
+            setRequestProperty("accessm3-scheme", "http")
+            setRequestProperty("cmp-plugins", "cmp/faceid/login_hashordes/zxgreadstate")
+        }
+        if (method == "POST") {
+            val bytes = body.toByteArray(Charsets.UTF_8)
+            conn.setFixedLengthStreamingMode(bytes.size)
+            conn.outputStream.use { it.write(bytes) }
+        }
+        val code = conn.responseCode
+        val text = runCatching { readAll(conn) }.getOrDefault("")
+        conn.disconnect()
+        if (code !in 200..299) {
+            if (sessionDeadHttp(code, text)) throw SessionDeadException("HTTP $code（$path）")
+            error("HTTP $code（$path）：${text.take(200)}")
+        }
+        val obj = parseJson(text)
+        if (sessionDeadBody(obj)) throw SessionDeadException(sessionDeadText(obj))
+        obj
     }
 
     // ───────────────────── 会话失效识别 / 自动换会话 ─────────────────────

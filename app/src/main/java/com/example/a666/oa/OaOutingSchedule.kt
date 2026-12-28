@@ -48,7 +48,8 @@ object OaOutingPrefs {
  * 一个外出单模板。
  *
  * weekdays 是位掩码：bit0=周一 … bit4=周五。只支持工作日。
- * 每个时段都有各自的填报窗口和外出 / 回归时间；勾几个时段就各报几张单。
+ * 每个模板可勾 1–2 个填报时段；**一天最多只成功提报一张**（见 [OaOutingRunStore]），
+ * 当天先到的一段成功之后，其余时段/模板自动跳过。
  */
 data class OaOutingTemplate(
     val slot: Int,
@@ -101,8 +102,17 @@ data class OaOutingTemplate(
         get() = weekdays and 0x1F != 0 && reason.trim().isNotEmpty() &&
             reason.length <= 255 && validTimes
 
-    fun on(date: LocalDate): Boolean =
-        weekdays and (1 shl (date.dayOfWeek.value - 1)) != 0
+    /**
+     * 这一天是否执行本模板：
+     * - 法定节假日一律不执行（内置国务院放假安排，见 [OaHoliday]）；
+     * - 调休补班日（周末上班）按工作日执行，只要模板勾了任意星期；
+     * - 其余按模板勾选的星期位判断。
+     */
+    fun on(date: LocalDate): Boolean {
+        if (OaHoliday.isMakeupWorkday(date)) return (weekdays and 0x1F) != 0
+        if (OaHoliday.isHoliday(date)) return false
+        return (weekdays and (1 shl (date.dayOfWeek.value - 1))) != 0
+    }
 
     /**
      * 影响闹钟排布的字段快照。只有这些字段变化才需要重排闹钟；
@@ -205,15 +215,29 @@ object OaOutingTemplateStore {
     }
 }
 
-/** 每个模板的每个时段每天各执行一次。 */
+/**
+ * 自动报外出单的执行记录（1.9.44 起重构为「按自然日唯一」）。
+ *
+ * - 天级状态 `day:*`：`NONE / SENDING / OK / FAILED / UNCERTAIN`，**唯一决定今天还能不能再报**：
+ *   今天只要成功过一次（OK）或上一次提交结果未知（UNCERTAIN），其余模板/时段全部跳过；
+ * - 时段级明细 `fired/at/ok/msg/tries:$date:$slot:$period`：只用于「今日计划」显示与单段重试计数。
+ */
 object OaOutingRunStore {
     private const val FILE = "oa_outing_run"
-    private fun sp(ctx: Context) = ctx.applicationContext.getSharedPreferences(FILE, Context.MODE_PRIVATE)
-    private fun key(date: String, slot: Int, period: Int) = "fired:$date:$slot:$period"
-    private fun legacyKey(date: String, slot: Int) = "fired:$date:$slot"
-    private fun atKey(date: String, slot: Int, period: Int) = "at:$date:$slot:$period"
-    private fun okKey(date: String, slot: Int, period: Int) = "ok:$date:$slot:$period"
-    private fun msgKey(date: String, slot: Int, period: Int) = "msg:$date:$slot:$period"
+    private const val STALE_SENDING_MS = 10 * 60_000L
+
+    enum class DayStatus { NONE, SENDING, OK, FAILED, UNCERTAIN }
+
+    data class DayState(
+        val status: DayStatus,
+        val slot: Int,
+        val period: Int,
+        val at: Long,
+        val okAt: Long,
+        val msg: String
+    ) {
+        val done: Boolean get() = status == DayStatus.OK || status == DayStatus.UNCERTAIN
+    }
 
     data class State(
         val fired: Boolean,
@@ -222,16 +246,124 @@ object OaOutingRunStore {
         val msg: String
     )
 
-    fun isFired(ctx: Context, date: String, slot: Int, period: Int): Boolean {
+    private fun sp(ctx: Context) = ctx.applicationContext.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+    private fun firedKey(date: String, slot: Int, period: Int) = "fired:$date:$slot:$period"
+    private fun atKey(date: String, slot: Int, period: Int) = "at:$date:$slot:$period"
+    private fun okKey(date: String, slot: Int, period: Int) = "ok:$date:$slot:$period"
+    private fun msgKey(date: String, slot: Int, period: Int) = "msg:$date:$slot:$period"
+    private fun triesKey(date: String, slot: Int, period: Int) = "tries:$date:$slot:$period"
+
+    private const val K_STATUS = "day:status"
+    private const val K_SLOT = "day:slot"
+    private const val K_PERIOD = "day:period"
+    private const val K_AT = "day:at"
+    private const val K_OK_AT = "day:okAt"
+    private const val K_MSG = "day:msg"
+
+    fun dayState(ctx: Context, date: String): DayState {
         val p = sp(ctx)
-        if (p.getBoolean(key(date, slot, period), false)) return true
-        // 1.8.9 及以前只按模板记录一次；升级当天不要把第 1 段又跑一遍。
-        return period == 0 && p.getBoolean(legacyKey(date, slot), false)
+        val raw = p.getString("$K_STATUS:$date", null)
+        if (raw != null) {
+            val status = runCatching { DayStatus.valueOf(raw) }.getOrDefault(DayStatus.NONE)
+            return DayState(
+                status = status,
+                slot = p.getInt("$K_SLOT:$date", -1),
+                period = p.getInt("$K_PERIOD:$date", -1),
+                at = p.getLong("$K_AT:$date", 0L),
+                okAt = p.getLong("$K_OK_AT:$date", 0L),
+                msg = p.getString("$K_MSG:$date", "").orEmpty()
+            )
+        }
+        // 1.9.43 及以前按「模板:时段」记 ok；升级当天延续「已成功」的事实，避免当天再报第二张
+        for (s in 1..OaOutingTemplateStore.SLOTS) {
+            for (i in 0..1) {
+                if (p.getBoolean(okKey(date, s, i), false)) {
+                    val st = DayState(
+                        DayStatus.OK, s, i,
+                        p.getLong(atKey(date, s, i), 0L),
+                        p.getLong(atKey(date, s, i), 0L),
+                        p.getString(msgKey(date, s, i), "").orEmpty()
+                    )
+                    writeDay(ctx, date, st)
+                    return st
+                }
+            }
+        }
+        return DayState(DayStatus.NONE, -1, -1, 0L, 0L, "")
+    }
+
+    private fun writeDay(ctx: Context, date: String, st: DayState) {
+        sp(ctx).edit()
+            .putString("$K_STATUS:$date", st.status.name)
+            .putInt("$K_SLOT:$date", st.slot)
+            .putInt("$K_PERIOD:$date", st.period)
+            .putLong("$K_AT:$date", st.at)
+            .putLong("$K_OK_AT:$date", st.okAt)
+            .putString("$K_MSG:$date", st.msg)
+            .commit()
+    }
+
+    /** 今天是否已经不能再自动提交：已成功，或上一次结果未知。 */
+    fun isDayBlocked(ctx: Context, date: String): Boolean = dayState(ctx, date).done
+
+    /** 进程中断留下的 SENDING：超过 10 分钟还原为「结果未知」，当天不再自动重报。 */
+    fun settleStale(ctx: Context, date: String, now: Long = System.currentTimeMillis()) {
+        synchronized(this) {
+            val st = dayState(ctx, date)
+            if (st.status == DayStatus.SENDING && now - st.at >= STALE_SENDING_MS) {
+                writeDay(
+                    ctx, date,
+                    st.copy(status = DayStatus.UNCERTAIN, msg = "上次提报进程中断，结果未知，今日不再自动重报")
+                )
+            }
+        }
+    }
+
+    /** 原子抢占今天的唯一提交权：返回 true 才允许真正发请求。 */
+    fun beginDay(
+        ctx: Context, date: String, slot: Int, period: Int,
+        now: Long = System.currentTimeMillis()
+    ): Boolean = synchronized(this) {
+        val st = dayState(ctx, date)
+        if (st.done || st.status == DayStatus.SENDING) return@synchronized false
+        writeDay(ctx, date, DayState(DayStatus.SENDING, slot, period, now, 0L, ""))
+        true
+    }
+
+    fun finishOk(ctx: Context, date: String, slot: Int, period: Int, msg: String, at: Long) {
+        synchronized(this) {
+            writeDay(ctx, date, DayState(DayStatus.OK, slot, period, at, at, msg))
+            sp(ctx).edit()
+                .putBoolean(okKey(date, slot, period), true)
+                .putLong(atKey(date, slot, period), at)
+                .putString(msgKey(date, slot, period), msg)
+                .commit()
+        }
+    }
+
+    fun finishFailed(ctx: Context, date: String, slot: Int, period: Int, msg: String, at: Long) {
+        synchronized(this) {
+            writeDay(ctx, date, DayState(DayStatus.FAILED, slot, period, at, 0L, msg))
+            sp(ctx).edit()
+                .putBoolean(okKey(date, slot, period), false)
+                .putString(msgKey(date, slot, period), msg)
+                .commit()
+        }
+    }
+
+    fun finishUncertain(ctx: Context, date: String, slot: Int, period: Int, msg: String, at: Long) {
+        synchronized(this) {
+            writeDay(ctx, date, DayState(DayStatus.UNCERTAIN, slot, period, at, 0L, msg))
+            sp(ctx).edit()
+                .putBoolean(okKey(date, slot, period), false)
+                .putString(msgKey(date, slot, period), msg)
+                .commit()
+        }
     }
 
     fun state(ctx: Context, date: String, slot: Int, period: Int): State {
         val p = sp(ctx)
-        val fired = isFired(ctx, date, slot, period)
+        val fired = p.getBoolean(firedKey(date, slot, period), false)
         val at = if (p.contains(atKey(date, slot, period))) p.getLong(atKey(date, slot, period), 0L) else 0L
         val ok = if (p.contains(okKey(date, slot, period))) p.getBoolean(okKey(date, slot, period), false) else null
         val msg = p.getString(msgKey(date, slot, period), "").orEmpty()
@@ -239,36 +371,38 @@ object OaOutingRunStore {
     }
 
     fun markFired(ctx: Context, date: String, slot: Int, period: Int) {
-        sp(ctx).edit().apply {
-            putBoolean(key(date, slot, period), true)
-            putLong(atKey(date, slot, period), System.currentTimeMillis())
-            if (period == 0) putBoolean(legacyKey(date, slot), true)
-        }.commit()
+        sp(ctx).edit()
+            .putBoolean(firedKey(date, slot, period), true)
+            .putLong(atKey(date, slot, period), System.currentTimeMillis())
+            .commit()
     }
 
-    /** 抢触发标记：预热与主闹钟可能同时到点，只有抢到的那一次真正提交 */
+    /** 抢这一段今天的触发权：预热与主闹钟可能同时到点，只有抢到的那一次真正提交 */
     fun markFiredOnce(ctx: Context, date: String, slot: Int, period: Int): Boolean = synchronized(this) {
-        if (isFired(ctx, date, slot, period)) false
+        val p = sp(ctx)
+        if (p.getBoolean(firedKey(date, slot, period), false)) false
         else {
-            markFired(ctx, date, slot, period)
-            true
+            p.edit()
+                .putBoolean(firedKey(date, slot, period), true)
+                .putLong(atKey(date, slot, period), System.currentTimeMillis())
+                .commit()
         }
     }
 
-    fun recordResult(ctx: Context, date: String, slot: Int, period: Int, ok: Boolean, msg: String) {
-        sp(ctx).edit().apply {
-            putBoolean(okKey(date, slot, period), ok)
-            putString(msgKey(date, slot, period), msg)
-        }.commit()
+    fun attempts(ctx: Context, date: String, slot: Int, period: Int): Int =
+        sp(ctx).getInt(triesKey(date, slot, period), 0)
+
+    fun bumpAttempt(ctx: Context, date: String, slot: Int, period: Int) {
+        val p = sp(ctx)
+        p.edit().putInt(triesKey(date, slot, period), p.getInt(triesKey(date, slot, period), 0) + 1).commit()
     }
 }
 
 /**
- * 每个模板的每个时段各一套闹钟，做法和自动打卡一致：
- * 计划时刻前 [OaAlarmScheduler.WARM_LEAD_MS] 先起一个预热闹钟（握 wakelock、热会话、等到点再提交），
- * 计划时刻再排一个主闹钟兜底，填报窗口结束前 2 分钟再排一个确认闹钟；
- * 三边抢 [OaOutingRunStore.markFiredOnce]，同一段只提交一次。
- * 排闹钟时如果已经在窗口内且今天还没执行，则 5 秒后补一次。
+ * 每天只排「最近的一个候选」（按计划时刻最早）的一套闹钟：
+ * 计划时刻前 [OaAlarmScheduler.WARM_LEAD_MS] 预热闹钟，计划时刻主闹钟，填报窗口结束前 2 分钟核对闹钟；
+ * 三路在 [OaOutingService] 里抢 [OaOutingRunStore.markFiredOnce] 与天级 [OaOutingRunStore.beginDay]，
+ * 一天最多成功提报一次（跨模板、跨时段全局生效，节假日不排）。
  */
 object OaOutingScheduler {
     private const val ACTION = "com.example.a666.oa.OUTING_ALARM"
@@ -278,51 +412,41 @@ object OaOutingScheduler {
     private const val WARM_REQUEST = 7900
     private const val CHECK_REQUEST = 7950
 
+    private data class Candidate(
+        val t: OaOutingTemplate,
+        val p: OaOutingTemplate.Period,
+        val date: LocalDate,
+        val at: Long
+    )
+
     fun scheduleAll(ctx: Context) {
         runCatching {
-            if (!OaOutingPrefs.enabled(ctx) || !OaDeviceCode.allowed(ctx) ||
-                !AccessPolicy.allows(LicenseStore.currentLevel(), LicenseFeature.LAB_OA)
-            ) {
+            val levelOk = AccessPolicy.allows(LicenseStore.currentLevel(), LicenseFeature.LAB_OA)
+            if (!OaOutingPrefs.enabled(ctx) || !OaDeviceCode.allowed(ctx) || !levelOk) {
                 cancelAll(ctx)
                 return
             }
             val now = System.currentTimeMillis()
-            val lead = if (OaAlarmScheduler.exactAllowed(ctx)) OaAlarmScheduler.WARM_LEAD_MS
-            else OaAlarmScheduler.WARM_LEAD_INEXACT_MS
+            val today = OaTime.date(now)
+            val todayKey = OaTime.dateKey(today)
+            OaOutingRunStore.settleStale(ctx, todayKey, now)
+
+            // 一天只报一张：先清掉全部旧闹钟，再只给「最近的一个候选」排一套
+            cancelAll(ctx)
+            if (OaOutingRunStore.isDayBlocked(ctx, todayKey)) return
+
+            var best: Candidate? = null
             OaOutingTemplateStore.all(ctx).forEach { t ->
+                if (!t.active) return@forEach
                 for (index in 0..1) {
-                    val p = if (t.active) t.period(index) else null
-                    val at = if (p != null) nextRun(ctx, t, p, now) else null
-                    if (at == null || p == null) {
-                        cancelSlot(ctx, t.slot, index)
-                        cancelWarm(ctx, t.slot, index)
-                        cancelCheck(ctx, t.slot, index, false)
-                        cancelCheck(ctx, t.slot, index, true)
-                        continue
-                    }
-                    schedule(ctx, t.slot, index, at)
-                    val warmAt = at - lead
-                    if (warmAt > now + 20_000L) scheduleWarm(ctx, t.slot, index, at, warmAt)
-                    else cancelWarm(ctx, t.slot, index)
-                    // 第二道保险：填报窗口结束前 2 分钟核对，还没上报就当场补一次
-                    val end = parseHm(p.fillEnd)?.let { OaTime.at(OaTime.today(), it.hour, it.minute) }
-                    val checkAt = end?.minus(OaAlarmScheduler.CHECK_LEAD_MS)
-                    if (checkAt != null &&
-                        checkAt > now + 20_000L && checkAt < end
-                    ) {
-                        scheduleCheck(ctx, t.slot, index, checkAt, false)
-                    } else cancelCheck(ctx, t.slot, index, false)
-                    // 明天的兜底也提前排好，免得第二天早上没人再核一次
-                    val next = OaTime.today().plusDays(1)
-                    val nextEnd = parseHm(p.fillEnd)?.let { OaTime.at(next, it.hour, it.minute) }
-                    val nextCheck = nextEnd?.minus(OaAlarmScheduler.CHECK_LEAD_MS)
-                    if (t.on(next) && nextEnd != null && nextCheck != null &&
-                        nextCheck > now + 20_000L && nextCheck < nextEnd
-                    ) {
-                        scheduleCheck(ctx, t.slot, index, nextCheck, true)
-                    } else cancelCheck(ctx, t.slot, index, true)
+                    val p = t.period(index) ?: continue
+                    val at = nextRun(ctx, t, p, now) ?: continue
+                    val cur = best
+                    if (cur == null || at < cur.at) best = Candidate(t, p, OaTime.date(at), at)
                 }
             }
+            val chosen = best ?: return
+            schedule(ctx, chosen, now)
         }
     }
 
@@ -339,66 +463,95 @@ object OaOutingScheduler {
         }
     }
 
+    /**
+     * 下一个该给 (模板, 时段) 触发的时刻：
+     * - 今天：没触发过 → 计划时刻；已进窗口还没触发 → 5 秒后补；已触发但失败 → 窗口末核对再给一次（最多 2 次）；
+     * - 今天不行就顺延到 1..7 天内的下一个执行日（跳过节假日/周末/模板没勾的星期）。
+     */
     fun nextRun(ctx: Context, t: OaOutingTemplate, p: OaOutingTemplate.Period, now: Long): Long? {
         val fillStart = parseHm(p.fillStart) ?: return null
         val fillEnd = parseHm(p.fillEnd) ?: return null
         val today = OaTime.date(now)
-        for (offset in 0..7L) {
+        val todayKey = OaTime.dateKey(today)
+
+        if (t.on(today)) {
+            val start = OaTime.at(today, fillStart.hour, fillStart.minute)
+            val end = OaTime.at(today, fillEnd.hour, fillEnd.minute)
+            if (now <= end) {
+                val day = OaOutingRunStore.dayState(ctx, todayKey)
+                if (day.status != OaOutingRunStore.DayStatus.SENDING) {
+                    val st = OaOutingRunStore.state(ctx, todayKey, t.slot, p.index)
+                    val checkAt = end - OaAlarmScheduler.CHECK_LEAD_MS
+                    if (!st.fired) {
+                        val planned = OaOutingPlanStore.plannedFillAt(ctx, t, p, today)
+                        if (planned > now) return planned
+                        if (now in start..end) return now + 5_000L
+                    } else if (st.ok == false && OaOutingRunStore.attempts(ctx, todayKey, t.slot, p.index) < 2) {
+                        if (now < checkAt && checkAt < end) return checkAt
+                        if (now in checkAt..end) return now + 5_000L
+                    }
+                }
+            }
+        }
+        for (offset in 1..7L) {
             val date = today.plusDays(offset)
             if (!t.on(date)) continue
-            val start = OaTime.at(date, fillStart.hour, fillStart.minute)
-            val end = OaTime.at(date, fillEnd.hour, fillEnd.minute)
             val planned = OaOutingPlanStore.plannedFillAt(ctx, t, p, date)
             if (planned > now) return planned
-            // 只有已经进了填报窗口才补一次；还没到窗口开始就补，会提前于计划上报（旧版就是这么早报的）
-            if (now in start..end && !OaOutingRunStore.isFired(ctx, OaTime.dateKey(date), t.slot, p.index)) {
-                return now + 5_000L
-            }
         }
         return null
     }
 
-    private fun schedule(ctx: Context, slot: Int, index: Int, at: Long) {
+    private fun schedule(ctx: Context, c: Candidate, now: Long) {
         val am = ctx.getSystemService(AlarmManager::class.java) ?: return
-        setAlarm(am, at, pending(ctx, slot, index, at, false, false))
-    }
+        val lead = if (OaAlarmScheduler.exactAllowed(ctx)) OaAlarmScheduler.WARM_LEAD_MS
+        else OaAlarmScheduler.WARM_LEAD_INEXACT_MS
+        val slot = c.t.slot
+        val index = c.p.index
+        setAlarm(am, c.at, pending(ctx, slot, index, c.at, false, false))
+        val warmAt = c.at - lead
+        if (warmAt > now + 20_000L) setAlarm(am, warmAt, pending(ctx, slot, index, c.at, true, false))
 
-    private fun scheduleWarm(ctx: Context, slot: Int, index: Int, plannedAt: Long, warmAt: Long) {
-        val am = ctx.getSystemService(AlarmManager::class.java) ?: return
-        setAlarm(am, warmAt, pending(ctx, slot, index, plannedAt, true, false))
-    }
-
-    /** 填报窗口结束前的确认闹钟：只用来核对这一天这一段有没有报上去 */
-    private fun scheduleCheck(ctx: Context, slot: Int, index: Int, at: Long, next: Boolean) {
-        val am = ctx.getSystemService(AlarmManager::class.java) ?: return
-        setAlarm(am, at, pending(ctx, slot, index, at, false, true, next))
-    }
-
-    private fun setAlarm(am: AlarmManager, at: Long, pi: PendingIntent) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !am.canScheduleExactAlarms()) {
-            am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pi)
-        } else {
-            runCatching { am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pi) }
-                .onFailure { am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pi) }
+        val fillEnd = parseHm(c.p.fillEnd) ?: return
+        val end = OaTime.at(c.date, fillEnd.hour, fillEnd.minute)
+        val checkAt = end - OaAlarmScheduler.CHECK_LEAD_MS
+        val next = OaTime.date(now).plusDays(1)
+        val isTomorrow = c.date == next
+        // 候选当天的窗口末核对：候选是明天就用「明天」的核对槽，否则用当天的核对槽
+        if (checkAt > now + 20_000L && checkAt < end) {
+            setAlarm(am, checkAt, pending(ctx, slot, index, checkAt, false, true, isTomorrow))
+        }
+        // 明天也执行这个模板时，把明天的窗口末兜底也提前排好
+        if (!isTomorrow && c.t.on(next)) {
+            val nextEnd = parseHm(c.p.fillEnd)?.let { OaTime.at(next, it.hour, it.minute) }
+            val nextCheck = nextEnd?.minus(OaAlarmScheduler.CHECK_LEAD_MS)
+            if (nextEnd != null && nextCheck != null &&
+                nextCheck > now + 20_000L && nextCheck < nextEnd
+            ) {
+                setAlarm(am, nextCheck, pending(ctx, slot, index, nextCheck, false, true, true))
+            }
         }
     }
 
+    private fun setAlarm(am: AlarmManager, at: Long, pi: PendingIntent) {
+        OaAlarmUtil.setExact(am, at, pi)
+    }
+
     private fun cancelSlot(ctx: Context, slot: Int, index: Int) {
-        val am = ctx.getSystemService(AlarmManager::class.java) ?: return
-        am.cancel(pending(ctx, slot, index, 0L, false, false))
+        runCatching {
+            ctx.getSystemService(AlarmManager::class.java)?.cancel(pending(ctx, slot, index, 0L, false, false))
+        }
     }
 
     private fun cancelWarm(ctx: Context, slot: Int, index: Int) {
         runCatching {
-            ctx.getSystemService(AlarmManager::class.java)
-                ?.cancel(pending(ctx, slot, index, 0L, true, false))
+            ctx.getSystemService(AlarmManager::class.java)?.cancel(pending(ctx, slot, index, 0L, true, false))
         }
     }
 
     private fun cancelCheck(ctx: Context, slot: Int, index: Int, next: Boolean) {
         runCatching {
-            ctx.getSystemService(AlarmManager::class.java)
-                ?.cancel(pending(ctx, slot, index, 0L, false, true, next))
+            ctx.getSystemService(AlarmManager::class.java)?.cancel(pending(ctx, slot, index, 0L, false, true, next))
         }
     }
 
@@ -455,7 +608,7 @@ class OaOutingAlarmReceiver : BroadcastReceiver() {
     }
 }
 
-/** 到点后重新登录 OA，按模板生成并正式提交外出单，结果落通知栏。 */
+/** 到点后重新登录 OA，按模板生成并正式提交外出单，结果落通知栏；一天最多成功一张。 */
 class OaOutingService : Service() {
 
     companion object {
@@ -530,7 +683,7 @@ class OaOutingService : Service() {
                     return@launch
                 }
 
-                // ① 预热与等待不占写锁：不同模板段各自热会话、各自等计划时刻，互不拖慢
+                // ① 预热与等待不占写锁：热会话、等到计划时刻再进场
                 if (warm && !check) {
                     runCatching {
                         val acc = OaAccountStore.current(this@OaOutingService)
@@ -540,24 +693,61 @@ class OaOutingService : Service() {
                     if (waitMs in 1..OaAlarmScheduler.WARM_MAX_LEAD_MS) delay(waitMs)
                 }
 
-                // ② 查重、标记与写单在写锁内串行执行：预热/主闹钟/兜底同到不并发写两份；不同段排队依次提交
+                // ② 判重、抢占、写单在写锁内串行执行：一天最多成功提交一张
                 runMutex.withLock {
-                    if (!OaOutingPrefs.enabled(this@OaOutingService) ||
+                    val ctx = this@OaOutingService
+                    if (!OaOutingPrefs.enabled(ctx) ||
                         !AccessPolicy.allows(LicenseStore.currentLevel(), LicenseFeature.LAB_OA)
                     ) return@withLock
 
-                    if (check) {
-                        val st = runCatching {
-                            OaOutingRunStore.state(this@OaOutingService, OaTime.dateKey(), slot, index)
-                        }.getOrNull()
-                        if (st?.ok == true) {
-                            runCatching { OaOutingScheduler.scheduleAll(this@OaOutingService) }
-                            return@withLock
-                        }
-                        OaOutingRunStore.markFired(this@OaOutingService, OaTime.dateKey(), slot, index)
-                    } else if (!OaOutingRunStore.markFiredOnce(this@OaOutingService, OaTime.dateKey(), slot, index)) {
+                    val now = System.currentTimeMillis()
+                    val today = OaTime.date(now)
+                    val todayKey = OaTime.dateKey(today)
+                    if (!t.on(today)) {
+                        runCatching { OaOutingScheduler.scheduleAll(ctx) }
                         return@withLock
                     }
+                    val fs = parseHm(p.fillStart) ?: return@withLock
+                    val fe = parseHm(p.fillEnd) ?: return@withLock
+                    val start = OaTime.at(today, fs.hour, fs.minute)
+                    val end = OaTime.at(today, fe.hour, fe.minute)
+
+                    OaOutingRunStore.settleStale(ctx, todayKey, now)
+                    val day = OaOutingRunStore.dayState(ctx, todayKey)
+                    // 今日已成功 / 上一次结果未知 / 正在提交：其余闹钟一律不再提交
+                    if (day.done || day.status == OaOutingRunStore.DayStatus.SENDING) {
+                        runCatching { OaOutingScheduler.scheduleAll(ctx) }
+                        return@withLock
+                    }
+                    // 闹钟被系统压到填报窗口外：不提交，重排下一次
+                    if (now < start || now > end) {
+                        runCatching { OaOutingScheduler.scheduleAll(ctx) }
+                        return@withLock
+                    }
+
+                    val st = OaOutingRunStore.state(ctx, todayKey, slot, index)
+                    // 核对闹钟，或该段已经试过一次但明确失败（如主闹钟那次失败，窗口末核对补一次）：
+                    // 这两类都算「补一次」，每段最多试 2 次；已成功或试满 2 次就不再进场。
+                    val isRetry = check || (st.fired && st.ok == false)
+                    if (isRetry) {
+                        if (st.ok == true ||
+                            OaOutingRunStore.attempts(ctx, todayKey, slot, index) >= 2
+                        ) {
+                            runCatching { OaOutingScheduler.scheduleAll(ctx) }
+                            return@withLock
+                        }
+                        OaOutingRunStore.markFired(ctx, todayKey, slot, index)
+                    } else if (!OaOutingRunStore.markFiredOnce(ctx, todayKey, slot, index)) {
+                        runCatching { OaOutingScheduler.scheduleAll(ctx) }
+                        return@withLock
+                    }
+
+                    // 天级唯一提交权：一天最多一次成功（跨模板、跨时段全局生效）
+                    if (!OaOutingRunStore.beginDay(ctx, todayKey, slot, index, now)) {
+                        runCatching { OaOutingScheduler.scheduleAll(ctx) }
+                        return@withLock
+                    }
+                    OaOutingRunStore.bumpAttempt(ctx, todayKey, slot, index)
 
                     // 排队后若锁超时释放，进入真正提交前重新确保 CPU 唤醒
                     if (localWake != null && !localWake.isHeld) {
@@ -568,18 +758,23 @@ class OaOutingService : Service() {
                     } catch (ce: kotlinx.coroutines.CancellationException) {
                         throw ce
                     } catch (e: Exception) {
-                        OutingRun(false, "第${p.index + 1}段：" + (e.message ?: e.javaClass.simpleName))
+                        OutingRun(
+                            false,
+                            "第${p.index + 1}段：" + (e.message ?: e.javaClass.simpleName),
+                            OaOuting.Outcome.NOT_SENT
+                        )
                     }
-                    OaOutingRunStore.recordResult(
-                        this@OaOutingService,
-                        OaTime.dateKey(),
-                        slot,
-                        index,
-                        result.success,
-                        result.message
-                    )
+                    val at = System.currentTimeMillis()
+                    when (result.outcome) {
+                        OaOuting.Outcome.OK ->
+                            OaOutingRunStore.finishOk(ctx, todayKey, slot, index, result.message, at)
+                        OaOuting.Outcome.UNKNOWN ->
+                            OaOutingRunStore.finishUncertain(ctx, todayKey, slot, index, result.message, at)
+                        OaOuting.Outcome.NOT_SENT ->
+                            OaOutingRunStore.finishFailed(ctx, todayKey, slot, index, result.message, at)
+                    }
                     notifyResult(t, p, result)
-                    runCatching { OaOutingScheduler.scheduleAll(this@OaOutingService) }
+                    runCatching { OaOutingScheduler.scheduleAll(ctx) }
                 }
             } catch (ce: kotlinx.coroutines.CancellationException) {
                 throw ce
@@ -598,21 +793,12 @@ class OaOutingService : Service() {
         return START_NOT_STICKY
     }
 
-    private fun acquireWake(warm: Boolean, plannedAt: Long): PowerManager.WakeLock? = runCatching {
-        val hold = if (warm && plannedAt > 0) {
-            (plannedAt - System.currentTimeMillis()) + 120_000L
-        } else 600_000L
-        getSystemService(PowerManager::class.java)
-            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "a666:oa-outing")
-            .apply {
-                setReferenceCounted(false)
-                acquire(hold.coerceIn(60_000L, 1_200_000L))
-            }
-    }.getOrNull()
+    private fun acquireWake(warm: Boolean, plannedAt: Long): PowerManager.WakeLock? =
+        OaAlarmUtil.acquireWake(this, "a666:oa-outing", warm, plannedAt, capMs = 600_000L)
 
     private suspend fun run(t: OaOutingTemplate, p: OaOutingTemplate.Period): OutingRun {
         val acc = OaAccountStore.current(this)
-            ?: return OutingRun(false, "未配置 OA 账号，请先到「OA → OA 账号管理」添加")
+            ?: return OutingRun(false, "未配置 OA 账号，请先到「OA → OA 账号管理」添加", OaOuting.Outcome.NOT_SENT)
         val date = OaTime.dateKey()
         // 与「自动打卡」共用同一份会话，避免两条自动化重叠时互相把对方挤下线
         val session = OaSessionKeeper.session(acc.account, acc.password)
@@ -627,7 +813,8 @@ class OaOutingService : Service() {
         )
         return OutingRun(
             out.success,
-            "第${p.index + 1}段 ${p.outStart}–${p.outEnd}：${out.message}"
+            "第${p.index + 1}段 ${p.outStart}–${p.outEnd}：${out.message}",
+            out.outcome
         )
     }
 
@@ -641,16 +828,17 @@ class OaOutingService : Service() {
                 },
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
+            val title = when (result.outcome) {
+                OaOuting.Outcome.OK -> "OA 外出单已上报 · ${t.name} · 第${p.index + 1}段"
+                OaOuting.Outcome.UNKNOWN -> "OA 外出单结果未知 · ${t.name} · 第${p.index + 1}段"
+                OaOuting.Outcome.NOT_SENT -> "OA 外出单上报失败 · ${t.name} · 第${p.index + 1}段"
+            }
+            val extra = if (result.outcome == OaOuting.Outcome.UNKNOWN) "（今日不再自动重报，请到 OA 确认）" else ""
             val n = NotificationCompat.Builder(this, CH)
                 .setSmallIcon(android.R.drawable.stat_notify_sync)
-                .setContentTitle(
-                    if (result.success)
-                        "OA 外出单已上报 · ${t.name} · 第${p.index + 1}段"
-                    else
-                        "OA 外出单上报失败 · ${t.name} · 第${p.index + 1}段"
-                )
-                .setContentText(result.message)
-                .setStyle(NotificationCompat.BigTextStyle().bigText(result.message))
+                .setContentTitle(title)
+                .setContentText(result.message + extra)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(result.message + extra))
                 .setContentIntent(pi)
                 .setAutoCancel(true)
                 .build()
@@ -666,4 +854,8 @@ class OaOutingService : Service() {
     }
 }
 
-private data class OutingRun(val success: Boolean, val message: String)
+private data class OutingRun(
+    val success: Boolean,
+    val message: String,
+    val outcome: OaOuting.Outcome
+)

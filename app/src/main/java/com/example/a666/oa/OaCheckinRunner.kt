@@ -1,5 +1,3 @@
-@file:Suppress("UNREACHABLE_CODE")
-
 package com.example.a666.oa
 
 import android.content.Context
@@ -20,11 +18,13 @@ data class OaRunResult(
  * 一次完整的 OA 打卡，口径是「一个时段只成功一次，且必须在时段窗口内」：
  *
  * 1. **窗口**：只在 [OaTime.start, OaTime.end] 闭区间内提交，提前（EARLY）和超窗（LATE）都不打；
+ *    手动测试同样只能在某个时段窗口内提交，窗口外点测试只提示、不发送；
  * 2. **一次即止**：本地这一时段已成功 → 直接返回；OA 当日流水里本窗口已有记录 → 直接算成功不提交；
  *    同一时段还有执行门锁，主闹钟 / 15 分钟核对 / 窗口末核对 / 手动测试不会同时进两条提交；
  * 3. **固定点**：同一时段只用 [OaPinStore] 落盘的「一个围栏 + 一个点」，重试不换围栏、不换点；
  * 4. **提交后回查**：提交完立刻用 getAppUserCheckIn 复查本窗口是否真的多了一条打卡，
- *    查到才算成功（记下 OA 的时间）；提交返回成功但没查到 → 本轮**不再重发**，交给下一轮先查流水再决定，
+ *    查到才算成功（记下 OA 的时间）；提交返回成功但没查到 / 提交请求抛任何异常（含超时、5xx）
+ *    都按「结果未知」处理：本轮**不再重发**，交给下一轮先查流水再决定，
  *    避免「请求其实已经落库、又被当失败重发」造成同一分钟两条记录；
  * 5. **留痕**：每条记录都带计划时间、首次提交时间、OA 确认的成功时间、打卡地点。
  *
@@ -42,6 +42,9 @@ object OaCheckinRunner {
     private const val VERIFY_TRIES = 5
     private const val VERIFY_GAP_MS = 2_000L
 
+    /** 同一时段两次真正提交之间的冷却：跨触发路径防手抖/极短间隔重发 */
+    private const val SUBMIT_COOLDOWN_MS = 20_000L
+
     /** 单次尝试的结果 */
     private class Try(
         val ok: Boolean,
@@ -51,7 +54,7 @@ object OaCheckinRunner {
         val submitted: Boolean = false,
         /** OA 侧记录的打卡时间 HH:mm:ss */
         val oaTime: String = "",
-        /** 提交了但没查回来：本轮必须停手，不能重发 */
+        /** 提交了但没查回来 / 请求异常结果未知：本轮必须停手，不能重发 */
         val uncertain: Boolean = false
     )
 
@@ -62,9 +65,13 @@ object OaCheckinRunner {
      */
     private val gates = ConcurrentHashMap<String, Mutex>()
 
+    /** 每个「日期#时段#账号」最近一次真正提交的时刻（进程内），配合 [SUBMIT_COOLDOWN_MS] */
+    private val lastSubmitAt = ConcurrentHashMap<String, Long>()
+
     private fun gateFor(ctx: Context, windowIndex: Int, manual: Boolean): Mutex {
         val today = OaTime.dateKey()
         gates.keys.removeAll { !it.startsWith("$today#") }
+        lastSubmitAt.keys.removeAll { !it.startsWith("$today#") }
         // 1.9.39：手动测试落在某个时段窗口内时，和这个时段共用一把锁。
         // 原来手动固定用 "manual" 这个独立 key，于是「手动点一下」和「闹钟到点」可以同时进
         // runImpl——两边都查到流水里没记录、各提交一次，同一时段就打出两条。
@@ -119,13 +126,31 @@ object OaCheckinRunner {
             // 日志里的窗口号统一口径：手动测试固定 -1，自动打卡用真实窗口
             val logIndex = if (manual) -1 else windowIndex
             val windows = OaWindows.all(ctx)
+
+            // 手动测试也只允许在某个打卡时段窗口内提交：窗口外点「测试」不发送、不留记录，
+            // 避免凭空多出一条不属于任何时段的打卡记录。
+            if (manual) {
+                val day = OaTime.today()
+                val inWindow = windows.any {
+                    now in OaTime.start(day, it)..OaTime.end(day, it)
+                }
+                if (!inWindow) {
+                    return@withContext OaRunResult(
+                        false,
+                        "当前不在任何打卡时段内，未提交（时段：" +
+                            windows.joinToString(" / ") { OaTime.windowText(it) } + "）",
+                        "OUT_OF_WINDOW", ""
+                    )
+                }
+            }
+
             val planned = when {
                 plannedAt > 0 -> plannedAt
                 windowIndex in windows.indices -> OaPlanStore.today(ctx).times.getOrNull(windowIndex) ?: now
                 else -> now
             }
 
-            // 判重/回查用的时间窗：自动打卡是本时段窗口；手动测试取「当前时刻所在的那个窗口」（不在任何窗口就不判重）
+            // 判重/回查用的时间窗：自动打卡是本时段窗口；手动测试取「当前时刻所在的那个窗口」（窗口外上面已拦）
             val guardStart: Long
             val guardEnd: Long
             if (!manual && windowIndex in windows.indices) {
@@ -189,8 +214,8 @@ object OaCheckinRunner {
                 return@withContext failWith(account.id, "还没到本时段窗口", "EARLY")
             }
 
-            // ① 本地「一次即止」：这个时段今天已经成功过一次，后面任何触发都不再提交
-            if (logIndex >= 0 && OaLogStore.hasSuccessToday(ctx, logIndex)) {
+            // ① 本地「一次即止」：这个账号这个时段今天已经成功过一次，后面任何触发都不再提交
+            if (logIndex >= 0 && OaLogStore.hasSuccessToday(ctx, account.id, logIndex)) {
                 return@withContext OaRunResult(
                     true, "本时段今天已经打卡成功，不再重复提交", "ALREADY_LOCAL", ""
                 )
@@ -265,17 +290,37 @@ object OaCheckinRunner {
                     }
 
                     // ④ 提交是一次「写」操作：会话失效时不自动重发（OaClient.checkIn 传了 retryOnDead=false）。
-                    // 这一次的结果不可知，交给下一轮先查 status 的打卡流水再决定，避免同一分钟打两次。
+                    // 同一时段两次真正提交之间加冷却：别的触发路径刚提交过、还没等到 OA 落库时，不再立刻重发。
                     val submitAt = System.currentTimeMillis()
+                    val cooldownKey = "$date#$guardStart#${account.id}"
+                    val prevSubmit = lastSubmitAt[cooldownKey] ?: 0L
+                    if (prevSubmit > 0L && submitAt - prevSubmit in 0 until SUBMIT_COOLDOWN_MS) {
+                        return Try(
+                            false, "COOLDOWN", "刚刚提交过，等 OA 落库确认，本轮不重复提交",
+                            submitted = true, uncertain = true
+                        )
+                    }
                     if (firstSubmitAt <= 0L) firstSubmitAt = submitAt
+                    lastSubmitAt[cooldownKey] = submitAt
                     val resp = try {
                         OaClient.checkIn(
                             session, memberId, account.deviceNo, pin.address, gcj.first, gcj.second,
                             OaClient.nowText()
                         )
+                    } catch (ce: kotlinx.coroutines.CancellationException) {
+                        throw ce
                     } catch (e: OaClient.SessionDeadException) {
                         return Try(
                             false, "SESSION", "提交时会话失效，本轮不重发，下一轮先复查是否已打上",
+                            submitted = true, uncertain = true
+                        )
+                    } catch (e: Throwable) {
+                        // 网络异常/超时/HTTP 5xx/响应解析失败：请求可能已到 OA，结果未知。
+                        // 不能当普通失败 5 秒后重试（会打出两条），本轮立即停手，下一轮先查流水。
+                        return Try(
+                            false, "UNKNOWN",
+                            "提交请求异常，结果未知（${e.message ?: e.javaClass.simpleName}），" +
+                                "本轮不重发，等待下一轮先查流水",
                             submitted = true, uncertain = true
                         )
                     }
@@ -350,7 +395,7 @@ object OaCheckinRunner {
                 lastMsg = t.msg
                 lastCode = t.code
 
-                // 提交结果不可知（会话断 / 没查回来）：本轮立即停手，绝不重发
+                // 提交结果不可知（会话断 / 没查回来 / 请求异常）：本轮立即停手，绝不重发
                 if (t.uncertain) {
                     return@withContext OaRunResult(false, t.msg, t.code, t.msg)
                 }
@@ -386,8 +431,8 @@ object OaCheckinRunner {
                 }
                 delay(waitMs)
             }
-            // 循环里所有分支都带 return，走不到这里；写上只是为了让 when/while 有返回值
-            error("unreachable")
+            // 循环内所有分支都以 return@withContext 结束，这里仅为满足 lambda 返回值类型检查
+            throw IllegalStateException("unreachable")
         }
 
     /**

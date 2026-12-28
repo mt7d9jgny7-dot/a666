@@ -51,8 +51,9 @@ import java.time.LocalTime
 /**
  * 自动报外出单：一个总开关 + 当前模板 + 模板管理入口。
  * 具体星期 / 两个时段各自的填报与外出回归时间 / 事由都在「模板管理」页维护。
- * 最下方的「测试」固定按次日 07:30–22:30、事由「处理用户反映问题」正式上报一条，
- * 用次日日期避开「当天已有生效外出单时不能在同一时段重复上报」的限制。
+ * 最下方的「测试」只跑校验不发送（[OaOuting.Request.send] = false）：会生成一张可删除的草稿，
+ * 不会产生正式外出单，也不会占用当天的自动上报名额。
+ * 一天最多成功提报一次（跨模板、跨时段全局生效）；法定节假日自动跳过（见 [OaHoliday]）。
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -97,7 +98,7 @@ fun OaOutingScreen(nav: NavHostController) {
         busy = true
         resultOk = null
         resultMsg = ""
-        val date = OaTime.dateKey(OaTime.today().plusDays(1))
+        val date = OaTime.dateKey(OaTime.today())
         scope.launch {
             val acc = OaAccountStore.current(ctx)
             if (acc == null) {
@@ -114,15 +115,16 @@ fun OaOutingScreen(nav: NavHostController) {
                         start = "$date 07:30",
                         end = "$date 22:30",
                         reason = "处理用户反映问题",
-                        send = true
+                        // 只跑校验不发送：不生成正式外出单，不占用当天自动上报
+                        send = false
                     )
                 )
             }.onSuccess { out ->
                 resultOk = out.success
-                resultMsg = if (out.success) out.message else "上报失败：${out.message}"
+                resultMsg = if (out.success) "校验通过（未发送）：${out.message}" else "校验失败：${out.message}"
             }.onFailure { e ->
                 resultOk = false
-                resultMsg = "上报异常：${e.message}"
+                resultMsg = "校验异常：${e.message}"
             }
             busy = false
         }
@@ -228,7 +230,7 @@ fun OaOutingScreen(nav: NavHostController) {
                 onClick = { runTest() },
                 enabled = !busy,
                 modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp)
-            ) { Text(if (busy) "处理中…" else "测试", fontSize = 14.sp) }
+            ) { Text(if (busy) "校验中…" else "测试（仅校验，不发送）", fontSize = 14.sp) }
         }
     }
 }
@@ -239,6 +241,12 @@ private data class OutingPlanRow(
     val plannedAt: Long
 )
 
+private data class OutingPlanSnapshot(
+    val day: OaOutingRunStore.DayState,
+    val rows: List<OutingPlanRow>,
+    val skipReason: String?
+)
+
 @Composable
 private fun TodayPlanCard(template: OaOutingTemplate, enabled: Boolean, tick: Int) {
     val ctx = LocalContext.current
@@ -246,16 +254,24 @@ private fun TodayPlanCard(template: OaOutingTemplate, enabled: Boolean, tick: In
     val dateKey = OaTime.dateKey(today)
     val now = remember(tick) { System.currentTimeMillis() }
     // 计划/执行状态只在模板或计时跳动时读一次，避免每次重组都读盘、抽随机时间。
-    val rows = remember(template, dateKey, tick, enabled) {
-        val onToday = template.active && template.on(today)
-        template.periods().map { p ->
-            OutingPlanRow(
-                period = p,
-                run = OaOutingRunStore.state(ctx, dateKey, template.slot, p.index),
-                plannedAt = if (onToday) OaOutingPlanStore.plannedFillAt(ctx, template, p, today) else 0L
-            )
-        }
+    val snapshot = remember(template, dateKey, tick, enabled) {
+        OutingPlanSnapshot(
+            day = OaOutingRunStore.dayState(ctx, dateKey),
+            rows = template.periods().map { p ->
+                OutingPlanRow(
+                    period = p,
+                    run = OaOutingRunStore.state(ctx, dateKey, template.slot, p.index),
+                    plannedAt = if (template.active && template.on(today)) {
+                        OaOutingPlanStore.plannedFillAt(ctx, template, p, today)
+                    } else 0L
+                )
+            },
+            skipReason = OaHoliday.skipReason(today)
+        )
     }
+    val day = snapshot.day
+    val rows = snapshot.rows
+    val skipReason = snapshot.skipReason
 
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -263,6 +279,25 @@ private fun TodayPlanCard(template: OaOutingTemplate, enabled: Boolean, tick: In
                 Text("今日计划", fontSize = 16.sp, fontWeight = FontWeight.Bold)
                 Text(dateKey, fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
             }
+
+            // 天级总状态：一天只成功提报一次，其余时段/模板自动跳过
+            val dayText = when {
+                day.status == OaOutingRunStore.DayStatus.OK ->
+                    "今日已成功提报一次（第${day.period + 1}段）· 其余时段自动跳过"
+                day.status == OaOutingRunStore.DayStatus.UNCERTAIN ->
+                    "今日上次提报结果未知 · 已停止自动重报，请到 OA 确认"
+                day.status == OaOutingRunStore.DayStatus.SENDING -> "今日正在提报…"
+                day.status == OaOutingRunStore.DayStatus.FAILED -> "今日上一次提报失败 · 后续时段仍会按计划尝试"
+                skipReason != null -> "今日$skipReason · 不填报"
+                else -> "今日尚未提报 · 一天只成功提报一次"
+            }
+            val dayColor = when (day.status) {
+                OaOutingRunStore.DayStatus.OK -> MaterialTheme.colorScheme.primary
+                OaOutingRunStore.DayStatus.UNCERTAIN, OaOutingRunStore.DayStatus.FAILED ->
+                    MaterialTheme.colorScheme.error
+                else -> MaterialTheme.colorScheme.outline
+            }
+            Text(dayText, fontSize = 12.sp, color = dayColor, fontWeight = FontWeight.Medium, lineHeight = 17.sp)
 
             if (rows.isEmpty()) {
                 Text("两个时段都未勾选", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
@@ -274,17 +309,25 @@ private fun TodayPlanCard(template: OaOutingTemplate, enabled: Boolean, tick: In
                 val fillEnd = runCatching { LocalTime.parse(p.fillEnd) }.getOrNull()
                 val passed = fillEnd != null &&
                     OaTime.at(today, fillEnd.hour, fillEnd.minute) <= now
+                val isWinner = day.status == OaOutingRunStore.DayStatus.OK &&
+                    day.slot == template.slot && day.period == p.index
                 val status = when {
+                    isWinner -> "已上报（今日唯一）"
+                    day.status == OaOutingRunStore.DayStatus.OK -> "已跳过（今日已报）"
+                    day.status == OaOutingRunStore.DayStatus.UNCERTAIN -> "已跳过（结果未知）"
                     run.ok == true -> "已上报"
                     run.ok == false -> "上报失败"
                     run.fired -> "执行中"
                     !enabled -> "未开启"
                     !template.active -> "模板未启用"
-                    !template.on(today) -> "今日不执行"
+                    !template.on(today) -> if (skipReason != null) "${skipReason}不执行" else "今日不执行"
                     passed -> "未执行"
                     else -> "待执行"
                 }
                 val statusColor = when {
+                    isWinner -> MaterialTheme.colorScheme.primary
+                    day.status == OaOutingRunStore.DayStatus.OK -> MaterialTheme.colorScheme.outline
+                    day.status == OaOutingRunStore.DayStatus.UNCERTAIN -> MaterialTheme.colorScheme.error
                     run.ok == true -> MaterialTheme.colorScheme.primary
                     run.ok == false -> MaterialTheme.colorScheme.error
                     else -> MaterialTheme.colorScheme.outline
@@ -325,7 +368,8 @@ private fun TodayPlanCard(template: OaOutingTemplate, enabled: Boolean, tick: In
                     }
                     // 失败原因照原话贴出来（含 OA 服务端文案与本次字段映射），
                     // 现场不用再点「测试」重跑一遍才知道卡在哪一步。
-                    if (run.msg.isNotBlank() && run.ok != true) {                        Text(
+                    if (run.msg.isNotBlank() && run.ok != true) {
+                        Text(
                             run.msg,
                             fontSize = 11.sp,
                             lineHeight = 16.sp,

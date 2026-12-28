@@ -199,10 +199,6 @@ object OaTime {
     fun start(date: LocalDate, w: OaWindow): Long = at(date, w.startHour, w.startMinute)
     fun end(date: LocalDate, w: OaWindow): Long = at(date, w.endHour, w.endMinute)
 
-    /** 当天分钟数：用来比较起止先后 */
-    fun minutes(w: OaWindow): Int = w.startHour * 60 + w.startMinute
-
-
     fun windowText(w: OaWindow): String = "%02d:%02d–%02d:%02d".format(
         w.startHour, w.startMinute, w.endHour, w.endMinute
     )

@@ -95,7 +95,7 @@ fun OaHomeScreen(nav: NavHostController) {
                         nav.navigate("dev_oa")
                     }
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-                    OaRow("自动报外出单", "四模板 · 按星期与填报时段自动提交") {
+                    OaRow("自动报外出单", "四模板 · 工作日按时段自动提交（节假日跳过）") {
                         nav.navigate("dev_oa_outing")
                     }
                 }

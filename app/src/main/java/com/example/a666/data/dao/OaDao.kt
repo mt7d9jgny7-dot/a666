@@ -4,6 +4,7 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.Transaction
 import androidx.room.Update
 import com.example.a666.data.Seal
 import com.example.a666.data.entity.OaCheckinLogEntity
@@ -82,8 +83,26 @@ interface OaFenceDao {
 @Dao
 interface OaCheckinLogDao {
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun insert(row: OaCheckinLogEntity): Long
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertIgnore(row: OaCheckinLogEntity): Long
+
+    @Update
+    suspend fun updateRow(row: OaCheckinLogEntity)
+
+    /**
+     * 幂等写一次尝试（事务内读-判断-写）：
+     * - 已有成功记录：返回 false，任何后来者都不能把它覆盖回失败或重复成功；
+     * - 还没有记录：插入；已有未成功记录：按 id 更新。
+     * 全程在一个事务里，并发写入不会把成功刷回失败。
+     */
+    @Transaction
+    suspend fun upsertIfNotSuccess(row: OaCheckinLogEntity): Boolean {
+        val old = find(row.accountId, row.date, row.windowIndex)
+        if (old == null) return insertIgnore(row) != -1L
+        if (old.success) return false
+        updateRow(row.copy(id = old.id))
+        return true
+    }
 
     /** 只看当天的执行记录（界面用）。 */
     @Query("SELECT * FROM oa_checkin_log WHERE date = :date ORDER BY fired_at DESC LIMIT :limit")
@@ -99,12 +118,12 @@ interface OaCheckinLogDao {
     )
     suspend fun find(accountId: Long, date: String, windowIndex: Int): OaCheckinLogEntity?
 
-    /** 这一天这个时段有没有成功记录，窗口结束前的兜底核对用它判断要不要补一次。 */
+    /** 这一天这个账号这个时段有没有成功记录，窗口结束前的兜底核对用它判断要不要补一次。 */
     @Query(
-        "SELECT COUNT(*) FROM oa_checkin_log WHERE date = :date AND window_index = :windowIndex " +
-            "AND success = 1 AND window_index >= 0"
+        "SELECT COUNT(*) FROM oa_checkin_log WHERE account_id = :accountId AND date = :date " +
+            "AND window_index = :windowIndex AND success = 1 AND window_index >= 0"
     )
-    suspend fun successCount(date: String, windowIndex: Int): Int
+    suspend fun successCount(date: String, windowIndex: Int, accountId: Long): Int
 
     @Query("DELETE FROM oa_checkin_log")
     suspend fun deleteAll()

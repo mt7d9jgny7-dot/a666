@@ -66,6 +66,7 @@ object OaCheckJob {
     suspend fun fillFirstMissing(ctx: Context, budgetMs: Long = FILL_BUDGET_MS): Int? {
         val now = System.currentTimeMillis()
         val today = OaTime.today()
+        val accId = runCatching { OaAccountStore.current(ctx)?.id ?: -1L }.getOrDefault(-1L)
         for (w in OaWindows.all(ctx)) {
             val start = OaTime.start(today, w)
             // 窗口还没开始就不是「漏打」：这一层原来只挡了「窗口已结束」，结果 15 分钟核对
@@ -73,7 +74,7 @@ object OaCheckJob {
             if (now < start) continue
             val end = OaTime.end(today, w)
             if (now > end) continue                         // 窗口已结束，窗口外不打卡
-            if (OaLogStore.hasSuccessToday(ctx, w.index)) continue
+            if (accId > 0L && OaLogStore.hasSuccessToday(ctx, accId, w.index)) continue
             // 1.9.39：到计划时刻才补跑。计划时刻是当天在窗口内随机抽的（OaPlanStore 落盘，重启不重抽），
             // 15 分钟核对若恰好在「窗口开始 ~ 计划时刻」之间醒来，原来会当场打卡——等于把随机时间
             // 拉回到窗口起点，每天打卡时间都贴着窗口开始。没到计划时刻就继续交给主闹钟。

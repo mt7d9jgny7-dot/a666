@@ -151,11 +151,7 @@ object OaAlarmScheduler {
     }
 
     /** 系统是否允许精确闹钟（Android 12 起需要授权，被关掉就只能用不精确闹钟） */
-    fun exactAllowed(ctx: Context): Boolean = runCatching {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return@runCatching true
-        val am = ctx.getSystemService(AlarmManager::class.java) ?: return@runCatching true
-        am.canScheduleExactAlarms()
-    }.getOrDefault(false)
+    fun exactAllowed(ctx: Context): Boolean = OaAlarmUtil.exactAllowed(ctx)
 
     private fun schedule(am: AlarmManager, ctx: Context, index: Int, at: Long) {
         val pi = pending(ctx, index, at)
@@ -172,23 +168,12 @@ object OaAlarmScheduler {
             val ok = runCatching { am.setAlarmClock(AlarmManager.AlarmClockInfo(at, show), pi) }.isSuccess
             if (ok) return
         }
-        if (!exactOk) {
-            am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pi)
-        } else {
-            runCatching { am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pi) }
-                .onFailure { am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pi) }
-        }
+        OaAlarmUtil.setExact(am, at, pi)
     }
 
     /** 窗口常驻的拉起闹钟：时段开始前 30 分钟 */
     private fun scheduleHold(am: AlarmManager, ctx: Context, index: Int, at: Long) {
-        val pi = holdPending(ctx, index)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !am.canScheduleExactAlarms()) {
-            am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pi)
-        } else {
-            runCatching { am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pi) }
-                .onFailure { am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pi) }
-        }
+        OaAlarmUtil.setExact(am, at, holdPending(ctx, index))
     }
 
     private fun cancelHold(ctx: Context, index: Int) {
@@ -210,13 +195,7 @@ object OaAlarmScheduler {
     }
 
     private fun scheduleWarm(am: AlarmManager, ctx: Context, index: Int, plannedAt: Long, warmAt: Long) {
-        val pi = warmPending(ctx, index, plannedAt)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !am.canScheduleExactAlarms()) {
-            am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, warmAt, pi)
-        } else {
-            runCatching { am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, warmAt, pi) }
-                .onFailure { am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, warmAt, pi) }
-        }
+        OaAlarmUtil.setExact(am, warmAt, warmPending(ctx, index, plannedAt))
     }
 
     private fun cancelWarm(ctx: Context, index: Int) {
@@ -227,13 +206,7 @@ object OaAlarmScheduler {
 
     /** 窗口结束前的兜底确认闹钟：只有这一时段还没打成才有意义 */
     private fun scheduleCheck(am: AlarmManager, ctx: Context, index: Int, at: Long, next: Boolean) {
-        val pi = checkPending(ctx, index, at, next)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !am.canScheduleExactAlarms()) {
-            am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pi)
-        } else {
-            runCatching { am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pi) }
-                .onFailure { am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pi) }
-        }
+        OaAlarmUtil.setExact(am, at, checkPending(ctx, index, at, next))
     }
 
     private fun cancelCheck(ctx: Context, index: Int, next: Boolean) {
@@ -397,8 +370,11 @@ class OaCheckinService : Service() {
         scope.launch {
             try {
                 if (check) {
-                    val done = runCatching {
-                        OaLogStore.hasSuccessToday(this@OaCheckinService, index)
+                    val accId = runCatching {
+                        OaAccountStore.current(this@OaCheckinService)?.id ?: -1L
+                    }.getOrDefault(-1L)
+                    val done = accId > 0L && runCatching {
+                        OaLogStore.hasSuccessToday(this@OaCheckinService, accId, index)
                     }.getOrDefault(false)
                     val w = OaWindows.all(this@OaCheckinService).getOrNull(index)
                     val now = System.currentTimeMillis()
@@ -444,7 +420,11 @@ class OaCheckinService : Service() {
         if (retry) {
             OaPlanStore.markFired(this, OaTime.dateKey(), index)
         } else if (!OaPlanStore.markFiredOnce(this, OaTime.dateKey(), index)) {
-            return
+            // 已触发过但本地还没有成功记录（例如预热服务刚抢到标记就被系统杀掉）：
+            // 允许主闹钟/后续触发接管。进来后 OaCheckinRunner 会先查 OA 流水、抢时段门锁并受提交冷却约束，
+            // 不会把「一个时段只成功一次」打破；本地已有成功记录则直接跳过。
+            val acc = OaAccountStore.current(this) ?: return
+            if (OaLogStore.hasSuccessToday(this, acc.id, index)) return
         }
         notifyProgress(notification(false, plannedAt, "执行中"))
         val result = runCatching { OaCheckinRunner.run(this, index, plannedAt = plannedAt) }
@@ -476,18 +456,8 @@ class OaCheckinService : Service() {
      * wakelock：预热要握到计划时刻之后；普通触发可能是「失败换点重试到窗口结束」，
      * 不能只握几分钟，否则屏幕熄灭后重试会被 Doze 拖长，直接握满 20 分钟。
      */
-    private fun acquireWake(warm: Boolean, plannedAt: Long): PowerManager.WakeLock? = runCatching {
-        val hold = if (warm && plannedAt > 0) {
-            (plannedAt - System.currentTimeMillis()) + 120_000L
-        } else 1_200_000L
-        val ms = hold.coerceIn(60_000L, 1_200_000L)
-        getSystemService(PowerManager::class.java)
-            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, WAKE_TAG)
-            .apply {
-                setReferenceCounted(false)
-                acquire(ms)
-            }
-    }.getOrNull()
+    private fun acquireWake(warm: Boolean, plannedAt: Long): PowerManager.WakeLock? =
+        OaAlarmUtil.acquireWake(this, WAKE_TAG, warm, plannedAt)
 
     /** 收尾统一走这里：等通知撤掉再放 wakelock，避免请求还在写库就被叫停 */
     private fun release() {
