@@ -17,8 +17,8 @@ plugins {
 }
 
 /** 版本号唯一来源：defaultConfig 与本文件的密钥包混淆盐都用它 */
-val a666VersionCode = 338
-val a666VersionName = "1.9.49"
+val a666VersionCode = 339
+val a666VersionName = "1.9.50"
 
 val generatedSecretsDir = layout.buildDirectory.dir("generated/secrets/kotlin")
 
@@ -303,6 +303,8 @@ android {
         buildConfigField("String", "OA_OUTING_TITLE", ep("oa.outingTitle"))
         buildConfigField("String", "QW_NET_NAME", ep("qw.netName"))
         buildConfigField("String", "QW_SOURCE_ID", ep("qw.sourceId"))
+        /** 稽查取证照片的 8 位 HMAC 防伪码密钥（secrets/ 里，公开仓库为空串，代码侧有兜底） */
+        buildConfigField("String", "AUDIT_HMAC_KEY", ep("audit.hmac"))
         // 供热签名密钥包由 CMakeLists.txt 按源树相对路径（src/main/cpp/generated/）引用，
         // 不走命令行传绝对路径：工程目录含中文时 CMake 会把它转成 '???'，ninja 直接找不到文件。
         // 原生加固（D1）：C++ 自己解析 APK 签名块、反调试、注入扫描

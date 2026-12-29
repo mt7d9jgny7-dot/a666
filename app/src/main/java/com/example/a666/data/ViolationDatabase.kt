@@ -6,11 +6,13 @@ import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
+import com.example.a666.data.dao.InspectionSubmitDao
 import com.example.a666.data.dao.OaCheckinLogDao
 import com.example.a666.data.dao.OaFenceDao
 import com.example.a666.data.dao.OaUserDao
 import com.example.a666.data.dao.PlatformAccountDao
 import com.example.a666.data.dao.ViolationUserDao
+import com.example.a666.data.entity.InspectionSubmitEntity
 import com.example.a666.data.entity.OaCheckinLogEntity
 import com.example.a666.data.entity.OaFenceEntity
 import com.example.a666.data.entity.OaUserEntity
@@ -42,9 +44,10 @@ import com.example.a666.data.entity.ViolationUserEntity
 @Database(
     entities = [
         ViolationUserEntity::class, PlatformAccountEntity::class,
-        OaUserEntity::class, OaFenceEntity::class, OaCheckinLogEntity::class
+        OaUserEntity::class, OaFenceEntity::class, OaCheckinLogEntity::class,
+        InspectionSubmitEntity::class
     ],
-    version = 11,
+    version = 12,
     exportSchema = false
 )
 abstract class ViolationDatabase : RoomDatabase() {
@@ -53,6 +56,7 @@ abstract class ViolationDatabase : RoomDatabase() {
     abstract fun oaUserDao(): OaUserDao
     abstract fun oaFenceDao(): OaFenceDao
     abstract fun oaCheckinLogDao(): OaCheckinLogDao
+    abstract fun inspectionSubmitDao(): InspectionSubmitDao
 
     companion object {
         private const val DB_NAME = "violation.db"
@@ -80,6 +84,54 @@ abstract class ViolationDatabase : RoomDatabase() {
             }
         }
 
+        /** v11 → v12：新增稽查上报队列 `inspection_submit`（照片不留本地，只存临时路径与防伪码） */
+        val MIGRATION_11_12 = object : Migration(11, 12) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `inspection_submit` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `card_no` TEXT NOT NULL,
+                        `community` TEXT NOT NULL,
+                        `building` TEXT NOT NULL,
+                        `unit` TEXT NOT NULL,
+                        `room_no` TEXT NOT NULL,
+                        `valve_state` INTEGER NOT NULL,
+                        `heat_state` TEXT NOT NULL,
+                        `remark` TEXT NOT NULL,
+                        `photos` TEXT NOT NULL,
+                        `photo_count` INTEGER NOT NULL,
+                        `hw_codes` TEXT NOT NULL,
+                        `captured_at` INTEGER NOT NULL,
+                        `lat` REAL NOT NULL,
+                        `lon` REAL NOT NULL,
+                        `address` TEXT NOT NULL,
+                        `state` INTEGER NOT NULL,
+                        `attempt` INTEGER NOT NULL,
+                        `last_error` TEXT,
+                        `server_id` TEXT,
+                        `server_audit_time` TEXT,
+                        `aid` TEXT,
+                        `submit_at` INTEGER NOT NULL,
+                        `idem_key` TEXT NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS `index_inspection_submit_idem_key` " +
+                        "ON `inspection_submit` (`idem_key`)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_inspection_submit_state` " +
+                        "ON `inspection_submit` (`state`)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_inspection_submit_card_no_captured_at` " +
+                        "ON `inspection_submit` (`card_no`, `captured_at`)"
+                )
+            }
+        }
+
         @Volatile private var INSTANCE: ViolationDatabase? = null
 
         fun get(context: Context): ViolationDatabase =
@@ -89,7 +141,7 @@ abstract class ViolationDatabase : RoomDatabase() {
                 )
                     // 整库加密：口令来自 DbKey（每台设备一把本机密钥）
                     .openHelperFactory(DbKey.factory(context.applicationContext, DB_NAME))
-                    .addMigrations(MIGRATION_9_10, MIGRATION_10_11)
+                    .addMigrations(MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12)
                     // OA / 热源 / 设置共用这个小库；独立线程池，在线查询跑批时不跟它排队
                     .setQueryExecutor(DbExecutors.query("violation", 2))
                     .setTransactionExecutor(DbExecutors.transaction("violation", 1))

@@ -59,6 +59,13 @@ enum class LicenseFeature(val min: LicenseLevel) {
     ROOM_TEMP(LicenseLevel.STANDARD),
     QUANWANG_STATIONS(LicenseLevel.STANDARD),
     PLATFORM_ACCOUNTS(LicenseLevel.STANDARD),
+    /**
+     * 违规户上报公司稽查（拍照取证 → 写公司稽查台账）。
+     *
+     * 定在「标准」：一线稽查员就是这个档，且不必连带放开全量数据 / Token 库 / 大楼更新。
+     * 想放开到基础级只需把这里改成 [LicenseLevel.BASIC]（一行常量）。
+     */
+    AUDIT_REPORT(LicenseLevel.STANDARD),
 
     // 专业：全量 + 大楼更新 + Token 库
     MATRIX_UPDATE(LicenseLevel.PRO),

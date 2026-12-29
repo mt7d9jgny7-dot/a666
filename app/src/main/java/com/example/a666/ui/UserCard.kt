@@ -58,10 +58,13 @@ fun UserCard(
     season: String = "",
     fixedHeight: Dp? = null,
     onCopy: () -> Unit,
-    onMarkViolation: (() -> Unit)? = null
+    onMarkViolation: (() -> Unit)? = null,
+    /** 非空才画「稽查上报」：调用方按授权级别决定传不传，级别不足时连按钮都不出现 */
+    onAuditReport: (() -> Unit)? = null
 ) {
     // 二次确认状态
     var showConfirmDialog by remember { mutableStateOf(false) }
+    var showAuditDialog by remember { mutableStateOf(false) }
 
     // 显示设置 → 六个状态各有一套配色（字体 / 背景 / 标识）：总开关 + 该项目开关 +
     // 「在用户卡片渲染」+ 分项开关全部成立才用自定义色，否则沿用下面的内置默认色。
@@ -148,6 +151,16 @@ fun UserCard(
                                 Text("标记违规", fontSize = 12.sp, color = Color.White)
                             }
                         }
+                        if (onAuditReport != null) {
+                            Button(
+                                onClick = { showAuditDialog = true },
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                modifier = Modifier.heightIn(min = 48.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFEF6C00))
+                            ) {
+                                Text("稽查上报", fontSize = 12.sp, color = Color.White)
+                            }
+                        }
                     }
                 }
             } else {
@@ -176,6 +189,18 @@ fun UserCard(
                             colors = ButtonDefaults.buttonColors(containerColor = Color.Red)
                         ) {
                             Text("标记违规", fontSize = 10.sp, color = Color.White)
+                        }
+                    }
+
+                    if (onAuditReport != null) {
+                        Spacer(Modifier.width(4.dp))
+                        Button(
+                            onClick = { showAuditDialog = true },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                            modifier = Modifier.height(24.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFEF6C00))
+                        ) {
+                            Text("稽查上报", fontSize = 10.sp, color = Color.White)
                         }
                     }
 
@@ -251,6 +276,31 @@ fun UserCard(
         }
     }
 
+    // 稽查上报二次确认：明确写清"会写进公司台账"，不做静默写入
+    if (showAuditDialog && overlayAllowed()) {
+        AlertDialog(
+            onDismissRequest = { showAuditDialog = false },
+            title = { Text("确认上报公司稽查？") },
+            text = {
+                Text(
+                    "将把这一户的阀门/供热状态、稽查说明与现场照片提交到公司供热稽查台账，" +
+                        "并计入本月稽查覆盖率。记录提交后不可在 App 内撤回。"
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showAuditDialog = false
+                        onAuditReport?.invoke()
+                    }
+                ) { Text("去上报", color = Color(0xFFEF6C00)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showAuditDialog = false }) { Text("取消") }
+            }
+        )
+    }
+
     // 二次确认弹窗（锁屏时收起：AlertDialog 是独立窗口，会盖到密码锁上面）
     if (showConfirmDialog && overlayAllowed()) {
         AlertDialog(
@@ -282,7 +332,8 @@ fun UserCard(
     profile: UserProfile,
     fixedHeight: Dp? = null,
     onCopy: () -> Unit,
-    onMarkViolation: (() -> Unit)? = null
+    onMarkViolation: (() -> Unit)? = null,
+    onAuditReport: (() -> Unit)? = null
 ) {
     UserCard(
         cardNo = profile.cardNo,
@@ -304,7 +355,8 @@ fun UserCard(
         season = profile.season,
         fixedHeight = fixedHeight,
         onCopy = onCopy,
-        onMarkViolation = onMarkViolation
+        onMarkViolation = onMarkViolation,
+        onAuditReport = onAuditReport
     )
 }
 

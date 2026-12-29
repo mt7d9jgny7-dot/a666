@@ -29,7 +29,9 @@ fun ProfilePopup(
     profile: UserProfile,
     onDismiss: () -> Unit,
     onCopy: () -> Unit,
-    onMarkViolation: () -> Unit
+    onMarkViolation: () -> Unit,
+    /** 非空才画「稽查上报」按钮：由调用方按授权级别决定，级别不足时按钮不出现（不提示门槛） */
+    onAuditReport: (() -> Unit)? = null
 ) {
     // Popup 是独立窗口，会画在密码锁上面：锁着的时候干脆不挂
     if (!overlayAllowed()) return
@@ -61,6 +63,12 @@ fun ProfilePopup(
                     onMarkViolation = {
                         onMarkViolation()
                         Toast.makeText(ctx, "已记录违规", Toast.LENGTH_SHORT).show()
+                    },
+                    onAuditReport = onAuditReport?.let { cb ->
+                        {
+                            onDismiss()
+                            cb()
+                        }
                     }
                 )
             }

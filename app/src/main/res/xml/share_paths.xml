@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 授权文件分享用：只暴露 cacheDir/share 这一个目录，且只读给被授权的接收方 -->
+<!-- 授权文件分享用：cacheDir/share 只读给被授权的接收方；
+     稽查取证：filesDir/audit_tmp 仅供系统相机写入原图（用完立即转存/删除） -->
 <paths>
     <cache-path name="share" path="share/" />
+    <files-path name="audit_tmp" path="audit_tmp/" />
 </paths>

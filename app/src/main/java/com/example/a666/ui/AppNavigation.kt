@@ -217,6 +217,19 @@ fun AppNavigation(prefsManager: PrefsManager) {
                     type = NavType.StringType; defaultValue = "0"
                 })
             ) { Gate(LicenseFeature.LAB_OA, nav) { com.example.a666.oa.OaFenceMapScreen(nav) } }
+
+            // 稽查登记（标准及以上）：单户取证上报 + 待上报队列。
+            // 入口只在大楼查看的用户弹窗里出现（级别不足时连按钮都不画），这里再兜一层门禁。
+            composable(
+                "audit_report/{cardNo}",
+                arguments = listOf(navArgument("cardNo") { type = NavType.StringType })
+            ) { entry ->
+                val cardNo = entry.arguments?.getString("cardNo").orEmpty()
+                Gate(LicenseFeature.AUDIT_REPORT, nav) { InspectionReportScreen(nav, cardNo) }
+            }
+            composable("audit_queue") {
+                Gate(LicenseFeature.AUDIT_REPORT, nav) { InspectionQueueScreen(nav) }
+            }
         }
     }
 }

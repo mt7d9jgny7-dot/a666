@@ -338,7 +338,11 @@ fun MatrixScreen(
             profile = profile,
             onDismiss = { vm.selectedProfile = null },
             onCopy = { vm.copyCardNo(clipboardManager) },
-            onMarkViolation = { vm.markViolation { } }
+            onMarkViolation = { vm.markViolation { } },
+            // 稽查上报：级别不足时传 null，按钮不出现（不弹"需要更高权限"这类暴露门槛的提示）
+            onAuditReport = if (AccessPolicy.allows(license.level, LicenseFeature.AUDIT_REPORT)) {
+                { nav.navigate("audit_report/${profile.cardNo}") }
+            } else null
         )
     }
 
