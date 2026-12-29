@@ -51,10 +51,31 @@ object UpdateNotes {
     private const val RANK_ALL = -1
 
     /**
+     * 去掉说明里的 HTML 注释块。
+     *
+     * 发版说明末尾那段「分级写法说明」是写给人看的注释，线上除了 GitHub 网页，
+     * 客户端「检查更新」也直接把 Release 正文当纯文本贴出来 —— 注释不清掉，用户就会看到
+     * `<!--`、`-->` 和一堆标记对照表。1.9.52～1.9.54 的说明都带这段，所以这里做兜底清除。
+     */
+    private fun stripComments(body: String): String {
+        var s = body
+        // ① 完整注释块（可能跨多行）
+        s = s.replace(Regex("""<!--[\s\S]*?-->"""), "")
+        // ② 没闭合的开头：说明正文不会写在注释后面，直接截断
+        val open = s.indexOf("<!--")
+        if (open >= 0) s = s.substring(0, open)
+        // ③ 只剩半截的结束标记 / 分隔线
+        return s.lines()
+            .filterNot { it.trim().startsWith("-->") }
+            .joinToString("\n")
+            .trim()
+    }
+
+    /**
      * 按级别过滤说明正文。返回可直接显示的文本：只含本级可见条目 + 末尾固定那句稳定性说明。
      */
     fun filter(body: String, level: LicenseLevel): String {
-        val raw = body.trim()
+        val raw = stripComments(body)
         if (raw.isEmpty()) return "- $TAIL"
 
         // 只有完全不含任何 8 位 hex 标记语法才按老版本整段兼容（只补一句稳定性）；
