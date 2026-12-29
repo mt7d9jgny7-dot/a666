@@ -39,8 +39,10 @@ data class CommStatRow(
     @ColumnInfo(name = "h") val h: String = "",
     @ColumnInfo(name = "n") val n: Int = 0,
     @ColumnInfo(name = "b") val b: Int = 0,
-    /** 本季已缴费（用暖）户数：供暖大冒险的小区难度要按用暖率加权 */
-    @ColumnInfo(name = "w") val w: Int = 0
+    /** 本季已缴费（用暖）户数：供暖大冒险的小区难度要按用暖率加权（面积金额都为 0 的不算用暖） */
+    @ColumnInfo(name = "w") val w: Int = 0,
+    /** 禁止缴费户数：每户让该小区的怪物难度额外 +2.0× */
+    @ColumnInfo(name = "b10") val b10: Int = 0
 )
 
 /** 楼栋统计（小地图用） */
@@ -100,13 +102,18 @@ interface UserInfoDao {
     fun communitiesRaw(): Flow<List<CipherCell>>
 
     /**
-     * 小区清单 + 户数 + 楼栋数 + 本季用暖户数（供暖大冒险的「大地图」）。
+     * 小区清单 + 户数 + 楼栋数 + 本季用暖户数 + 禁止缴费户数（供暖大冒险的「大地图」）。
      * 只做一次 GROUP BY，不把 3 万多户搬进内存；名字取该小区任意一行的密文（同组同值）。
-     * 用暖口径与「查看用暖率」一致：season 前两位 = 00（本季已缴）。
+     * 用暖口径：season 前两位 = 00（本季已缴），且面积与金额不能同时为 0——都为 0 的按欠费、不计用暖。
+     * 面积/金额台账列与在线查询列（q_*）任一有值即算有计量数据。
+     * 禁缴口径：season 前两位 = 10（禁止缴费户），每户给小区难度额外加权。
      */
     @Query(
         "SELECT MAX(c_comm) AS name, h_comm AS h, COUNT(*) AS n, COUNT(DISTINCT h_bld) AS b, " +
-            "SUM(CASE WHEN substr(season, 1, 2) = '00' THEN 1 ELSE 0 END) AS w " +
+            "SUM(CASE WHEN substr(season, 1, 2) = '00' AND (" +
+            "heat_area > 0 OR amount > 0 OR q_heat_area > 0 OR q_receivable > 0" +
+            ") THEN 1 ELSE 0 END) AS w, " +
+            "SUM(CASE WHEN substr(season, 1, 2) = '10' THEN 1 ELSE 0 END) AS b10 " +
             "FROM user_info WHERE c_comm <> '' GROUP BY h_comm"
     )
     suspend fun commStatsRaw(): List<CommStatRow>

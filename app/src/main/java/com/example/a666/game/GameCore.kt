@@ -186,24 +186,24 @@ data class Gear(
     var level: Int = 0,
     val set: String? = null
 ) {
-    /** 强化后的实际属性（每 +1 提升 6% 基础） */
+    /** 强化后的实际属性（每 +1 提升 3% 基础，最多 15 级 → 1.45 倍） */
     fun atkNow(): Int = scaled(atk)
     fun hpNow(): Int = scaled(hp)
     fun defNow(): Int = scaled(def)
     fun critNow(): Double = crit * (1.0 + 0.03 * level)
     fun spdNow(): Double = spd * (1.0 + 0.03 * level)
 
-    private fun scaled(base: Int): Int = (base * (1.0 + 0.06 * level)).roundToInt()
+    private fun scaled(base: Int): Int = (base * (1.0 + 0.03 * level)).roundToInt()
 
     /** 强化到下一级的费用 */
     fun upgradeCost(): Double = 60.0 * Math.pow(1.62, level.toDouble())
 
     /** 粗评分：用于背包满了自动分解最差的一件 */
-    fun score(): Double = atk * 3.0 + hp * 0.6 + def * 1.2 + crit * 30.0 + spd * 20.0
+    fun score(): Double = atk * 3.0 + hp * 1.0 + def * 2.0 + crit * 30.0 + spd * 20.0
 
     /** 这件装备主要强在哪一项（自动熔炼按属性筛选时用） */
     fun primaryAttr(): Attr {
-        val scores = doubleArrayOf(atk * 3.0, hp * 0.6, def * 1.2, crit * 30.0, spd * 20.0)
+        val scores = doubleArrayOf(atk * 3.0, hp * 1.0, def * 2.0, crit * 30.0, spd * 20.0)
         var best = 0
         for (i in 1 until scores.size) if (scores[i] > scores[best]) best = i
         return Attr.values()[best]
@@ -318,11 +318,12 @@ object GearFactory {
         val q = qualityRoll(kind, tier, variant, rnd)
         val w = weights(slot)
 
-        // 基础强度：随怪物强度线性抬升，再乘品质倍率
-        val str = (6.0 + 4.2 * scale) * q.mult / 2.5
+        // 基础强度：随怪物强度线性抬升，再乘品质倍率。
+        // 数值按「同一 scale 的怪物」为标尺给，保证装备与怪物同比例成长，不会越滚越离谱。
+        val str = (6.0 + 2.6 * scale) * q.mult / 2.5
         val atk = (str * w[0]).roundToInt()
-        val hp = (str * 7.0 * w[1]).roundToInt()
-        val def = (str * 1.4 * w[2]).roundToInt()
+        val hp = (str * 3.0 * w[1]).roundToInt()
+        val def = (str * 0.55 * w[2]).roundToInt()
         val crit = w[3] * (22.0 + 10.0 * q.ordinal)
         val spd = w[4] * (46.0 + 18.0 * q.ordinal)
 
@@ -353,8 +354,16 @@ object GearFactory {
 }
 
 /** 一关（一户）的静态信息 + 怪物数值 */
-data class Room(val roomKey: String, val unit: String, val floor: String, val roomNo: String,
-                val area: Double, val kind: MobKind)
+data class Room(
+    val roomKey: String,
+    val unit: String,
+    val floor: String,
+    val roomNo: String,
+    val area: Double,
+    val kind: MobKind,
+    /** 用户卡片里那套「详细地址」：楼栋-单元-房间，直接取卡片口径，界面不再自己拼 */
+    val addr: String = ""
+)
 
 data class Mob(
     val kind: MobKind,
@@ -370,11 +379,35 @@ data class Mob(
     fun color(): Long = tier.color
 }
 
+/**
+ * 自动熔炼的判定规则（纯函数，方便单测）：
+ * 品级、属性都勾了＝两者要同时命中；只勾一边＝只看那一边；两边都不勾＝不熔。
+ */
+object SmeltRule {
+    fun hit(g: Gear, qualities: Set<String>, attrs: Set<String>): Boolean {
+        if (qualities.isEmpty() && attrs.isEmpty()) return false
+        val hitQ = qualities.isEmpty() || g.quality.name in qualities
+        val hitA = attrs.isEmpty() || g.primaryAttr().name in attrs
+        return hitQ && hitA
+    }
+}
+
 object Combat {
 
-    /** 户状态 → 怪物类别（缴费状态码 + 上一季季度位 + 本季台账） */
-    fun kindOf(stateCode: String, lastQuarterBit: Char, curStatus: String): MobKind = when {
+    /**
+     * 户状态 → 怪物类别（缴费状态码 + 上一季季度位 + 本季台账 + 面积金额）。
+     * 供暖面积和金额都是 0 的户没有真实用量，按「欠费」算，不当成已缴。
+     */
+    fun kindOf(
+        stateCode: String,
+        lastQuarterBit: Char,
+        curStatus: String,
+        heatArea: Double = 1.0,
+        amount: Double = 1.0
+    ): MobKind = when {
         stateCode == "10" -> MobKind.BLOCKED
+        // 面积与金额都为 0（没有可用计量数据）→ 视为欠费
+        heatArea <= 0.0 && amount <= 0.0 -> MobKind.UNUSED
         stateCode == "00" -> MobKind.USED
         stateCode == "01" -> if (lastQuarterBit == '0') MobKind.LAST_UNUSED else MobKind.UNUSED
         else -> when {
@@ -393,12 +426,15 @@ object Combat {
     /** 用暖率系数：用暖率越低越难（100% → 1.0，每降 10% +1.0，60% → 5.0，0% → 11.0） */
     fun warmCoef(warmRate: Double): Double = 1.0 + (1.0 - warmRate.coerceIn(0.0, 1.0)) * 10.0
 
+    /** 禁止缴费户加权：每有 1 户禁缴户，小区难度再 +2.0× */
+    fun blockedCoef(blocked: Int): Double = blocked.coerceAtLeast(0) * 2.0
+
     /**
-     * 小区难度 = 户数系数 × 用暖率系数（两者叠加）。
-     * 例：2078 户（户数 2.9）× 用暖率 60%（5.0）≈ 14.5×。
+     * 小区难度 = 户数系数 × 用暖率系数 + 禁缴户加权。
+     * 例：2078 户（户数 2.9）× 用暖率 60%（5.0）+ 2 户禁缴（4.0）≈ 18.5×。
      */
-    fun communityCoef(households: Int, warmRate: Double = 1.0): Double =
-        sizeCoef(households) * warmCoef(warmRate)
+    fun communityCoef(households: Int, warmRate: Double = 1.0, blocked: Int = 0): Double =
+        sizeCoef(households) * warmCoef(warmRate) + blockedCoef(blocked)
 
     /**
      * 生成某一户的怪物：只在该户被进入（首次或失败重进）时调用。

@@ -21,7 +21,14 @@ sealed interface PayQueryResult {
         val heatArea: Double,
         val receivable: Double
     ) : PayQueryResult {
-        val isOwed: Boolean get() = total > 0.0
+        /**
+         * 面积与金额都为 0：这一户没有真实计量数据（空户 / 未挂表 / 平台返回空），
+         * 不能当成「已缴清」，按欠费处理。
+         */
+        val zeroMeter: Boolean get() = total <= 0.0 && heatArea <= 0.0
+
+        /** 待缴金额 > 0，或面积金额都为 0，都算欠费 */
+        val isOwed: Boolean get() = total > 0.0 || zeroMeter
     }
 
     /** token 过期或无效（接口 errcode == 2） */

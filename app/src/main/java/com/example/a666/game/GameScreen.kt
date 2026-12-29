@@ -240,33 +240,36 @@ private fun MiniBar(fraction: Double, color: Color) {
 
 // ─── 小控件 ───────────────────────────────────────────────────────
 
-/** 可点的小胶囊：统一宽高（4 列等分、高 32dp），选中淡色底 + 同色描边；浅色品级（白/加强）文字改深色 */
+/** 可点的小胶囊：统一宽高（4 列等分、高 34dp），选中淡色底 + 同色描边；浅色品级（白/加强）文字改深色 */
 @Composable
 private fun Chip(text: String, on: Boolean, tint: Color? = null, onClick: () -> Unit) {
     val base = tint ?: MaterialTheme.colorScheme.primary
     val label = if (on) (if (base.luminance() > 0.62f) MaterialTheme.colorScheme.onSurface else base)
-    else MaterialTheme.colorScheme.outline
+    else MaterialTheme.colorScheme.onSurfaceVariant
     Box(
         Modifier
             .fillMaxWidth()
-            .height(32.dp)
+            .height(34.dp)
             .background(
-                if (on) base.copy(alpha = 0.20f) else MaterialTheme.colorScheme.surfaceVariant,
-                RoundedCornerShape(9.dp)
+                if (on) base.copy(alpha = 0.20f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.60f),
+                RoundedCornerShape(10.dp)
             )
-            .then(
-                if (on) Modifier.border(1.dp, base.copy(alpha = 0.55f), RoundedCornerShape(9.dp)) else Modifier
+            .border(
+                width = 1.dp,
+                color = if (on) base.copy(alpha = 0.60f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.75f),
+                shape = RoundedCornerShape(10.dp)
             )
             .clickable { onClick() },
         contentAlignment = Alignment.Center
     ) {
         Text(
-            text, fontSize = 11.5.sp,
+            text, fontSize = 12.sp,
             color = label,
             fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
             maxLines = 1, softWrap = false,
             overflow = TextOverflow.Ellipsis,
-            textAlign = androidx.compose.ui.text.style.TextAlign.Center
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+            modifier = Modifier.padding(horizontal = 4.dp)
         )
     }
 }
@@ -279,8 +282,8 @@ private fun ChipGrid(
 ) {
     val cols = 4
     labels.chunked(cols).forEachIndexed { rowIdx, chunk ->
-        if (rowIdx > 0) Spacer(Modifier.height(6.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+        if (rowIdx > 0) Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
             chunk.forEachIndexed { i, item ->
                 Box(Modifier.weight(1f)) {
                     Chip(item.first, item.second, item.third) { onClick(rowIdx * cols + i) }
@@ -414,7 +417,8 @@ private fun CommunityList(engine: GameEngine, scope: kotlinx.coroutines.Coroutin
                     Text("${c.buildings} 栋楼 · ${c.households} 户 · 已清 $cleared 户",
                         fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Text(
-                        "用暖率 ${String.format("%.1f", c.warmRate * 100)}% · 户数 ${String.format("%.1f", Combat.sizeCoef(c.households))}× × 用暖率 ${String.format("%.1f", Combat.warmCoef(c.warmRate))}×",
+                        "用暖率 ${String.format("%.1f", c.warmRate * 100)}% · 户数 ${String.format("%.1f", Combat.sizeCoef(c.households))}× × 用暖率 ${String.format("%.1f", Combat.warmCoef(c.warmRate))}×" +
+                            if (c.blocked > 0) " + 禁缴户 ${c.blocked} × ${String.format("%.1f", Combat.blockedCoef(c.blocked))}×" else "",
                         fontSize = 10.sp, color = MaterialTheme.colorScheme.outline
                     )
                     Spacer(Modifier.height(5.dp))
@@ -479,11 +483,13 @@ private fun RoomList(engine: GameEngine) {
                 Row(Modifier.padding(horizontal = 10.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text(
-                            "${if (r.unit.isBlank()) "" else r.unit + "单元 "}${if (r.floor.isBlank()) "" else r.floor + "层 "}${r.roomNo}",
+                            r.addr.ifBlank {
+                                "${if (r.unit.isBlank()) "" else r.unit + "单元 "}${if (r.floor.isBlank()) "" else r.floor + "层 "}${r.roomNo}"
+                            },
                             fontSize = 13.sp, fontWeight = FontWeight.SemiBold
                         )
                         Text(
-                            "${r.kind.label} · ${if (r.area > 0.0) String.format("%.0f", r.area) + "㎡" else "面积未登记"}",
+                            "${r.kind.label} · ${if (r.area > 0.0) String.format("%.0f", r.area) + "㎡" else "面积/金额为 0，按欠费计"}",
                             fontSize = 10.5.sp, color = MaterialTheme.colorScheme.outline
                         )
                     }
@@ -528,7 +534,7 @@ private fun FightTab(engine: GameEngine) {
         Column(Modifier.padding(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    room?.let { "${it.unit}单元 ${it.floor}层 ${it.roomNo}" } ?: "",
+                    room?.let { it.addr.ifBlank { "${it.unit}单元 ${it.floor}层 ${it.roomNo}" } } ?: "",
                     fontSize = 15.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f)
                 )
                 Text(
@@ -740,7 +746,12 @@ private fun SmeltDialog(engine: GameEngine, onClose: () -> Unit) {
                     Attr.values().map { Triple(it.label, it.name in engine.save.smeltAttrs, null) }
                 ) { i -> engine.toggleSmeltAttr(Attr.values()[i]) }
                 Text(
-                    "品级多选＝这些品级的掉落会被熔掉；属性多选＝主属性命中的也会被熔掉，两处都不选时只按品级。已装备的装备不会被动。",
+                    if (engine.save.smeltAttrs.isEmpty())
+                        "只勾品级＝这些品级的掉落全熔；属性一个不勾就不按属性筛。两边都勾＝要同时命中。"
+                    else if (engine.save.smeltQualities.isEmpty())
+                        "只勾属性＝主属性命中的掉落全熔；品级一个不勾就不按品级筛。"
+                    else
+                        "品级、属性都勾了＝两者要同时命中才熔；只勾一边就只看那一边。已装备的装备不动。",
                     fontSize = 10.sp, color = MaterialTheme.colorScheme.outline,
                     modifier = Modifier.padding(top = 10.dp)
                 )
@@ -758,8 +769,7 @@ private fun SmeltDialog(engine: GameEngine, onClose: () -> Unit) {
 private fun smeltSummary(save: GameSave): String {
     val q = Quality.values().filter { it.name in save.smeltQualities }.map { it.label }
     val a = Attr.values().filter { it.name in save.smeltAttrs }.map { it.label }
-    return "品级 ${if (q.isEmpty()) "未选" else q.joinToString("、")} · 属性 ${if (a.isEmpty()) "未选" else a.joinToString("、")}"
-}
+    return "品级 ${if (q.isEmpty()) "未选" else q.joinToString("、")} · 属性 ${if (a.isEmpty()) "未选" else a.joinToString("、")}"}
 
 // ─── 成长 ─────────────────────────────────────────────────────────
 

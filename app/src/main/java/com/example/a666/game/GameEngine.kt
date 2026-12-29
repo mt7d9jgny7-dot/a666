@@ -7,6 +7,7 @@ import androidx.compose.runtime.setValue
 import com.example.a666.data.AppDatabase
 import com.example.a666.data.Sec
 import com.example.a666.data.SeasonStack
+import com.example.a666.data.entity.shortAddressOf
 import com.example.a666.license.LicenseStore
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -15,13 +16,19 @@ import kotlin.math.min
 import kotlin.math.pow
 import kotlin.random.Random
 
-/** 大地图一项：一个小区（warm = 本季已缴费户数，用来算用暖率） */
-data class CommunityInfo(val name: String, val households: Int, val buildings: Int, val warm: Int = 0) {
+/** 大地图一项：一个小区（warm = 本季已缴费户数、blocked = 禁止缴费户数，用来算难度） */
+data class CommunityInfo(
+    val name: String,
+    val households: Int,
+    val buildings: Int,
+    val warm: Int = 0,
+    val blocked: Int = 0
+) {
     /** 用暖率 0~1；没有户数据时按 100% 处理，不额外加惩罚 */
     val warmRate: Double get() = if (households > 0) (warm.toDouble() / households).coerceIn(0.0, 1.0) else 1.0
 
-    /** 小区难度：户数系数 × 用暖率系数 */
-    val coef: Double get() = Combat.communityCoef(households, warmRate)
+    /** 小区难度：户数系数 × 用暖率系数，再加每户禁缴户 +2.0× */
+    val coef: Double get() = Combat.communityCoef(households, warmRate, blocked)
 }
 
 /** 小地图一项：一栋楼 */
@@ -33,7 +40,7 @@ class GameRepo(ctx: Context) {
 
     suspend fun communities(): List<CommunityInfo> =
         dao.commStatsRaw()
-            .map { CommunityInfo(Sec.dec(it.name), it.n, it.b, it.w) }
+            .map { CommunityInfo(Sec.dec(it.name), it.n, it.b, it.w, it.b10) }
             .filter { it.name.isNotBlank() }
             .sortedBy { it.name }
 
@@ -46,19 +53,26 @@ class GameRepo(ctx: Context) {
     /** 一栋楼里的全部户 → 关卡列表（按单元/楼层/房号排好，进度就是「打到第几户」） */
     suspend fun rooms(community: String, building: String): List<Room> =
         dao.getRooms(community, building).map { e ->
+            // 台账列没有值时退到「在线查询结果」列，两者都空才算没有计量数据
+            val effHeat = if (e.heatArea > 0.0) e.heatArea else e.qHeatArea
+            val effAmount = if (e.amount > 0.0) e.amount else e.qReceivable
             val kind = Combat.kindOf(
                 e.stateCode,
                 SeasonStack.bitAt(e.season, 1),
-                runCatching { Sec.dec(e.curStatus) }.getOrDefault("")
+                runCatching { Sec.dec(e.curStatus) }.getOrDefault(""),
+                effHeat,
+                effAmount
             )
-            val area = if (e.heatArea > 0.0) e.heatArea else e.buildArea
+            val area = if (effHeat > 0.0) effHeat else e.buildArea
             Room(
                 roomKey = "$community|$building|${e.unit}|${e.roomNo}",
                 unit = e.unit,
                 floor = e.floor,
                 roomNo = e.roomNo,
                 area = area,
-                kind = kind
+                kind = kind,
+                // 与用户卡片「详细地址」同口径：楼栋-单元-房间
+                addr = shortAddressOf(e.building, e.unit, e.room, e.roomNo)
             )
         }
 }
@@ -175,8 +189,9 @@ class GameEngine private constructor(private val ctx: Context) {
         comm = c
         bld = b
         households = info.households
-        commRate = communities.firstOrNull { it.name == c }?.warmRate ?: 1.0
-        coef = Combat.communityCoef(info.households, commRate)
+        val civ = communities.firstOrNull { it.name == c }
+        commRate = civ?.warmRate ?: 1.0
+        coef = Combat.communityCoef(info.households, commRate, civ?.blocked ?: 0)
         rooms = runCatching { repo.rooms(c, b) }.getOrDefault(emptyList())
         loading = false
         if (rooms.isEmpty()) return
@@ -244,9 +259,10 @@ class GameEngine private constructor(private val ctx: Context) {
         if (browseComm.isNotBlank()) comm = browseComm
         bld = building
         households = total
-        commRate = communities.firstOrNull { it.name == comm }?.warmRate ?: 1.0
-        // 小区难度 = 户数系数 × 用暖率系数（用暖率越低越难）
-        coef = Combat.communityCoef(total, commRate)
+        val civ = communities.firstOrNull { it.name == comm }
+        commRate = civ?.warmRate ?: 1.0
+        // 小区难度 = 户数系数 × 用暖率系数 + 每户禁缴户 +2.0×（用暖率越低、禁缴户越多越难）
+        coef = Combat.communityCoef(total, commRate, civ?.blocked ?: 0)
         loading = true; bump()
         rooms = runCatching { repo.rooms(comm, building) }.getOrDefault(emptyList())
         loading = false
@@ -332,7 +348,9 @@ class GameEngine private constructor(private val ctx: Context) {
         mobTimer -= dt
         if (mobTimer <= 0.0) {
             mobTimer = 1.7
-            val raw = max(1.0, m.atk - p.def * 0.35)
+            // 防御减伤封顶 45%：装备防御再高也不会把怪物打成挠痒痒
+            val cut = (p.def * 0.35 / m.atk).coerceIn(0.0, 0.45)
+            val raw = max(1.0, m.atk * (1.0 - cut))
             playerHp -= raw
             if (playerHp <= 0.0) {
                 playerHp = p.hp
@@ -406,18 +424,22 @@ class GameEngine private constructor(private val ctx: Context) {
 
     // ─── 自动熔炼 / 自动换图 / 自动升难度 ─────────────────────────────
 
-    /** 按「品级 + 主属性」筛过一遍背包，命中的直接熔成值班点（不碰已装备的） */
+    /**
+     * 按「品级 / 主属性」筛过一遍背包，命中的直接熔成值班点（不碰已装备的）。
+     * 两个筛选条件是「且」关系，但某一边一个都没勾时那一边不参与判定：
+     * 只勾品级＝只看品级，只勾属性＝只看属性，两边都勾＝两者同时命中，两边都不勾＝不熔。
+     */
     fun runAutoSmelt() {
         if (!save.autoSmelt) return
         val qs = save.smeltQualities
         val attrs = save.smeltAttrs
-        if (qs.isEmpty() || attrs.isEmpty()) return
+        if (qs.isEmpty() && attrs.isEmpty()) return
         var count = 0
         var sum = 0.0
         val it = save.bag.iterator()
         while (it.hasNext()) {
             val g = it.next()
-            if (g.quality.name in qs && g.primaryAttr().name in attrs) {
+            if (SmeltRule.hit(g, qs, attrs)) {
                 sum += max(10.0, g.score() * 0.05)
                 it.remove()
                 count++
@@ -437,13 +459,17 @@ class GameEngine private constructor(private val ctx: Context) {
         bump(); persist()
     }
 
+    /** 改品级筛选：改完立刻按新条件扫一遍现有背包 */
     fun toggleSmeltQuality(q: Quality) {
         if (!save.smeltQualities.remove(q.name)) save.smeltQualities.add(q.name)
+        runAutoSmelt()
         bump(); persist()
     }
 
+    /** 改属性筛选：改完立刻按新条件扫一遍现有背包 */
     fun toggleSmeltAttr(a: Attr) {
         if (!save.smeltAttrs.remove(a.name)) save.smeltAttrs.add(a.name)
+        runAutoSmelt()
         bump(); persist()
     }
 
@@ -527,15 +553,21 @@ class GameEngine private constructor(private val ctx: Context) {
 
         val nextBld = buildings.firstOrNull { buildingCleared(comm, it) < it.households }
         if (nextBld != null) {
+            // 自动换楼只换「打哪栋」，不把界面从大地图/小地图踢到关卡页：停在用户原来的层级
+            val view = mapView
             addLog("${bld} 已清空，自动换到 ${nextBld.name}。")
             openBuilding(nextBld.name, nextBld.households)
+            mapView = view
             return
         }
         val nextComm = nextCommunity()
         if (nextComm != null) {
+            val view = mapView
             addLog("${comm} 已清空，自动切到 ${nextComm.name}（难度 ${String.format("%.1f", nextComm.coef)}×，用暖率 ${String.format("%.1f", nextComm.warmRate * 100)}%）。")
             loadBuildings(nextComm.name)
             openFirstBuilding()
+            // 原来在大地图就留在大地图（小地图同理），关卡页不主动弹出
+            mapView = view
             return
         }
         if (!allMapsCleared()) addLog("没有可自动切换的小区了，先回大地图看看。")
