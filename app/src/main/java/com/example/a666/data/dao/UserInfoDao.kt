@@ -31,6 +31,24 @@ data class WarmStatRow(
 data class CipherCell(@ColumnInfo(name = "v") val v: String = "")
 
 /**
+ * 小区统计（值班室游戏的大地图用）：一行一个小区。
+ * 返回值只有「密文列取一条」+ 计数，调用方自行解密名字，不额外读取任何户行。
+ */
+data class CommStatRow(
+    @ColumnInfo(name = "name") val name: String = "",
+    @ColumnInfo(name = "h") val h: String = "",
+    @ColumnInfo(name = "n") val n: Int = 0,
+    @ColumnInfo(name = "b") val b: Int = 0
+)
+
+/** 楼栋统计（小地图用） */
+data class BldStatRow(
+    @ColumnInfo(name = "name") val name: String = "",
+    @ColumnInfo(name = "h") val h: String = "",
+    @ColumnInfo(name = "n") val n: Int = 0
+)
+
+/**
  * warm_stat 一行 → 展示用行。
  * 「查看用暖率」的两个入口（整楼明细、小区排行）原来各写了一遍同样的字段搬运，统一放这里。
  */
@@ -78,6 +96,23 @@ interface UserInfoDao {
 
     @Query("SELECT MAX(c_comm) AS v FROM user_info WHERE c_comm <> '' GROUP BY h_comm")
     fun communitiesRaw(): Flow<List<CipherCell>>
+
+    /**
+     * 小区清单 + 户数 + 楼栋数（值班室文字冒险的「大地图」）。
+     * 只做一次 GROUP BY，不把 3 万多户搬进内存；名字取该小区任意一行的密文（同组同值）。
+     */
+    @Query(
+        "SELECT MAX(c_comm) AS name, h_comm AS h, COUNT(*) AS n, COUNT(DISTINCT h_bld) AS b " +
+            "FROM user_info WHERE c_comm <> '' GROUP BY h_comm"
+    )
+    suspend fun commStatsRaw(): List<CommStatRow>
+
+    /** 某小区里的楼栋清单 + 户数（「小地图」） */
+    @Query(
+        "SELECT MAX(c_bld) AS name, h_bld AS h, COUNT(*) AS n " +
+            "FROM user_info WHERE h_comm = :hComm AND c_bld <> '' GROUP BY h_bld"
+    )
+    suspend fun bldStatsRaw(hComm: String): List<BldStatRow>
 
     @Query("SELECT MAX(c_bld) AS v FROM user_info WHERE h_comm = :hComm AND c_bld <> '' GROUP BY h_bld")
     suspend fun buildingsRaw(hComm: String): List<CipherCell>

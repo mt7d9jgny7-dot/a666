@@ -211,6 +211,8 @@ fun AppNavigation(prefsManager: PrefsManager) {
             // 位置模拟（实验室）：主页面 + 地图选点
             composable("dev_mock") { Gate(LicenseFeature.LAB_MOCK, nav) { com.example.a666.dev.mock.MockScreen(nav) } }
             composable("dev_mock_map") { Gate(LicenseFeature.LAB_MOCK, nav) { com.example.a666.dev.mock.MockMapScreen(nav) } }
+            // 值班室文字冒险（实验室，内测及以上）：地图与怪物读本机用户库，只读不写
+            composable("dev_game") { Gate(LicenseFeature.LAB_GAME, nav) { com.example.a666.game.GameScreen(nav) } }
 
 
             // OA（实验室，开发者及以上）：总页 + 自动打卡 + 账号管理 + 围栏 + 外出上报

@@ -1,0 +1,428 @@
+package com.example.a666.game
+
+import kotlin.math.ceil
+import kotlin.math.floor
+import kotlin.math.log2
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+import kotlin.random.Random
+
+/**
+ * 值班室 · 管网征途 —— 游戏静态数据与算法（纯文字冒险 + 放置增量）。
+ *
+ * 地图、怪物、掉落全部来自本机用户库（heating.db.user_info）：
+ *  - 小区 = 大地图；大楼 = 小地图；房间（一户）= 一个关卡；
+ *  - 户的缴费状态决定怪物类别与稀有度分布，户的供暖面积决定怪物血量与产出。
+ * 这一层只放「表格 + 纯函数」，不碰数据库、不碰界面。
+ */
+
+/** 怪物基础级别（颜色档） */
+enum class MobTier(val label: String, val short: String, val color: Long, val mult: Double) {
+    GRAY("灰色", "普通", 0xFF9AA0A6, 1.0),
+    WHITE("白色", "加强", 0xFFE8EAED, 1.5),
+    BLUE("蓝色", "精英", 0xFF5B9BF8, 2.0),
+    PURPLE("紫色", "稀有", 0xFFA55CF0, 3.0),
+    ORANGE("橙色", "史诗", 0xFFF08A24, 5.0),
+    GOLD("金色", "传奇", 0xFFE8C34A, 10.0);
+
+    /** 是否允许出现「加强 / 首领 / 远古」变体：灰白只有普通，蓝紫有 +，橙金全套 */
+    val hasPlus: Boolean get() = this != GRAY && this != WHITE
+    val hasBoss: Boolean get() = this == ORANGE || this == GOLD
+}
+
+/** 变体等级：普通 1×、加强 2×、加强2 4×、首领 8×、远古 16×（逐级 2 倍） */
+enum class MobVariant(val suffix: String, val mult: Double) {
+    NORMAL("", 1.0),
+    PLUS("+", 2.0),
+    PLUS2("++", 4.0),
+    BOSS("S", 8.0),
+    ANCIENT("SS", 16.0)
+}
+
+/** 怪物类别：直接对应户的缴费状态 */
+enum class MobKind(val label: String, val iface: String) {
+    USED("用暖户", "暖流"),
+    UNUSED("未用暖户", "寒魇"),
+    LAST_UNUSED("上年用今年未用", "断缴怨灵"),
+    BLOCKED("禁止缴费户", "封禁者")
+}
+
+/** 一个候选（级别 + 变体 + 权重） */
+data class MobRoll(val tier: MobTier, val variant: MobVariant, val w: Double)
+
+object MobTable {
+    private fun d(t: MobTier, v: MobVariant, w: Double) = MobRoll(t, v, w)
+
+    /** 用暖户：灰30 白25 蓝20 蓝+15 紫5 紫+5 */
+    val USED = listOf(
+        d(MobTier.GRAY, MobVariant.NORMAL, 30.0),
+        d(MobTier.WHITE, MobVariant.NORMAL, 25.0),
+        d(MobTier.BLUE, MobVariant.NORMAL, 20.0),
+        d(MobTier.BLUE, MobVariant.PLUS, 15.0),
+        d(MobTier.PURPLE, MobVariant.NORMAL, 5.0),
+        d(MobTier.PURPLE, MobVariant.PLUS, 5.0)
+    )
+
+    /** 未用暖户：紫25 紫+20 橙20 橙+15 橙++10 金5 金+4 金++1 */
+    val UNUSED = listOf(
+        d(MobTier.PURPLE, MobVariant.NORMAL, 25.0),
+        d(MobTier.PURPLE, MobVariant.PLUS, 20.0),
+        d(MobTier.ORANGE, MobVariant.NORMAL, 20.0),
+        d(MobTier.ORANGE, MobVariant.PLUS, 15.0),
+        d(MobTier.ORANGE, MobVariant.PLUS2, 10.0),
+        d(MobTier.GOLD, MobVariant.NORMAL, 5.0),
+        d(MobTier.GOLD, MobVariant.PLUS, 4.0),
+        d(MobTier.GOLD, MobVariant.PLUS2, 1.0)
+    )
+
+    /** 上年用今年未用：橙++35 橙S20 金++30 金S10 橙SS4 金SS1 */
+    val LAST_UNUSED = listOf(
+        d(MobTier.ORANGE, MobVariant.PLUS2, 35.0),
+        d(MobTier.ORANGE, MobVariant.BOSS, 20.0),
+        d(MobTier.GOLD, MobVariant.PLUS2, 30.0),
+        d(MobTier.GOLD, MobVariant.BOSS, 10.0),
+        d(MobTier.ORANGE, MobVariant.ANCIENT, 4.0),
+        d(MobTier.GOLD, MobVariant.ANCIENT, 1.0)
+    )
+
+    /** 禁止缴费户：橙SS55 金SS45 */
+    val BLOCKED = listOf(
+        d(MobTier.ORANGE, MobVariant.ANCIENT, 55.0),
+        d(MobTier.GOLD, MobVariant.ANCIENT, 45.0)
+    )
+
+    fun rolls(kind: MobKind): List<MobRoll> = when (kind) {
+        MobKind.USED -> USED
+        MobKind.UNUSED -> UNUSED
+        MobKind.LAST_UNUSED -> LAST_UNUSED
+        MobKind.BLOCKED -> BLOCKED
+    }
+
+    fun roll(kind: MobKind, rnd: Random): MobRoll {
+        val list = rolls(kind)
+        val total = list.sumOf { it.w }
+        var x = rnd.nextDouble() * total
+        for (r in list) {
+            x -= r.w
+            if (x <= 0.0) return r
+        }
+        return list.last()
+    }
+}
+
+/** 装备槽：全身 18 格（含戒指 4 槽、饰品 2 槽） */
+enum class Slot(val label: String) {
+    MAIN("主手武器"),
+    OFF("副手武器"),
+    GLOVES("手套"),
+    WRIST("护腕"),
+    VEST("背心"),
+    SHIRT("衬衣"),
+    COAT("外套"),
+    WAIST("马甲"),
+    PANTS("裤子"),
+    SOCKS("袜子"),
+    SHOES("鞋"),
+    NECKLACE("项链"),
+    RING1("戒指·左一"),
+    RING2("戒指·左二"),
+    RING3("戒指·右一"),
+    RING4("戒指·右二"),
+    TRINKET1("饰品一"),
+    TRINKET2("饰品二");
+
+    val isWeapon: Boolean get() = this == MAIN || this == OFF
+    val isArmor: Boolean get() = this in setOf(VEST, SHIRT, COAT, WAIST, PANTS, SOCKS)
+}
+
+/** 装备品级：灰/白/蓝/紫/橙/金 + 绿色（套装） */
+enum class Quality(val label: String, val color: Long, val mult: Double) {
+    GRAY("普通", 0xFF9AA0A6, 1.0),
+    WHITE("加强", 0xFFE8EAED, 1.6),
+    BLUE("精英", 0xFF5B9BF8, 2.5),
+    PURPLE("稀有", 0xFFA55CF0, 4.0),
+    ORANGE("史诗", 0xFFF08A24, 6.5),
+    GOLD("传奇", 0xFFE8C34A, 10.0),
+    GREEN("套装", 0xFF57C57A, 12.0)
+}
+
+/** 一件装备 */
+data class Gear(
+    val id: String,
+    val slot: Slot,
+    val quality: Quality,
+    val name: String,
+    val atk: Int,
+    val hp: Int,
+    val def: Int,
+    val crit: Double,
+    val spd: Double,
+    var level: Int = 0,
+    val set: String? = null
+) {
+    /** 强化后的实际属性（每 +1 提升 6% 基础） */
+    fun atkNow(): Int = scaled(atk)
+    fun hpNow(): Int = scaled(hp)
+    fun defNow(): Int = scaled(def)
+    fun critNow(): Double = crit * (1.0 + 0.03 * level)
+    fun spdNow(): Double = spd * (1.0 + 0.03 * level)
+
+    private fun scaled(base: Int): Int = (base * (1.0 + 0.06 * level)).roundToInt()
+
+    /** 强化到下一级的费用 */
+    fun upgradeCost(): Double = 60.0 * Math.pow(1.62, level.toDouble())
+
+    /** 粗评分：用于背包满了自动分解最差的一件 */
+    fun score(): Double = atk * 3.0 + hp * 0.6 + def * 1.2 + crit * 30.0 + spd * 20.0
+}
+
+object GearFactory {
+    private val WEAPONS = listOf(
+        "管钳", "活动扳手", "管子割刀", "热熔机", "压力钳", "打压泵", "除污器", "水表扳手", "铁锤", "疏通簧"
+    )
+    private val KEY_ORIGINAL = listOf(
+        "原装一字锁闭阀钥匙", "原装十字锁闭阀钥匙", "原装A型锁闭阀钥匙", "原装B型锁闭阀钥匙",
+        "原装C型锁闭阀钥匙", "原装D型锁闭阀钥匙", "原装智能卡锁闭阀钥匙"
+    )
+    private val KEY_SELF = listOf(
+        "自配一字锁闭阀钥匙", "自配十字锁闭阀钥匙", "自配A型锁闭阀钥匙", "自配B型锁闭阀钥匙",
+        "自配C型锁闭阀钥匙", "自配D型锁闭阀钥匙", "自配智能卡锁闭阀钥匙"
+    )
+    private val GLOVE = listOf("三针劳保手套", "绝缘橡胶手套", "牛皮焊接手套", "迪卡侬防寒手套", "北面抓绒手套", "安踏运动手套")
+    private val WRIST = listOf("李宁护腕", "迪卡侬护腕", "北面加压护腕", "骆驼保暖护腕", "安踏弹力护腕")
+    private val VEST = listOf("优衣库羽绒背心", "骆驼抓绒背心", "北面轻量背心", "雅戈尔羊毛背心", "恒源祥保暖背心")
+    private val SHIRT = listOf("海澜之家保暖衬衣", "优衣库法兰绒衬衣", "七匹狼纯棉衬衣", "雅戈尔免烫衬衣", "森马加绒衬衣")
+    private val COAT = listOf("波司登羽绒服", "北面冲锋衣", "骆驼工装外套", "海澜之家羊毛大衣", "优衣库轻型羽绒外套")
+    private val WAIST = listOf("恒源祥羊绒马甲", "雅戈尔西装马甲", "骆驼多袋马甲", "南极人保暖马甲")
+    private val PANTS = listOf("优衣库加绒裤", "七匹狼休闲裤", "北面软壳冲锋裤", "海澜之家西裤", "骆驼工装裤")
+    private val SOCKS = listOf("恒源祥羊毛袜", "迪卡侬运动袜", "南极人加厚棉袜", "优衣库HEATTECH袜")
+    private val SHOES = listOf("骆驼工装靴", "迪卡侬徒步鞋", "安踏保暖跑鞋", "李宁户外鞋", "北面登山鞋")
+    private val NECKLACE = listOf("周大福金项链", "老凤祥银项链", "潮宏基锁骨链", "中国黄金福字链", "潘多拉串珠项链")
+    private val RING = listOf("周大福足金戒指", "老凤祥素圈戒指", "中国黄金转运珠戒指", "潮宏基碎钻戒指", "潘多拉珐琅戒指")
+    private val TRINKET = listOf("卡西欧电子表", "天梭机械表", "浪琴腕表", "飞亚达石英表", "华为手环", "小米智能表")
+
+    private val PREFIX = listOf(
+        "加固", "精制", "老班长", "检修", "退休", "值班室", "锅炉房", "抢修", "零下二十度", "热水"
+    )
+
+    private fun pool(slot: Slot): List<String> = when (slot) {
+        Slot.MAIN, Slot.OFF -> if (Random.nextBoolean()) WEAPONS + KEY_ORIGINAL + KEY_SELF else KEY_ORIGINAL + KEY_SELF + WEAPONS
+        Slot.GLOVES -> GLOVE
+        Slot.WRIST -> WRIST
+        Slot.VEST -> VEST
+        Slot.SHIRT -> SHIRT
+        Slot.COAT -> COAT
+        Slot.WAIST -> WAIST
+        Slot.PANTS -> PANTS
+        Slot.SOCKS -> SOCKS
+        Slot.SHOES -> SHOES
+        Slot.NECKLACE -> NECKLACE
+        Slot.RING1, Slot.RING2, Slot.RING3, Slot.RING4 -> RING
+        Slot.TRINKET1, Slot.TRINKET2 -> TRINKET
+    }
+
+    /** 槽位权重：决定这件装备偏向攻击 / 生命 / 防御 / 暴击 */
+    private fun weights(slot: Slot): DoubleArray = when (slot) {
+        Slot.MAIN -> doubleArrayOf(1.0, 0.10, 0.0, 0.030, 0.0)
+        Slot.OFF -> doubleArrayOf(0.55, 0.10, 0.20, 0.010, 0.0)
+        Slot.GLOVES -> doubleArrayOf(0.28, 0.05, 0.05, 0.010, 0.040)
+        Slot.WRIST -> doubleArrayOf(0.10, 0.05, 0.50, 0.020, 0.0)
+        Slot.VEST -> doubleArrayOf(0.05, 1.60, 0.45, 0.0, 0.0)
+        Slot.SHIRT -> doubleArrayOf(0.05, 1.40, 0.40, 0.0, 0.0)
+        Slot.COAT -> doubleArrayOf(0.05, 1.80, 0.55, 0.0, 0.0)
+        Slot.WAIST -> doubleArrayOf(0.06, 1.20, 0.35, 0.005, 0.0)
+        Slot.PANTS -> doubleArrayOf(0.05, 1.30, 0.45, 0.0, 0.010)
+        Slot.SOCKS -> doubleArrayOf(0.0, 0.55, 0.10, 0.0, 0.015)
+        Slot.SHOES -> doubleArrayOf(0.03, 0.70, 0.20, 0.0, 0.030)
+        Slot.NECKLACE -> doubleArrayOf(0.30, 0.20, 0.10, 0.040, 0.0)
+        Slot.RING1, Slot.RING2, Slot.RING3, Slot.RING4 -> doubleArrayOf(0.22, 0.10, 0.05, 0.020, 0.0)
+        Slot.TRINKET1, Slot.TRINKET2 -> doubleArrayOf(0.20, 0.45, 0.10, 0.030, 0.010)
+    }
+
+    /** 品质权重随怪物级别抬档 */
+    fun qualityRoll(kind: MobKind, tier: MobTier, variant: MobVariant, rnd: Random): Quality {
+        val w = ArrayList<Pair<Quality, Double>>()
+        fun add(q: Quality, v: Double) = w.add(q to v)
+        when (tier) {
+            MobTier.GRAY -> { add(Quality.GRAY, 72.0); add(Quality.WHITE, 28.0) }
+            MobTier.WHITE -> { add(Quality.WHITE, 62.0); add(Quality.BLUE, 30.0); add(Quality.GRAY, 8.0) }
+            MobTier.BLUE -> { add(Quality.BLUE, 55.0); add(Quality.WHITE, 20.0); add(Quality.PURPLE, 25.0) }
+            MobTier.PURPLE -> { add(Quality.PURPLE, 52.0); add(Quality.BLUE, 22.0); add(Quality.ORANGE, 22.0); add(Quality.GREEN, 4.0) }
+            MobTier.ORANGE -> { add(Quality.ORANGE, 50.0); add(Quality.PURPLE, 20.0); add(Quality.GOLD, 22.0); add(Quality.GREEN, 8.0) }
+            MobTier.GOLD -> { add(Quality.GOLD, 45.0); add(Quality.ORANGE, 25.0); add(Quality.GREEN, 30.0) }
+        }
+        // 变体越高越容易出套装绿
+        val bump = when (variant) {
+            MobVariant.NORMAL -> 0.0
+            MobVariant.PLUS -> 3.0
+            MobVariant.PLUS2 -> 8.0
+            MobVariant.BOSS -> 16.0
+            MobVariant.ANCIENT -> 30.0
+        }
+        val green = w.firstOrNull { it.first == Quality.GREEN }
+        if (green != null) {
+            val idx = w.indexOf(green)
+            w[idx] = Quality.GREEN to (green.second + bump)
+        } else if (bump > 0.0) {
+            w.add(Quality.GREEN to bump)
+        }
+        val total = w.sumOf { it.second }
+        var x = rnd.nextDouble() * total
+        for (p in w) { x -= p.second; if (x <= 0.0) return p.first }
+        return w.last().first
+    }
+
+    /** 生成一件装备；[scale] = 怪物强度（级别×变体×小区系数），决定属性量级 */
+    fun make(
+        kind: MobKind,
+        tier: MobTier,
+        variant: MobVariant,
+        scale: Double,
+        rnd: Random
+    ): Gear {
+        val slot = Slot.values()[rnd.nextInt(Slot.values().size)]
+        val q = qualityRoll(kind, tier, variant, rnd)
+        val w = weights(slot)
+
+        // 基础强度：随怪物强度线性抬升，再乘品质倍率
+        val str = (6.0 + 4.2 * scale) * q.mult / 2.5
+        val atk = (str * w[0]).roundToInt()
+        val hp = (str * 7.0 * w[1]).roundToInt()
+        val def = (str * 1.4 * w[2]).roundToInt()
+        val crit = w[3] * (22.0 + 10.0 * q.ordinal)
+        val spd = w[4] * (46.0 + 18.0 * q.ordinal)
+
+        val base = pool(slot).random(rnd)
+        val prefix = if (q == Quality.GREEN) "" else PREFIX.random(rnd)
+        val setName = if (q == Quality.GREEN) {
+            when (variant) {
+                MobVariant.BOSS -> "传奇套装"
+                MobVariant.ANCIENT -> "远古套装"
+                else -> "史诗套装"
+            }
+        } else null
+
+        val displayName = when {
+            q == Quality.GREEN -> "【$setName】$base"
+            else -> "$prefix·$base"
+        }
+        return Gear(
+            id = "g" + System.nanoTime().toString(36) + rnd.nextInt(9999),
+            slot = slot,
+            quality = q,
+            name = displayName,
+            atk = atk, hp = hp, def = def,
+            crit = crit, spd = spd,
+            set = setName
+        )
+    }
+}
+
+/** 一关（一户）的静态信息 + 怪物数值 */
+data class Room(val roomKey: String, val unit: String, val floor: String, val roomNo: String,
+                val area: Double, val kind: MobKind)
+
+data class Mob(
+    val kind: MobKind,
+    val tier: MobTier,
+    val variant: MobVariant,
+    val hpMax: Double,
+    val atk: Double,
+    val reward: Double,
+    val itemChance: Double,
+    val scale: Double
+) {
+    val label: String get() = "${tier.label}·${tier.short}${variant.suffix}"
+    fun color(): Long = tier.color
+}
+
+object Combat {
+
+    /** 户状态 → 怪物类别（缴费状态码 + 上一季季度位 + 本季台账） */
+    fun kindOf(stateCode: String, lastQuarterBit: Char, curStatus: String): MobKind = when {
+        stateCode == "10" -> MobKind.BLOCKED
+        stateCode == "00" -> MobKind.USED
+        stateCode == "01" -> if (lastQuarterBit == '0') MobKind.LAST_UNUSED else MobKind.UNUSED
+        else -> when {
+            curStatus.contains("缴") && !curStatus.contains("未") -> MobKind.USED
+            lastQuarterBit == '0' -> MobKind.LAST_UNUSED
+            else -> MobKind.UNUSED
+        }
+    }
+
+    /** 小区难度系数：户数越多越难（1.0 ~ 3.6） */
+    fun communityCoef(households: Int): Double {
+        val h = max(20, households)
+        return 1.0 + (log2(h.toDouble() / 120.0).coerceAtLeast(0.0)) * 0.45
+    }
+
+    /** 生成某一户的怪物（同一户在同一季里恒定，重开 App 不变） */
+    fun mobOf(room: Room, coef: Double, season: Int): Mob {
+        val seed = (room.roomKey + "#" + season).hashCode()
+        val rnd = Random(seed)
+        val roll = MobTable.roll(room.kind, rnd)
+        val area = if (room.area > 0.0) room.area else 70.0
+        val scale = roll.tier.mult * roll.variant.mult * coef
+        val hp = (28.0 + area * 0.55) * scale
+        val atk = (4.2 + area * 0.035) * scale * 0.55
+        val reward = (6.0 + area * 0.12) * scale * 0.9
+        val chance = when (roll.tier) {
+            MobTier.GRAY -> 0.06
+            MobTier.WHITE -> 0.09
+            MobTier.BLUE -> 0.13
+            MobTier.PURPLE -> 0.18
+            MobTier.ORANGE -> 0.24
+            MobTier.GOLD -> 0.32
+        } + roll.variant.ordinal * 0.03
+        return Mob(room.kind, roll.tier, roll.variant, hp, atk, reward, chance.coerceAtMost(0.75), scale)
+    }
+}
+
+/** 玩家面板 */
+data class Panel(
+    val atk: Double,
+    val hp: Double,
+    val def: Double,
+    val crit: Double,
+    val spd: Double,
+    val setBonus: Double
+)
+
+object Stats {
+    fun panel(level: Int, gear: List<Gear>, prestiges: Int): Panel {
+        var atk = 0.0; var hp = 0.0; var def = 0.0; var crit = 0.0; var spd = 0.0
+        val sets = HashMap<String, Int>()
+        for (g in gear) {
+            atk += g.atkNow(); hp += g.hpNow(); def += g.defNow(); crit += g.critNow(); spd += g.spdNow()
+            g.set?.let { sets[it] = (sets[it] ?: 0) + 1 }
+        }
+        // 套装：2 件 +10% 攻，4 件 +12% 血，6 件 +6% 暴击
+        var setAtk = 0.0; var setHp = 0.0; var setCrit = 0.0
+        for ((_, n) in sets) {
+            if (n >= 2) setAtk += 0.10
+            if (n >= 4) setHp += 0.12
+            if (n >= 6) setCrit += 6.0
+        }
+        val pMult = 1.0 + 0.15 * prestiges
+        val baseAtk = 12.0 + 4.0 * level
+        val baseHp = 130.0 + 26.0 * level
+        val baseDef = 2.0 + 1.0 * level
+        val totalAtk = (baseAtk + atk) * pMult * (1.0 + setAtk)
+        val totalHp = (baseHp + hp) * pMult * (1.0 + setHp)
+        val totalDef = (baseDef + def) * pMult
+        val totalCrit = (5.0 + crit + setCrit).coerceAtMost(75.0)
+        val totalSpd = (1.0 + spd / 100.0).coerceAtMost(3.0)
+        return Panel(totalAtk, totalHp, totalDef, totalCrit, totalSpd, setAtk + setHp)
+    }
+
+    fun levelCost(level: Int): Double = 80.0 * Math.pow(1.32, level.toDouble())
+
+    /** 换季所需：累计通关户数 */
+    fun prestigeNeed(): Int = 1000
+
+    fun prestigeGain(cleared: Int): Int {
+        if (cleared < prestigeNeed()) return 0
+        return floor(Math.pow(cleared.toDouble() / prestigeNeed().toDouble(), 0.7) * 2.0).toInt().coerceAtLeast(1)
+    }
+}
