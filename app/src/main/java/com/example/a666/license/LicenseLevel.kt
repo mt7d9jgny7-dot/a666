@@ -22,6 +22,19 @@ enum class LicenseLevel(val code: String, val label: String, val rank: Int) {
     DEVELOPER("developer", "开发者", 4),
     OWNER("owner", "所有者", 5);
 
+    /**
+     * 游戏角色属性倍率：随 Key 级别递增（基础 1.0 / 标准 1.2 / 专业 1.5 /
+     * 内测 2.0 / 开发者 3.0 / 所有者 5.0），只放大攻/血/防，不改暴击与攻速。
+     */
+    fun statMultiplier(): Double = when (this) {
+        BASIC -> 1.0
+        STANDARD -> 1.2
+        PRO -> 1.5
+        INSIDER -> 2.0
+        DEVELOPER -> 3.0
+        OWNER -> 5.0
+    }
+
     companion object {
         fun of(code: String?): LicenseLevel? =
             entries.firstOrNull { it.code == code }
@@ -76,8 +89,8 @@ enum class LicenseFeature(val min: LicenseLevel) {
     LAB_DB(LicenseLevel.INSIDER),
     LAB_SCRIPT(LicenseLevel.INSIDER),
     LAB_MOCK(LicenseLevel.INSIDER),
-    /** 供暖大冒险：纯文字冒险 + 放置增量，地图/怪物全部取自本机用户库 */
-    LAB_GAME(LicenseLevel.INSIDER),
+    /** 供暖大冒险：纯文字冒险 + 放置增量，地图/怪物全部取自本机用户库；主页入口，基础级即可见 */
+    GAME_ENTRY(LicenseLevel.BASIC),
     // 后台保活向导（内测及以上）：主页实验室下方 + OA 页「OA 账号管理」下方两个入口
     BG_GUIDE(LicenseLevel.INSIDER),
 

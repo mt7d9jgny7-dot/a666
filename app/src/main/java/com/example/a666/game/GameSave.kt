@@ -43,13 +43,26 @@ data class GameSave(
         })
     }.toString()
     companion object {
-        private const val PREF = "a666_game_v1"
+        private const val PREF_BASE = "a666_game_v1"
         private const val KEY = "save"
 
-        fun load(ctx: Context): GameSave {
-            val raw = runCatching {
-                ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).getString(KEY, null)
-            }.getOrNull() ?: return GameSave()
+        /**
+         * 存档槽位 = 授权 Key 里的姓名摘要。
+         * 换 Key 但姓名没变 → 同一个槽，进度接着走；姓名变了 → 新槽，等于换号重新开局。
+         */
+        fun slotOf(name: String): String {
+            val raw = name.trim().ifBlank { "值班员" }
+            val digest = java.security.MessageDigest.getInstance("SHA-256")
+                .digest(raw.toByteArray(Charsets.UTF_8))
+            return digest.joinToString("") { String.format("%02x", it) }.take(16)
+        }
+
+        private fun prefs(ctx: Context, slot: String) =
+            ctx.getSharedPreferences("${PREF_BASE}_$slot", Context.MODE_PRIVATE)
+
+        fun load(ctx: Context, slot: String): GameSave {
+            val raw = runCatching { prefs(ctx, slot).getString(KEY, null) }.getOrNull()
+                ?: return GameSave()
             return runCatching {
                 val o = JSONObject(raw)
                 val s = GameSave(
@@ -81,17 +94,16 @@ data class GameSave(
             }.getOrDefault(GameSave())
         }
 
-        fun save(ctx: Context, s: GameSave) {
+        fun save(ctx: Context, s: GameSave, slot: String) {
             runCatching {
                 s.lastSeen = System.currentTimeMillis()
-                ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE)
-                    .edit().putString(KEY, s.toJson()).apply()
+                prefs(ctx, slot).edit().putString(KEY, s.toJson()).apply()
             }
         }
 
-        fun reset(ctx: Context) {
+        fun reset(ctx: Context, slot: String) {
             runCatching {
-                ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit().clear().apply()
+                prefs(ctx, slot).edit().clear().apply()
             }
         }
     }

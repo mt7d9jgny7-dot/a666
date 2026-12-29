@@ -169,6 +169,12 @@ private fun StatusBar(engine: GameEngine) {
                     fontSize = 11.sp, color = MaterialTheme.colorScheme.outline
                 )
             }
+            if (engine.levelMult > 1.0) {
+                Text(
+                    "Key 级别加成 ×${String.format("%.1f", engine.levelMult)}（${engine.levelLabel}）",
+                    fontSize = 11.sp, color = MaterialTheme.colorScheme.outline
+                )
+            }
             if (engine.offlineNote.isNotBlank()) {
                 Spacer(Modifier.height(4.dp))
                 Text(engine.offlineNote, fontSize = 11.sp, color = MaterialTheme.colorScheme.primary)
@@ -552,7 +558,7 @@ private fun GrowthTab(engine: GameEngine) {
         Card(shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.padding(12.dp)) {
                 Text("本季档案", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                Text("值班员 ${engine.playerName} · 第 ${engine.save.season} 季 · Lv${engine.save.level}",
+                Text("${engine.playerName} · 第 ${engine.save.season} 季 · Lv${engine.save.level} · Key 级别 ${engine.levelLabel} ×${String.format("%.1f", engine.levelMult)}",
                     fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Text("累计通关 ${engine.save.totalCleared()} 户 · 击败 ${engine.save.killed} 只 · 最近级别 ${engine.save.bestLabel.ifBlank { "—" }}",
                     fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)

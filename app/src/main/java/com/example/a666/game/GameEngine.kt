@@ -63,12 +63,22 @@ class GameRepo(ctx: Context) {
  */
 class GameEngine(private val ctx: Context) {
 
-    val save: GameSave = GameSave.load(ctx)
+    /** 角色名：取授权 Key 里登记的使用者姓名；没导入过 Key 时叫「无名氏」 */
+    val playerName: String = run {
+        val lic = LicenseStore.state.value
+        if (!lic.hasKey) "无名氏" else lic.name.trim().ifBlank { "无名氏" }
+    }
+
+    /** 存档槽位跟着姓名走：同名接着玩，换了姓名就是换号、重新开局 */
+    private val slot: String = GameSave.slotOf(playerName)
+
+    val save: GameSave = GameSave.load(ctx, slot)
     private val repo = GameRepo(ctx)
     private val rnd = Random(System.currentTimeMillis())
 
-    /** 角色名：取授权 Key 里登记的使用者姓名；没导入 Key 时退回「值班员」 */
-    val playerName: String = LicenseStore.state.value.name.trim().ifBlank { "值班员" }
+    /** Key 级别带来的角色属性倍率：基础 1.0、标准 1.2、专业 1.5、内测 2.0、开发者 3.0、所有者 5.0 */
+    val levelMult: Double = LicenseStore.state.value.level.statMultiplier()
+    val levelLabel: String = LicenseStore.state.value.level.label
 
     /** 变化计数器：界面读它来触发重组（内部写，外部只读） */
     var rev by mutableStateOf(0)
@@ -99,12 +109,12 @@ class GameEngine(private val ctx: Context) {
     init {
         settleOffline()
         save.lastSeen = System.currentTimeMillis()
-        GameSave.save(ctx, save)
+        GameSave.save(ctx, save, slot)
     }
 
     // ─── 面板 / 进度 ───────────────────────────────────────────────
 
-    fun panel(): Panel = Stats.panel(save.level, save.equipped.values.toList(), save.prestiges)
+    fun panel(): Panel = Stats.panel(save.level, save.equipped.values.toList(), save.prestiges, levelMult)
 
     fun idleRate(): Double = 0.6 * (1.0 + save.killed * 0.8).pow(0.5)
 
@@ -351,7 +361,7 @@ class GameEngine(private val ctx: Context) {
     }
 
     fun resetAll() {
-        GameSave.reset(ctx)
+        GameSave.reset(ctx, slot)
         save.points = 0.0; save.level = 1; save.season = 1; save.prestiges = 0
         save.killed = 0; save.battles = 0; save.bestLabel = ""
         save.equipped.clear(); save.bag.clear(); save.cleared.clear()
@@ -380,7 +390,7 @@ class GameEngine(private val ctx: Context) {
         bump()
     }
 
-    fun persist() = GameSave.save(ctx, save)
+    fun persist() = GameSave.save(ctx, save, slot)
 
     companion object {
         fun fmt(v: Double): String = when {

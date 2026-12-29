@@ -209,6 +209,10 @@ private fun MainMenuColumn(
         if (AccessPolicy.allows(level, LicenseFeature.TOKEN_VAULT)) {
             RowEntry("Token 库", "手工录入 Token，加密保存") { nav.navigate("token_vault") }
         }
+        // 供暖大冒险：主页入口，基础级即可见（小区大地图 / 大楼小地图 / 一户一关）
+        if (AccessPolicy.allows(level, LicenseFeature.GAME_ENTRY)) {
+            RowEntry("供暖大冒险", "纯文字冒险 · 小区大地图 / 大楼小地图 / 一户一关 · 离线挂机") { nav.navigate("dev_game") }
+        }
 
         // 实验室：内测及以上可见；数据库 / 脚本 / 位置模拟 / OA 都从这里进
         if (AccessPolicy.allows(level, LicenseFeature.LAB_ENTRY)) {

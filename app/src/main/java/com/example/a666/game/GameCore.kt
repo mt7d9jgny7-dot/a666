@@ -390,7 +390,10 @@ data class Panel(
 )
 
 object Stats {
-    fun panel(level: Int, gear: List<Gear>, prestiges: Int): Panel {
+    /**
+     * @param keyMult 授权 Key 级别带来的属性倍率（基础 1.0 / 标准 1.2 / 专业 1.5 / 内测 2.0 / 开发者 3.0 / 所有者 5.0）
+     */
+    fun panel(level: Int, gear: List<Gear>, prestiges: Int, keyMult: Double = 1.0): Panel {
         var atk = 0.0; var hp = 0.0; var def = 0.0; var crit = 0.0; var spd = 0.0
         val sets = HashMap<String, Int>()
         for (g in gear) {
@@ -408,9 +411,9 @@ object Stats {
         val baseAtk = 12.0 + 4.0 * level
         val baseHp = 130.0 + 26.0 * level
         val baseDef = 2.0 + 1.0 * level
-        val totalAtk = (baseAtk + atk) * pMult * (1.0 + setAtk)
-        val totalHp = (baseHp + hp) * pMult * (1.0 + setHp)
-        val totalDef = (baseDef + def) * pMult
+        val totalAtk = (baseAtk + atk) * pMult * (1.0 + setAtk) * keyMult
+        val totalHp = (baseHp + hp) * pMult * (1.0 + setHp) * keyMult
+        val totalDef = (baseDef + def) * pMult * keyMult
         val totalCrit = (5.0 + crit + setCrit).coerceAtMost(75.0)
         val totalSpd = (1.0 + spd / 100.0).coerceAtMost(3.0)
         return Panel(totalAtk, totalHp, totalDef, totalCrit, totalSpd, setAtk + setHp)
