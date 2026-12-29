@@ -52,6 +52,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.navigation.NavHostController
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -69,7 +71,8 @@ import kotlin.math.roundToInt
 @Composable
 fun GameScreen(nav: NavHostController) {
     val ctx = LocalContext.current
-    val engine = remember { GameEngine(ctx) }
+    // 进程内单例：离开本页战斗照跑，回来还是同一个进度
+    val engine = remember { GameEngine.get(ctx) }
     val scope = rememberCoroutineScope()
     var tab by remember { mutableIntStateOf(0) }
 
@@ -77,28 +80,16 @@ fun GameScreen(nav: NavHostController) {
     LaunchedEffect(Unit) {
         if (engine.communities.isEmpty()) engine.loadCommunities()
     }
-    // 战斗心跳：0.25s 一次；离开页面就停
-    LaunchedEffect(Unit) {
-        var last = System.currentTimeMillis()
-        while (true) {
-            delay(250)
-            val now = System.currentTimeMillis()
-            engine.tick((now - last) / 1000.0)
-            engine.autoAdvance()
-            last = now
-        }
-    }
-    // 每 15s 落一次盘；退出页面再存一次
-    LaunchedEffect(Unit) {
-        while (true) { delay(15_000); engine.persist() }
-    }
+    // 心跳与自动存盘都在引擎里跑（GameEngine.startLoop），页面只负责显示
     DisposableEffect(Unit) {
         onDispose { engine.persist() }
     }
-    // 返回键：先退楼层，再退小区，最后交还给导航
-    BackHandler(enabled = engine.bld.isNotBlank() || engine.comm.isNotBlank()) {
-        if (engine.bld.isNotBlank()) engine.leaveBuilding()
-        else if (engine.comm.isNotBlank()) { engine.comm = ""; engine.buildings = emptyList() }
+    // 返回键：户列表 → 楼栋 → 小区 → 交还给导航（只会切视图，正在打的关不中断）
+    BackHandler(enabled = engine.mapView > 0) {
+        when (engine.mapView) {
+            2 -> engine.leaveBuilding()
+            1 -> engine.backToCommunities()
+        }
     }
 
     // 读一次 rev，让界面跟着引擎心跳重组
@@ -249,7 +240,7 @@ private fun MiniBar(fraction: Double, color: Color) {
 
 // ─── 小控件 ───────────────────────────────────────────────────────
 
-/** 可点的小胶囊：选中用底色淡填充 + 同色描边，未选用灰底；浅色品级（白/加强）文字改深色保证能看清 */
+/** 可点的小胶囊：统一宽高（4 列等分、高 32dp），选中淡色底 + 同色描边；浅色品级（白/加强）文字改深色 */
 @Composable
 private fun Chip(text: String, on: Boolean, tint: Color? = null, onClick: () -> Unit) {
     val base = tint ?: MaterialTheme.colorScheme.primary
@@ -257,6 +248,8 @@ private fun Chip(text: String, on: Boolean, tint: Color? = null, onClick: () -> 
     else MaterialTheme.colorScheme.outline
     Box(
         Modifier
+            .fillMaxWidth()
+            .height(32.dp)
             .background(
                 if (on) base.copy(alpha = 0.20f) else MaterialTheme.colorScheme.surfaceVariant,
                 RoundedCornerShape(9.dp)
@@ -264,16 +257,37 @@ private fun Chip(text: String, on: Boolean, tint: Color? = null, onClick: () -> 
             .then(
                 if (on) Modifier.border(1.dp, base.copy(alpha = 0.55f), RoundedCornerShape(9.dp)) else Modifier
             )
-            .clickable { onClick() }
-            .padding(vertical = 7.dp),
+            .clickable { onClick() },
         contentAlignment = Alignment.Center
     ) {
         Text(
-            text, fontSize = 12.sp,
+            text, fontSize = 11.5.sp,
             color = label,
             fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
-            maxLines = 1
+            maxLines = 1, softWrap = false,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center
         )
+    }
+}
+
+/** 胶囊网格：固定 4 列，空位用 Spacer 占宽，保证所有胶囊一样大 */
+@Composable
+private fun ChipGrid(
+    labels: List<Triple<String, Boolean, Color?>>,
+    onClick: (Int) -> Unit
+) {
+    val cols = 4
+    labels.chunked(cols).forEachIndexed { rowIdx, chunk ->
+        if (rowIdx > 0) Spacer(Modifier.height(6.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+            chunk.forEachIndexed { i, item ->
+                Box(Modifier.weight(1f)) {
+                    Chip(item.first, item.second, item.third) { onClick(rowIdx * cols + i) }
+                }
+            }
+            repeat(cols - chunk.size) { Spacer(Modifier.weight(1f)) }
+        }
     }
 }
 
@@ -311,10 +325,48 @@ private fun SwitchRow(label: String, sub: String, checked: Boolean, onChange: (B
 
 @Composable
 private fun MapTab(engine: GameEngine, scope: kotlinx.coroutines.CoroutineScope) {
-    when {
-        engine.comm.isBlank() -> CommunityList(engine, scope)
-        engine.bld.isBlank() -> BuildingList(engine, scope)
-        else -> RoomList(engine)
+    Column(Modifier.fillMaxSize()) {
+        // 正在打就挂一条横幅：列表页也能看到战况、一键回到战场
+        if (engine.mob != null && engine.mapView < 2) {
+            FightBanner(engine)
+            Spacer(Modifier.height(6.dp))
+        }
+        when (engine.mapView) {
+            1 -> BuildingList(engine, scope)
+            2 -> RoomList(engine)
+            else -> CommunityList(engine, scope)
+        }
+    }
+}
+
+/** 「战斗一直在跑」的提示条：点整条回到当前关卡 */
+@Composable
+private fun FightBanner(engine: GameEngine) {
+    val m = engine.mob ?: return
+    Card(
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier.fillMaxWidth().clickable { engine.mapView = 2 }
+    ) {
+        Row(Modifier.padding(horizontal = 10.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    "战斗继续中 · ${engine.comm} ${engine.bld}",
+                    fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    "${m.label} ${m.kind.iface} · 怪物血量 ${GameEngine.fmt(max(0.0, engine.mobHp))}/${GameEngine.fmt(engine.mobHpCap)}" +
+                        if (engine.cooldown > 0.0) " · 撤退中 ${engine.cooldown.roundToInt()}s" else "",
+                    fontSize = 10.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+            Text(
+                if (engine.auto) "回到战斗 ›" else "已暂停 · 回战场 ›",
+                fontSize = 11.5.sp, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold
+            )
+        }
     }
 }
 
@@ -342,7 +394,7 @@ private fun CommunityList(engine: GameEngine, scope: kotlinx.coroutines.Coroutin
         )
     }
     Text(
-        "自动换图、自动升难度、自动熔炼的开关都在「成长」页",
+        "自动战斗、自动换图、自动升难度的开关在「成长」页；自动熔炼在「装备」页点「设置」弹窗里调",
         fontSize = 10.5.sp, color = MaterialTheme.colorScheme.outline.copy(alpha = 0.75f),
         modifier = Modifier.padding(bottom = 6.dp)
     )
@@ -376,14 +428,15 @@ private fun CommunityList(engine: GameEngine, scope: kotlinx.coroutines.Coroutin
 @Composable
 private fun BuildingList(engine: GameEngine, scope: kotlinx.coroutines.CoroutineScope) {
     Row(Modifier.fillMaxWidth().padding(bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        TextButton(onClick = { engine.comm = ""; engine.buildings = emptyList() }) { Text("← 小区") }
-        Text(engine.comm, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
+        TextButton(onClick = { engine.backToCommunities() }) { Text("← 小区") }
+        Text(if (engine.browseComm.isBlank()) engine.comm else engine.browseComm,
+            fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
             modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
         Text("${engine.buildings.size} 栋", fontSize = 11.sp, color = MaterialTheme.colorScheme.outline)
     }
     LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         items(engine.buildings, key = { it.name }) { b ->
-            val cleared = engine.buildingCleared(b)
+            val cleared = engine.buildingCleared(engine.browseComm, b)
             val frac = if (b.households > 0) cleared.toDouble() / b.households else 0.0
             Card(shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()
                 .clickable { scope.launch { engine.openBuilding(b.name, b.households) } }) {
@@ -535,11 +588,13 @@ private fun FightTab(engine: GameEngine) {
 @Composable
 private fun GearTab(engine: GameEngine) {
     var bagMode by remember { mutableStateOf(true) }
+    var smeltDialog by remember { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth().padding(bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         Text("已装备 ${engine.save.equipped.size}/18", fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
             modifier = Modifier.weight(1f))
         TextButton(onClick = { bagMode = !bagMode }) { Text(if (bagMode) "看已装备" else "看背包(${engine.save.bag.size})") }
     }
+    if (smeltDialog) SmeltDialog(engine) { smeltDialog = false }
 
     if (!bagMode) {
         LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -577,51 +632,29 @@ private fun GearTab(engine: GameEngine) {
     } else {
         LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             item {
-                Card(shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
-                        SwitchRow(
-                            "自动熔炼",
-                            "掉进背包的装备只要命中下面的品级和属性，立刻熔成值班点",
-                            engine.save.autoSmelt
-                        ) { engine.setAutoSmelt(it) }
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
-                        Text("按品级参与", fontSize = 11.sp, color = MaterialTheme.colorScheme.outline,
-                            modifier = Modifier.padding(top = 4.dp, bottom = 4.dp))
-                        // 高亮：灰/白/蓝/紫 一行，橙/金/绿 一行，均分宽度，避免单个胶囊折行
-                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
-                            Quality.values().take(4).forEach { q ->
-                                Box(Modifier.weight(1f)) {
-                                    Chip(q.label, q.name in engine.save.smeltQualities, Color(q.color.toInt())) {
-                                        engine.toggleSmeltQuality(q)
-                                    }
-                                }
-                            }
+                Card(
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth().clickable { smeltDialog = true }
+                ) {
+                    Row(
+                        Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                "自动熔炼 · ${if (engine.save.autoSmelt) "已开" else "已关"}",
+                                fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                smeltSummary(engine.save),
+                                fontSize = 10.5.sp, color = MaterialTheme.colorScheme.outline,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis
+                            )
                         }
-                        Spacer(Modifier.height(4.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
-                            Quality.values().drop(4).forEach { q ->
-                                Box(Modifier.weight(1f)) {
-                                    Chip(q.label, q.name in engine.save.smeltQualities, Color(q.color.toInt())) {
-                                        engine.toggleSmeltQuality(q)
-                                    }
-                                }
-                            }
-                            // 占位，保持后三项与上面四项同宽
-                            Spacer(Modifier.weight(1f))
-                        }
-                        Text("按属性参与", fontSize = 11.sp, color = MaterialTheme.colorScheme.outline,
-                            modifier = Modifier.padding(top = 6.dp, bottom = 4.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
-                            Attr.values().forEach { a ->
-                                Box(Modifier.weight(1f)) {
-                                    Chip(a.label, a.name in engine.save.smeltAttrs) { engine.toggleSmeltAttr(a) }
-                                }
-                            }
-                        }
+                        Spacer(Modifier.width(8.dp))
                         Text(
-                            "属性按「这件装备最强的那一项」判定；已装备的不会被动。",
-                            fontSize = 10.sp, color = MaterialTheme.colorScheme.outline,
-                            modifier = Modifier.padding(top = 5.dp)
+                            "设置 ›", fontSize = 11.5.sp,
+                            color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold
                         )
                     }
                 }
@@ -676,6 +709,56 @@ private fun GearTab(engine: GameEngine) {
             }
         }
     }
+}
+
+/** 自动熔炼设置弹窗：开关 + 品级/属性胶囊网格，胶囊统一尺寸 */
+@Composable
+private fun SmeltDialog(engine: GameEngine, onClose: () -> Unit) {
+    Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Card(shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth(0.94f)) {
+            Column(Modifier.padding(16.dp).heightIn(max = 560.dp).verticalScroll(rememberScrollState())) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("自动熔炼", fontSize = 15.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                    TextButton(onClick = onClose) { Text("完成", fontSize = 12.sp) }
+                }
+                SwitchRow(
+                    "开启自动熔炼",
+                    "命中选中品级或主属性的掉落，立刻熔成值班点",
+                    engine.save.autoSmelt
+                ) { engine.setAutoSmelt(it) }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+                Text("按品级参与（可多选）", fontSize = 11.sp, color = MaterialTheme.colorScheme.outline,
+                    modifier = Modifier.padding(top = 8.dp, bottom = 6.dp))
+                ChipGrid(
+                    Quality.values().map {
+                        Triple(it.label, it.name in engine.save.smeltQualities, Color(it.color.toInt()))
+                    }
+                ) { i -> engine.toggleSmeltQuality(Quality.values()[i]) }
+                Text("按属性参与（按装备最强的那一项判定）", fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(top = 10.dp, bottom = 6.dp))
+                ChipGrid(
+                    Attr.values().map { Triple(it.label, it.name in engine.save.smeltAttrs, null) }
+                ) { i -> engine.toggleSmeltAttr(Attr.values()[i]) }
+                Text(
+                    "品级多选＝这些品级的掉落会被熔掉；属性多选＝主属性命中的也会被熔掉，两处都不选时只按品级。已装备的装备不会被动。",
+                    fontSize = 10.sp, color = MaterialTheme.colorScheme.outline,
+                    modifier = Modifier.padding(top = 10.dp)
+                )
+                Text(
+                    "已选：${smeltSummary(engine.save)}",
+                    fontSize = 10.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 6.dp)
+                )
+            }
+        }
+    }
+}
+
+/** 自动熔炼一行摘要 */
+private fun smeltSummary(save: GameSave): String {
+    val q = Quality.values().filter { it.name in save.smeltQualities }.map { it.label }
+    val a = Attr.values().filter { it.name in save.smeltAttrs }.map { it.label }
+    return "品级 ${if (q.isEmpty()) "未选" else q.joinToString("、")} · 属性 ${if (a.isEmpty()) "未选" else a.joinToString("、")}"
 }
 
 // ─── 成长 ─────────────────────────────────────────────────────────
@@ -735,6 +818,12 @@ private fun GrowthTab(engine: GameEngine) {
                     fontSize = 11.sp, color = MaterialTheme.colorScheme.outline
                 )
                 Spacer(Modifier.height(4.dp))
+                SwitchRow(
+                    "自动战斗",
+                    "开着一直打，离开游戏页也不停；关掉＝整场暂停",
+                    engine.auto
+                ) { engine.setAutoBattle(it) }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
                 SwitchRow(
                     "自动换图",
                     "大楼清空自动换下一栋；小区清空按难度从低到高换下一个小区，并直接开打",

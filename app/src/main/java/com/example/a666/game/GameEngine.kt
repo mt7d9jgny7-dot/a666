@@ -8,6 +8,8 @@ import com.example.a666.data.AppDatabase
 import com.example.a666.data.Sec
 import com.example.a666.data.SeasonStack
 import com.example.a666.license.LicenseStore
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
@@ -64,10 +66,12 @@ class GameRepo(ctx: Context) {
 /**
  * 游戏运行时：战斗、掉落、增量产出、存档。
  *
- * Compose 侧每 0.25s 调一次 [tick]；界面通过读 [rev] 感知变化。
+ * 引擎是进程内单例（[GameEngine.get]），自带 0.25s 心跳：只要进过一次关卡，
+ * 战斗就一直跑，退到小地图 / 大地图 / App 主页都不停，只有关掉「自动战斗」才暂停。
+ * 界面通过读 [rev] 感知变化。
  * 所有数值都从 [save] 现算，不缓存面板，避免升级/换装后忘了刷新。
  */
-class GameEngine(private val ctx: Context) {
+class GameEngine private constructor(private val ctx: Context) {
 
     /** 角色名：取授权 Key 里登记的使用者姓名；没导入过 Key 时叫「无名氏」 */
     val playerName: String = run {
@@ -96,14 +100,18 @@ class GameEngine(private val ctx: Context) {
     var buildings by mutableStateOf<List<BuildingInfo>>(emptyList())
     var rooms by mutableStateOf<List<Room>>(emptyList())
     var comm by mutableStateOf("")
+    /** 地图列表正在浏览的小区（和 [comm] 分开：浏览别的图不会把战斗搬走） */
+    var browseComm by mutableStateOf("")
     var bld by mutableStateOf("")
+    /** 地图页当前看的是哪一层：0 小区列表、1 楼栋列表、2 户列表（战斗不受它影响，一直跑） */
+    var mapView by mutableStateOf(0)
     var households by mutableStateOf(0)
     var coef by mutableStateOf(1.0)
     /** 当前小区的用暖率（0~1），难度按「户数系数 × 用暖率系数」算 */
     var commRate by mutableStateOf(1.0)
     var mob by mutableStateOf<Mob?>(null)
     var mobHp by mutableStateOf(0.0)
-    /** 当前这一户的有效血量上限：连败会逐次破防，最低到原上限的 50% */
+    /** 当前这一户的怪物血量上限 */
     var mobHpCap by mutableStateOf(0.0)
     var playerHp by mutableStateOf(0.0)
     var cooldown by mutableStateOf(0.0)
@@ -114,13 +122,33 @@ class GameEngine(private val ctx: Context) {
 
     private var atkTimer = 0.0
     private var mobTimer = 0.0
-    /** 每户累计失败次数（同一次进楼内有效），用于连败破防 */
-    private val failCount = HashMap<String, Int>()
     /** 冷却结束后要自动重进当前关 */
     private var pendingReenter = false
     /** 进关随机盐，每进一次关 +1；rollBase 每个会话随机，保证不同会话也不会撞同一只 */
     private var rollSeq = 0
     private val rollBase = java.util.Random().nextInt()
+
+    private val loopScope = kotlinx.coroutines.CoroutineScope(
+        kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Main.immediate
+    )
+    private var loopJob: kotlinx.coroutines.Job? = null
+
+    /** 引擎自带心跳：不依赖游戏页面是否在前台，退出页面战斗照跑 */
+    private fun startLoop() {
+        if (loopJob != null) return
+        loopJob = loopScope.launch {
+            var last = System.currentTimeMillis()
+            var lastSave = last
+            while (isActive) {
+                kotlinx.coroutines.delay(250)
+                val now = System.currentTimeMillis()
+                val dt = (now - last) / 1000.0
+                last = now
+                runCatching { tick(dt); autoAdvance() }
+                if (now - lastSave > 15_000) { lastSave = now; runCatching { persist() } }
+            }
+        }
+    }
 
     private fun bump() { rev++ }
 
@@ -128,6 +156,39 @@ class GameEngine(private val ctx: Context) {
         settleOffline()
         save.lastSeen = System.currentTimeMillis()
         GameSave.save(ctx, save, slot)
+        // 进程上次被杀掉时正在打哪一栋，就悄悄接回来，玩家一进游戏页已经在打
+        loopScope.launch { runCatching { restoreFight() } }
+    }
+
+    /** 进程重启后接着打：按存档里记住的小区/楼把地图和进度铺回来，怪重新满血现抽 */
+    private suspend fun restoreFight() {
+        val c = save.lastComm
+        val b = save.lastBld
+        if (c.isBlank() || b.isBlank()) return
+        if (communities.isEmpty()) communities = runCatching { repo.communities() }.getOrDefault(emptyList())
+        if (communities.none { it.name == c }) return
+        loading = true; bump()
+        val bl = runCatching { repo.buildings(c) }.getOrDefault(emptyList())
+        val info = bl.firstOrNull { it.name == b } ?: return
+        buildings = bl
+        browseComm = c
+        comm = c
+        bld = b
+        households = info.households
+        commRate = communities.firstOrNull { it.name == c }?.warmRate ?: 1.0
+        coef = Combat.communityCoef(info.households, commRate)
+        rooms = runCatching { repo.rooms(c, b) }.getOrDefault(emptyList())
+        loading = false
+        if (rooms.isEmpty()) return
+        playerHp = panel().hp
+        cooldown = 0.0
+        atkTimer = 0.0
+        mobTimer = 1.5
+        pendingReenter = false
+        mapView = 2
+        addLog("回到 ${c} · ${b}，接着打第 ${clearedCount() + 1} 户。")
+        spawnNext()
+        bump()
     }
 
     // ─── 面板 / 进度 ───────────────────────────────────────────────
@@ -150,7 +211,7 @@ class GameEngine(private val ctx: Context) {
         // 小区进度：该小区所有楼加起来（只算存档里有的键，避免读库）
         save.cleared.keys.filter { it.startsWith("${c.name}|") }.sumOf { save.cleared[it] ?: 0 }
 
-    fun buildingCleared(b: BuildingInfo): Int = save.clearedOf("${comm}|${b.name}")
+    fun buildingCleared(community: String, b: BuildingInfo): Int = save.clearedOf("$community|${b.name}")
 
     // ─── 载入地图 ──────────────────────────────────────────────────
 
@@ -160,17 +221,30 @@ class GameEngine(private val ctx: Context) {
         loading = false; bump()
     }
 
+    /**
+     * 打开某小区看楼栋列表。
+     * 只是「浏览」：正在打的关不中断，所以战斗所在地（[comm]）不跟着改，
+     * 只有点进某栋楼（[openBuilding]）时才把战斗搬过去。
+     */
     suspend fun loadBuildings(community: String) {
-        comm = community; bld = ""; mob = null; rooms = emptyList()
-        commRate = communities.firstOrNull { it.name == community }?.warmRate ?: 1.0
+        browseComm = community
+        mapView = 1
         loading = true; bump()
         buildings = runCatching { repo.buildings(community) }.getOrDefault(emptyList())
         loading = false; bump()
     }
 
+    /** 回到小区列表（大地图）；正在打的关同样不中断 */
+    fun backToCommunities() {
+        mapView = 0
+        bump()
+    }
+
     suspend fun openBuilding(building: String, total: Int) {
+        if (browseComm.isNotBlank()) comm = browseComm
         bld = building
         households = total
+        commRate = communities.firstOrNull { it.name == comm }?.warmRate ?: 1.0
         // 小区难度 = 户数系数 × 用暖率系数（用暖率越低越难）
         coef = Combat.communityCoef(total, commRate)
         loading = true; bump()
@@ -180,16 +254,18 @@ class GameEngine(private val ctx: Context) {
         cooldown = 0.0
         atkTimer = 0.0
         mobTimer = 1.5
-        failCount.clear(); pendingReenter = false
+        pendingReenter = false
+        mapView = 2
+        save.lastComm = comm
+        save.lastBld = building
         addLog("进入 ${comm} · ${building}，共 ${rooms.size} 户。")
         spawnNext()
         bump()
     }
 
-    /** 出楼：回到小地图 */
+    /** 出楼看小地图：只切界面层级，当前这一户的战斗继续跑 */
     fun leaveBuilding() {
-        bld = ""; rooms = emptyList(); mob = null; mobHp = 0.0; mobHpCap = 0.0
-        failCount.clear(); pendingReenter = false; cooldown = 0.0
+        mapView = 1
         bump()
     }
 
@@ -206,20 +282,16 @@ class GameEngine(private val ctx: Context) {
         enterRoom(room)
     }
 
-    /** 每次进关（首次或失败重进）才按分布规则现抽一只怪，不预生成 */
+    /** 每次进关（首次或失败重进）才按分布规则现抽一只怪，不预生成；失败不破防，怪永远满血 */
     private fun enterRoom(room: Room) {
-        val fails = failCount[room.roomKey] ?: 0
-        val weaken = max(0.5, Math.pow(0.85, fails.toDouble()))
         // 每次进关都用新的随机盐，怪按分布规则重新抽，不会永远同一只
         val m = Combat.mobOf(room, coef, save.season, diff.mult, rollBase + rollSeq++)
         mob = m
-        mobHpCap = m.hpMax * weaken
-        mobHp = m.hpMax * weaken
+        mobHpCap = m.hpMax
+        mobHp = m.hpMax
         mobTimer = 1.5
         atkTimer = 0.0
-        if (fails > 0) {
-            addLog("重进 ${room.roomNo}，重新随机到 ${m.label} ${m.kind.iface}（第 ${fails + 1} 次进关，破防 ${Math.round(weaken * 100)}% 血量）。")
-        } else if (m.tier.mult >= 5.0) {
+        if (m.tier.mult >= 5.0) {
             addLog("遇到 ${m.label} ${m.kind.iface}，压力不小。")
         }
     }
@@ -238,6 +310,9 @@ class GameEngine(private val ctx: Context) {
         val p = panel()
         if (playerHp <= 0.0) playerHp = p.hp
 
+        // 关掉自动战斗＝整场暂停：我方不攻击、怪物也不再打，进度与冷却都冻住
+        if (!auto) { bump(); return }
+
         if (cooldown > 0.0) {
             cooldown = max(0.0, cooldown - dt)
             if (cooldown <= 0.0 && pendingReenter) { pendingReenter = false; reenterCurrent() }
@@ -248,7 +323,7 @@ class GameEngine(private val ctx: Context) {
         playerHp = min(p.hp, playerHp + p.hp * 0.02 * dt)
 
         atkTimer -= dt
-        if (auto && atkTimer <= 0.0) {
+        if (atkTimer <= 0.0) {
             atkTimer = 1.0 / p.spd
             strike(p, m)
         }
@@ -261,14 +336,10 @@ class GameEngine(private val ctx: Context) {
             playerHp -= raw
             if (playerHp <= 0.0) {
                 playerHp = p.hp
-                // 失败：记一次，6 秒后自动重进本关，怪物按分布规则重新随机，并按次数破防
-                val key = currentRoom()?.roomKey
-                if (key != null) failCount[key] = (failCount[key] ?: 0) + 1
-                val soon = failCount[key] ?: 0
-                val weaken = max(0.5, Math.pow(0.85, soon.toDouble()))
-                cooldown = 6.0
+                // 失败：1 秒后自动重进本关，怪物按分布规则重新随机，满血不打折
+                cooldown = 1.0
                 pendingReenter = true
-                addLog("被 ${m.label} ${m.kind.iface} 打倒，6 秒后自动重进本关（累计失败 $soon 次，下一只只有 ${Math.round(weaken * 100)}% 血量）。")
+                addLog("被 ${m.label} ${m.kind.iface} 打倒，1 秒后自动重进本关。")
             }
         }
         bump()
@@ -425,7 +496,7 @@ class GameEngine(private val ctx: Context) {
             .firstOrNull()
 
     private suspend fun openFirstBuilding() {
-        val first = buildings.firstOrNull { buildingCleared(it) < it.households } ?: return
+        val first = buildings.firstOrNull { buildingCleared(browseComm, it) < it.households } ?: return
         openBuilding(first.name, first.households)
     }
 
@@ -437,6 +508,8 @@ class GameEngine(private val ctx: Context) {
      */
     suspend fun autoAdvance() {
         if (loading) return
+        // 关闭自动战斗＝整场暂停，自动换图也跟着停，避免锁屏状态下乱切图
+        if (!auto) return
         // 全部大地图清空 → 自动升难度
         if (save.autoDifficulty && diff.next() != null && allMapsCleared()) {
             applyDifficulty(diff.next()!!)
@@ -446,7 +519,13 @@ class GameEngine(private val ctx: Context) {
         if (comm.isBlank() || bld.isBlank()) return
         if (rooms.isEmpty() || mob != null || clearedCount() < rooms.size) return
 
-        val nextBld = buildings.firstOrNull { buildingCleared(it) < it.households }
+        // 自动换楼只认战斗所在地：用户可能正在别的图浏览，先把楼栋清单换回战斗小区
+        if (browseComm != comm) {
+            browseComm = comm
+            buildings = runCatching { repo.buildings(comm) }.getOrDefault(emptyList())
+        }
+
+        val nextBld = buildings.firstOrNull { buildingCleared(comm, it) < it.households }
         if (nextBld != null) {
             addLog("${bld} 已清空，自动换到 ${nextBld.name}。")
             openBuilding(nextBld.name, nextBld.households)
@@ -581,6 +660,19 @@ class GameEngine(private val ctx: Context) {
     fun persist() = GameSave.save(ctx, save, slot)
 
     companion object {
+        @Volatile private var shared: GameEngine? = null
+
+        /** 进程内共享实例：反复进出游戏页不会重建引擎，战斗也就不会被打断 */
+        fun get(ctx: Context): GameEngine {
+            shared?.let { return it }
+            return synchronized(this) {
+                shared ?: GameEngine(ctx.applicationContext).also {
+                    it.startLoop()
+                    shared = it
+                }
+            }
+        }
+
         fun fmt(v: Double): String = when {
             v >= 1e12 -> String.format("%.2f万亿", v / 1e12)
             v >= 1e8 -> String.format("%.2f亿", v / 1e8)

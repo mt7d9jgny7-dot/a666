@@ -39,7 +39,10 @@ data class GameSave(
     /** 参与自动熔炼的属性（Attr.name） */
     var smeltAttrs: MutableSet<String> = HashSet(Attr.values().map { it.name }),
     /** 背包扩容次数：每买一次 +10 格，上限 400 格 */
-    var bagUp: Int = 0
+    var bagUp: Int = 0,
+    /** 上次正在打的小区 / 楼：进程被系统回收后再进来，战斗能接着打 */
+    var lastComm: String = "",
+    var lastBld: String = ""
 ) {
     /** 背包容量：60 格起步，每扩容一次 +10，最多 400 格 */
     val bagCap: Int get() = (BAG_BASE + BAG_STEP * bagUp).coerceAtMost(BAG_MAX)
@@ -58,6 +61,7 @@ data class GameSave(
         put("best", bestLabel); put("battles", battles)
         put("diff", difficulty); put("autoSwitch", autoSwitch); put("autoDiff", autoDifficulty)
         put("autoSmelt", autoSmelt); put("bagUp", bagUp)
+        put("lc", lastComm); put("lb", lastBld)
         put("smeltQ", smeltQualities.joinToString(","))
         put("smeltA", smeltAttrs.joinToString(","))
         put("equipped", JSONObject().apply {
@@ -110,7 +114,9 @@ data class GameSave(
                     autoSwitch = o.optBoolean("autoSwitch", true),
                     autoDifficulty = o.optBoolean("autoDiff", true),
                     autoSmelt = o.optBoolean("autoSmelt", true),
-                    bagUp = o.optInt("bagUp", 0)
+                    bagUp = o.optInt("bagUp", 0),
+                    lastComm = o.optString("lc"),
+                    lastBld = o.optString("lb")
                 )
                 o.optString("smeltQ").takeIf { it.isNotBlank() }?.let { raw ->
                     s.smeltQualities.clear()
