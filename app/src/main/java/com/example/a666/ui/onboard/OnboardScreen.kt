@@ -1,6 +1,7 @@
 package com.example.a666.ui.onboard
 
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -122,6 +123,19 @@ fun OnboardScreen(nav: NavHostController) {
             popUpTo("onboard") { inclusive = true }
             launchSingleTop = true
         }
+    }
+
+    // 走到最后一步（欢迎页）就等于流程走完：先把「已完成」落盘，不等用户点「进入主页」。
+    // 这样无论点「进入主页」还是直接按系统返回键退出，下次打开都直接渲染主界面、不再弹向导。
+    LaunchedEffect(step) {
+        if (step == OnboardStep.WELCOME) {
+            OnboardPrefs.markDone(ctx, level)
+            OnboardPrefs.clearSkip(ctx)
+        }
+    }
+    if (step == OnboardStep.WELCOME) {
+        // 欢迎页没有「跳过」：返回键按「完成」处理，免得把已走完的流程当成中途退出
+        BackHandler { finish() }
     }
 
     Scaffold(containerColor = Color.Transparent) { pad ->
@@ -324,7 +338,7 @@ fun OnboardScreen(nav: NavHostController) {
                             if (com.example.a666.license.AccessPolicy.allows(level, com.example.a666.license.LicenseFeature.LAB_OA)) {
                                 add("OA 自动打卡在哪" to "实验室 → OA 自动打卡（四时段、窗口内只成功一次）")
                             }
-                            add("以后想再走一遍" to "设置 → 首次使用向导，随时按当前状态重新检查")
+                            add("以后想补配置" to "设置 → 授权 / 平台账号管理，首页工具区 → 导入中心，随时可改；本向导走完后不再出现在设置里")
                         }
                     )
                     Spacer(Modifier.height(16.dp))

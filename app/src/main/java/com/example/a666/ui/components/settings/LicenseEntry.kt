@@ -1,6 +1,5 @@
 package com.example.a666.ui.components.settings
 
-import android.os.Build
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -30,7 +29,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.example.a666.license.DownloadSaver
 import com.example.a666.license.KeyShare
 import com.example.a666.license.LicenseExporter
 import com.example.a666.license.LicenseImporter
@@ -39,9 +37,6 @@ import com.example.a666.license.LicenseMachine
 import com.example.a666.license.LicenseStore
 import com.example.a666.ui.lock.overlayAllowed
 import kotlinx.coroutines.launch
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 
 /**
  * 设置页「授权」卡片：
@@ -91,25 +86,8 @@ fun LicenseEntry() {
                         runCatching { ctx.startActivity(intent) }
                             .onFailure { toast("无法打开分享面板：${it.message ?: it.javaClass.simpleName}") }
                     } else {
-                        toast("没有可接收文件的应用，可先存到 Download")
+                        toast("没有可接收文件的应用，请先安装微信 / QQ 等应用")
                     }
-                }
-                .onFailure { toast("导出失败：${it.message ?: it.javaClass.simpleName}") }
-            busy = false
-        }
-    }
-
-    val exportLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.CreateDocument("application/octet-stream")
-    ) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
-        scope.launch {
-            busy = true
-            runCatching { LicenseExporter.export(ctx, uri).also { meta ->
-                DownloadSaver.renameTo(ctx, uri, meta.suggestedName)
-            } }
-                .onSuccess { meta ->
-                    toast("已导出 ${meta.suggestedName}，1 小时内有效，一份只能生成一把 Key")
                 }
                 .onFailure { toast("导出失败：${it.message ?: it.javaClass.simpleName}") }
             busy = false
@@ -188,29 +166,6 @@ fun LicenseEntry() {
                     ) { Text("导入密钥", fontSize = 12.sp) }
                 }
             }
-            Spacer(Modifier.height(6.dp))
-            TextButton(
-                onClick = {
-                    if (busy) return@TextButton
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                        scope.launch {
-                            busy = true
-                            runCatching { LicenseExporter.exportToDownloads(ctx) }
-                                .onSuccess { meta ->
-                                    toast("已导出到 Download/${meta.suggestedName}，1 小时内有效，一份只能生成一把 Key")
-                                }
-                                .onFailure { toast("导出失败：${it.message ?: it.javaClass.simpleName}") }
-                            busy = false
-                        }
-                    } else {
-                        val name = "a666-request-" + SimpleDateFormat(
-                            "yyyyMMdd-HHmmss", Locale.US
-                        ).format(Date()) + ".req"
-                        exportLauncher.launch(name)
-                    }
-                },
-                enabled = !busy
-            ) { Text("或存到 Download", fontSize = 10.sp) }
             Spacer(Modifier.height(8.dp))
             Text(
                 "申请文件 1 小时内有效",

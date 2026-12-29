@@ -12,7 +12,7 @@ enum class MatrixCellStatus(
     PAID_CURRENT("交", 0xFF1B5E20.toInt()),            // 1. 当年已缴（绿）
     NEW_USER("新", 0xFF1B5E20.toInt()),               // 2. 新缴费（去年欠当年交，黄）
     OWED_CURRENT("未", 0xFFE57373.toInt()),           // 3. 欠费（灰）
-    OWED_CURRENT_PAID_LAST("欠", 0xFFD32F2F.toInt()), // 4. 去年缴当年欠（红）
+    OWED_CURRENT_PAID_LAST("上年用暖", 0xFFD32F2F.toInt()), // 4. 上年用暖、当年欠（红）
     VIOLATION("违", 0xFFB71C1C.toInt())               // 5. 违规用户（黑）
 }
 

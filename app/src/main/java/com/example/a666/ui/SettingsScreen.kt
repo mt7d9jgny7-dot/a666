@@ -36,6 +36,7 @@ import com.example.a666.ui.components.settings.BackgroundSettingsSection
 import com.example.a666.ui.components.settings.DataManagementSection
 import com.example.a666.ui.components.settings.LicenseEntry
 import com.example.a666.ui.components.settings.WarmRankSettingsSection
+import com.example.a666.ui.onboard.OnboardPrefs
 import kotlin.math.roundToInt
 import com.example.a666.ui.ha.IconButton
 
@@ -105,16 +106,19 @@ fun SettingsScreen(
             // 背景图：留在设置页原位置，不属于配色设置
             BackgroundSettingsSection(prefs)
 
-            // 首次使用向导（所有级别）：按当前级别重新检查可见项配置
-            HorizontalDivider()
-            PlatformAccountEntry(
-                title = "首次使用向导",
-                summary = buildString {
-                    append("按当前状态重新检查授权、初始数据")
-                    if (AccessPolicy.allows(level, LicenseFeature.PLATFORM_ACCOUNTS)) append("、平台账号")
-                    if (AccessPolicy.allows(level, LicenseFeature.LAB_OA)) append("、OA 账号")
-                }
-            ) { nav.navigate("onboard") }
+            // 首次使用向导：只在「还没走完」或「当初是右上跳过走的」时显示。
+            // 正常走完一次后，本页不再挂这个入口，避免配好的用户每次都看到。
+            if (!OnboardPrefs.done(context) || OnboardPrefs.skipped(context)) {
+                HorizontalDivider()
+                PlatformAccountEntry(
+                    title = "首次使用向导",
+                    summary = buildString {
+                        append("按当前状态重新检查授权、初始数据")
+                        if (AccessPolicy.allows(level, LicenseFeature.PLATFORM_ACCOUNTS)) append("、平台账号")
+                        if (AccessPolicy.allows(level, LicenseFeature.LAB_OA)) append("、OA 账号")
+                    }
+                ) { nav.navigate("onboard") }
+            }
 
             // 平台账号管理（最下方）：标准及以上显示
             if (AccessPolicy.allows(level, LicenseFeature.PLATFORM_ACCOUNTS)) {
@@ -122,8 +126,11 @@ fun SettingsScreen(
                 PlatformAccountEntry { nav.navigate("platform_accounts") }
             }
 
-            // 崩溃记录（开发者及以上）：真机闪退的栈在这里看、复制、分享，不用连电脑
-            if (AccessPolicy.allows(level, LicenseFeature.DEV_MODE)) {
+            // 崩溃记录（开发者及以上）：只有真留下过崩溃栈才显示；没记录时整条不出现
+            // （每次重组现读一次文件，只是 exists + length，清空后返回本页立即消失）
+            if (AccessPolicy.allows(level, LicenseFeature.DEV_MODE) &&
+                com.example.a666.security.CrashLog.has(context)
+            ) {
                 HorizontalDivider()
                 PlatformAccountEntry(title = "崩溃记录", summary = crashSummary(context)) { nav.navigate("crash_log") }
             }
