@@ -38,7 +38,9 @@ data class CommStatRow(
     @ColumnInfo(name = "name") val name: String = "",
     @ColumnInfo(name = "h") val h: String = "",
     @ColumnInfo(name = "n") val n: Int = 0,
-    @ColumnInfo(name = "b") val b: Int = 0
+    @ColumnInfo(name = "b") val b: Int = 0,
+    /** 本季已缴费（用暖）户数：供暖大冒险的小区难度要按用暖率加权 */
+    @ColumnInfo(name = "w") val w: Int = 0
 )
 
 /** 楼栋统计（小地图用） */
@@ -98,11 +100,13 @@ interface UserInfoDao {
     fun communitiesRaw(): Flow<List<CipherCell>>
 
     /**
-     * 小区清单 + 户数 + 楼栋数（供暖大冒险的「大地图」）。
+     * 小区清单 + 户数 + 楼栋数 + 本季用暖户数（供暖大冒险的「大地图」）。
      * 只做一次 GROUP BY，不把 3 万多户搬进内存；名字取该小区任意一行的密文（同组同值）。
+     * 用暖口径与「查看用暖率」一致：season 前两位 = 00（本季已缴）。
      */
     @Query(
-        "SELECT MAX(c_comm) AS name, h_comm AS h, COUNT(*) AS n, COUNT(DISTINCT h_bld) AS b " +
+        "SELECT MAX(c_comm) AS name, h_comm AS h, COUNT(*) AS n, COUNT(DISTINCT h_bld) AS b, " +
+            "SUM(CASE WHEN substr(season, 1, 2) = '00' THEN 1 ELSE 0 END) AS w " +
             "FROM user_info WHERE c_comm <> '' GROUP BY h_comm"
     )
     suspend fun commStatsRaw(): List<CommStatRow>

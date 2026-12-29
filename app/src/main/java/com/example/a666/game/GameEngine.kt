@@ -13,8 +13,14 @@ import kotlin.math.min
 import kotlin.math.pow
 import kotlin.random.Random
 
-/** 大地图一项：一个小区 */
-data class CommunityInfo(val name: String, val households: Int, val buildings: Int)
+/** 大地图一项：一个小区（warm = 本季已缴费户数，用来算用暖率） */
+data class CommunityInfo(val name: String, val households: Int, val buildings: Int, val warm: Int = 0) {
+    /** 用暖率 0~1；没有户数据时按 100% 处理，不额外加惩罚 */
+    val warmRate: Double get() = if (households > 0) (warm.toDouble() / households).coerceIn(0.0, 1.0) else 1.0
+
+    /** 小区难度：户数系数 × 用暖率系数 */
+    val coef: Double get() = Combat.communityCoef(households, warmRate)
+}
 
 /** 小地图一项：一栋楼 */
 data class BuildingInfo(val name: String, val households: Int)
@@ -25,7 +31,7 @@ class GameRepo(ctx: Context) {
 
     suspend fun communities(): List<CommunityInfo> =
         dao.commStatsRaw()
-            .map { CommunityInfo(Sec.dec(it.name), it.n, it.b) }
+            .map { CommunityInfo(Sec.dec(it.name), it.n, it.b, it.w) }
             .filter { it.name.isNotBlank() }
             .sortedBy { it.name }
 
@@ -83,6 +89,9 @@ class GameEngine(private val ctx: Context) {
     /** 变化计数器：界面读它来触发重组（内部写，外部只读） */
     var rev by mutableStateOf(0)
 
+    /** 全局难度档（简单 1.0 / 标准 1.5 / 一般 2.0 / 困难 3.0 / 噩梦 5.0 / 地狱 10.0） */
+    val diff: Difficulty get() = Difficulty.of(save.difficulty)
+
     var communities by mutableStateOf<List<CommunityInfo>>(emptyList())
     var buildings by mutableStateOf<List<BuildingInfo>>(emptyList())
     var rooms by mutableStateOf<List<Room>>(emptyList())
@@ -90,6 +99,8 @@ class GameEngine(private val ctx: Context) {
     var bld by mutableStateOf("")
     var households by mutableStateOf(0)
     var coef by mutableStateOf(1.0)
+    /** 当前小区的用暖率（0~1），难度按「户数系数 × 用暖率系数」算 */
+    var commRate by mutableStateOf(1.0)
     var mob by mutableStateOf<Mob?>(null)
     var mobHp by mutableStateOf(0.0)
     /** 当前这一户的有效血量上限：连败会逐次破防，最低到原上限的 50% */
@@ -144,6 +155,7 @@ class GameEngine(private val ctx: Context) {
 
     suspend fun loadBuildings(community: String) {
         comm = community; bld = ""; mob = null; rooms = emptyList()
+        commRate = communities.firstOrNull { it.name == community }?.warmRate ?: 1.0
         loading = true; bump()
         buildings = runCatching { repo.buildings(community) }.getOrDefault(emptyList())
         loading = false; bump()
@@ -152,7 +164,8 @@ class GameEngine(private val ctx: Context) {
     suspend fun openBuilding(building: String, total: Int) {
         bld = building
         households = total
-        coef = Combat.communityCoef(total)
+        // 小区难度 = 户数系数 × 用暖率系数（用暖率越低越难）
+        coef = Combat.communityCoef(total, commRate)
         loading = true; bump()
         rooms = runCatching { repo.rooms(comm, building) }.getOrDefault(emptyList())
         loading = false
@@ -181,7 +194,7 @@ class GameEngine(private val ctx: Context) {
             addLog("本楼已全部清空。")
             return
         }
-        val m = Combat.mobOf(room, coef, save.season)
+        val m = Combat.mobOf(room, coef, save.season, diff.mult)
         mob = m
         mobHpCap = m.hpMax
         mobHp = m.hpMax
@@ -271,7 +284,7 @@ class GameEngine(private val ctx: Context) {
         } else {
             pushBag(g)
         }
-        if (save.bag.size > 60) {
+        if (save.bag.size > save.bagCap) {
             val worst = save.bag.minByOrNull { it.score() } ?: return
             save.bag.remove(worst)
             save.points += worst.score() * 0.04
@@ -280,12 +293,142 @@ class GameEngine(private val ctx: Context) {
     }
 
     private fun pushBag(g: Gear) {
-        if (save.bag.size >= 60) {
+        if (save.bag.size >= save.bagCap) {
             val worst = save.bag.minByOrNull { it.score() }
             if (worst != null && worst.score() < g.score()) save.bag.remove(worst)
             else { save.points += g.score() * 0.04; return }
         }
         save.bag.add(g)
+        runAutoSmelt()
+    }
+
+    // ─── 自动熔炼 / 自动换图 / 自动升难度 ─────────────────────────────
+
+    /** 按「品级 + 主属性」筛过一遍背包，命中的直接熔成值班点（不碰已装备的） */
+    fun runAutoSmelt() {
+        if (!save.autoSmelt) return
+        val qs = save.smeltQualities
+        val attrs = save.smeltAttrs
+        if (qs.isEmpty() || attrs.isEmpty()) return
+        var count = 0
+        var sum = 0.0
+        val it = save.bag.iterator()
+        while (it.hasNext()) {
+            val g = it.next()
+            if (g.quality.name in qs && g.primaryAttr().name in attrs) {
+                sum += max(10.0, g.score() * 0.05)
+                it.remove()
+                count++
+            }
+        }
+        if (count > 0) {
+            save.points += sum
+            addLog("自动熔炼 $count 件（品级/属性命中），+${fmt(sum)} 值班点。")
+            bump()
+        }
+    }
+
+    fun setAutoSmelt(v: Boolean) {
+        save.autoSmelt = v
+        addLog(if (v) "自动熔炼：开。" else "自动熔炼：关。")
+        if (v) runAutoSmelt()
+        bump(); persist()
+    }
+
+    fun toggleSmeltQuality(q: Quality) {
+        if (!save.smeltQualities.remove(q.name)) save.smeltQualities.add(q.name)
+        bump(); persist()
+    }
+
+    fun toggleSmeltAttr(a: Attr) {
+        if (!save.smeltAttrs.remove(a.name)) save.smeltAttrs.add(a.name)
+        bump(); persist()
+    }
+
+    fun setAutoSwitch(v: Boolean) {
+        save.autoSwitch = v
+        addLog(if (v) "自动换图：开。" else "自动换图：关。")
+        bump(); persist()
+    }
+
+    fun setAutoDifficulty(v: Boolean) {
+        save.autoDifficulty = v
+        addLog(if (v) "自动提升全局难度：开。" else "自动提升全局难度：关。")
+        bump(); persist()
+    }
+
+    /** 所有大地图（小区）是否都已清空 */
+    fun allMapsCleared(): Boolean {
+        if (communities.isEmpty()) return false
+        val need = communities.sumOf { it.households }
+        if (need <= 0) return false
+        return communities.sumOf { communityCleared(it) } >= need
+    }
+
+    /** 手动升一档难度（全部大地图清空后才允许） */
+    fun raiseDifficulty(): Boolean {
+        val next = diff.next() ?: return false
+        if (!allMapsCleared()) return false
+        applyDifficulty(next)
+        return true
+    }
+
+    private fun applyDifficulty(next: Difficulty) {
+        save.difficulty = next.ordinal
+        addLog("全局难度升到「${next.label}」×${String.format("%.1f", next.mult)}。")
+        respawnMob()
+        bump(); persist()
+    }
+
+    /** 难度变了，当前这一户的怪物按新难度重算 */
+    private fun respawnMob() {
+        if (comm.isBlank() || bld.isBlank() || rooms.isEmpty()) return
+        spawnNext()
+    }
+
+    /** 按难度（户数 × 用暖率）从低到高挑下一个还没清空的小区 */
+    private fun nextCommunity(): CommunityInfo? =
+        communities
+            .filter { communityCleared(it) < it.households }
+            .sortedWith(compareBy({ it.coef }, { it.name }))
+            .firstOrNull()
+
+    private suspend fun openFirstBuilding() {
+        val first = buildings.firstOrNull { buildingCleared(it) < it.households } ?: return
+        openBuilding(first.name, first.households)
+    }
+
+    /**
+     * 自动推进（Compose 心跳里调）：
+     *  - 小地图（楼）清空 → 自动换本小区下一栋；
+     *  - 大地图（小区）清空 → 按难度从低到高自动换下一个小区，并直接开打；
+     *  - 全部大地图清空且开了自动升难度 → 升一档。
+     */
+    suspend fun autoAdvance() {
+        if (loading) return
+        // 全部大地图清空 → 自动升难度
+        if (save.autoDifficulty && diff.next() != null && allMapsCleared()) {
+            applyDifficulty(diff.next()!!)
+            return
+        }
+        if (!save.autoSwitch) return
+        if (comm.isBlank() || bld.isBlank()) return
+        if (rooms.isEmpty() || mob != null || clearedCount() < rooms.size) return
+
+        val nextBld = buildings.firstOrNull { buildingCleared(it) < it.households }
+        if (nextBld != null) {
+            addLog("${bld} 已清空，自动换到 ${nextBld.name}。")
+            openBuilding(nextBld.name, nextBld.households)
+            return
+        }
+        val nextComm = nextCommunity()
+        if (nextComm != null) {
+            addLog("${comm} 已清空，自动切到 ${nextComm.name}（难度 ${String.format("%.1f", nextComm.coef)}×，用暖率 ${String.format("%.1f", nextComm.warmRate * 100)}%）。")
+            loadBuildings(nextComm.name)
+            openFirstBuilding()
+            return
+        }
+        if (!allMapsCleared()) addLog("没有可自动切换的小区了，先回大地图看看。")
     }
 
     // ─── 操作 ──────────────────────────────────────────────────────
@@ -320,13 +463,26 @@ class GameEngine(private val ctx: Context) {
         save.bag.remove(g)
         if (old != null) save.bag.add(old)
         playerHp = panel().hp
+        runAutoSmelt()
         bump(); persist()
     }
 
     fun unequip(slotName: String) {
         val g = save.equipped.remove(slotName) ?: return
-        if (save.bag.size >= 60) { save.points += g.score() * 0.04 } else save.bag.add(g)
+        if (save.bag.size >= save.bagCap) { save.points += g.score() * 0.04 } else save.bag.add(g)
         bump(); persist()
+    }
+
+    /** 背包扩容：+10 格，第一次 20、第二次 40、第三次 80……每次翻倍，最多 400 格 */
+    fun expandBag(): Boolean {
+        if (!save.canExpandBag()) return false
+        val cost = save.bagExpandCost
+        if (save.points < cost) return false
+        save.points -= cost
+        save.bagUp++
+        addLog("背包扩容到 ${save.bagCap} 格（-${fmt(cost)} 值班点）。")
+        bump(); persist()
+        return true
     }
 
     fun salvage(g: Gear) {
@@ -364,6 +520,7 @@ class GameEngine(private val ctx: Context) {
         GameSave.reset(ctx, slot)
         save.points = 0.0; save.level = 1; save.season = 1; save.prestiges = 0
         save.killed = 0; save.battles = 0; save.bestLabel = ""
+        save.difficulty = 0; save.bagUp = 0
         save.equipped.clear(); save.bag.clear(); save.cleared.clear()
         rooms = emptyList(); mob = null; bld = ""
         addLog("存档已清空。")

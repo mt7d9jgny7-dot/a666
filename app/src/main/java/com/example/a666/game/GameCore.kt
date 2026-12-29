@@ -31,6 +31,31 @@ enum class MobTier(val label: String, val short: String, val color: Long, val mu
     val hasBoss: Boolean get() = this == ORANGE || this == GOLD
 }
 
+/**
+ * 全局难度：所有大地图都清空后自动升一档，怪物强度与掉落量级一起放大
+ * （简单 1.0 / 标准 1.5 / 一般 2.0 / 困难 3.0 / 噩梦 5.0 / 地狱 10.0）。
+ */
+enum class Difficulty(val label: String, val mult: Double) {
+    EASY("简单", 1.0),
+    STANDARD("标准", 1.5),
+    NORMAL("一般", 2.0),
+    HARD("困难", 3.0),
+    NIGHTMARE("噩梦", 5.0),
+    HELL("地狱", 10.0);
+
+    fun next(): Difficulty? = values().getOrNull(ordinal + 1)
+
+    companion object {
+        fun of(index: Int): Difficulty = values()[index.coerceIn(0, values().lastIndex)]
+        val all: List<Difficulty> get() = values().toList()
+    }
+}
+
+/** 装备的主属性类型（自动熔炼按它筛选） */
+enum class Attr(val label: String) {
+    ATK("攻"), HP("血"), DEF("防"), CRIT("暴击"), SPD("攻速")
+}
+
 /** 变体等级：普通 1×、加强 2×、加强2 4×、首领 8×、远古 16×（逐级 2 倍） */
 enum class MobVariant(val suffix: String, val mult: Double) {
     NORMAL("", 1.0),
@@ -175,6 +200,14 @@ data class Gear(
 
     /** 粗评分：用于背包满了自动分解最差的一件 */
     fun score(): Double = atk * 3.0 + hp * 0.6 + def * 1.2 + crit * 30.0 + spd * 20.0
+
+    /** 这件装备主要强在哪一项（自动熔炼按属性筛选时用） */
+    fun primaryAttr(): Attr {
+        val scores = doubleArrayOf(atk * 3.0, hp * 0.6, def * 1.2, crit * 30.0, spd * 20.0)
+        var best = 0
+        for (i in 1 until scores.size) if (scores[i] > scores[best]) best = i
+        return Attr.values()[best]
+    }
 }
 
 object GearFactory {
@@ -351,19 +384,29 @@ object Combat {
         }
     }
 
-    /** 小区难度系数：户数越多越难（1.0 ~ 3.6） */
-    fun communityCoef(households: Int): Double {
+    /** 户数系数：户数越多越难（1.0 ~ 3.6） */
+    fun sizeCoef(households: Int): Double {
         val h = max(20, households)
         return 1.0 + (log2(h.toDouble() / 120.0).coerceAtLeast(0.0)) * 0.45
     }
 
+    /** 用暖率系数：用暖率越低越难（100% → 1.0，每降 10% +1.0，60% → 5.0，0% → 11.0） */
+    fun warmCoef(warmRate: Double): Double = 1.0 + (1.0 - warmRate.coerceIn(0.0, 1.0)) * 10.0
+
+    /**
+     * 小区难度 = 户数系数 × 用暖率系数（两者叠加）。
+     * 例：2078 户（户数 2.9）× 用暖率 60%（5.0）≈ 14.5×。
+     */
+    fun communityCoef(households: Int, warmRate: Double = 1.0): Double =
+        sizeCoef(households) * warmCoef(warmRate)
+
     /** 生成某一户的怪物（同一户在同一季里恒定，重开 App 不变） */
-    fun mobOf(room: Room, coef: Double, season: Int): Mob {
+    fun mobOf(room: Room, coef: Double, season: Int, difficulty: Double = 1.0): Mob {
         val seed = (room.roomKey + "#" + season).hashCode()
         val rnd = Random(seed)
         val roll = MobTable.roll(room.kind, rnd)
         val area = if (room.area > 0.0) room.area else 70.0
-        val scale = roll.tier.mult * roll.variant.mult * coef
+        val scale = roll.tier.mult * roll.variant.mult * coef * difficulty
         val hp = (28.0 + area * 0.55) * scale
         val atk = (4.2 + area * 0.035) * scale * 0.55
         val reward = (6.0 + area * 0.12) * scale * 0.9

@@ -25,8 +25,30 @@ data class GameSave(
     var cleared: MutableMap<String, Int> = HashMap(),
     /** 历史最高怪物级别（图鉴用） */
     var bestLabel: String = "",
-    var battles: Int = 0
+    var battles: Int = 0,
+    /** 全局难度档（Difficulty.ordinal）：简单 → 地狱 */
+    var difficulty: Int = 0,
+    /** 自动换图：小地图（楼）清空换下一栋；大地图（小区）清空按难度从低到高换下一小区 */
+    var autoSwitch: Boolean = true,
+    /** 全部大地图清空后自动升难度 */
+    var autoDifficulty: Boolean = true,
+    /** 自动熔炼开关 */
+    var autoSmelt: Boolean = true,
+    /** 参与自动熔炼的品级（Quality.name） */
+    var smeltQualities: MutableSet<String> = HashSet(listOf("GRAY", "WHITE", "BLUE")),
+    /** 参与自动熔炼的属性（Attr.name） */
+    var smeltAttrs: MutableSet<String> = HashSet(Attr.values().map { it.name }),
+    /** 背包扩容次数：每买一次 +10 格，上限 400 格 */
+    var bagUp: Int = 0
 ) {
+    /** 背包容量：60 格起步，每扩容一次 +10，最多 400 格 */
+    val bagCap: Int get() = (BAG_BASE + BAG_STEP * bagUp).coerceAtMost(BAG_MAX)
+
+    /** 下一次扩容价：20、40、80、160… 每次翻倍 */
+    val bagExpandCost: Double get() = BAG_FIRST_COST * Math.pow(2.0, bagUp.toDouble())
+
+    fun canExpandBag(): Boolean = bagCap < BAG_MAX
+
     fun clearedOf(key: String): Int = cleared[key] ?: 0
     fun totalCleared(): Int = cleared.values.sum()
 
@@ -34,6 +56,10 @@ data class GameSave(
         put("points", points); put("level", level); put("season", season)
         put("prestiges", prestiges); put("killed", killed); put("lastSeen", lastSeen)
         put("best", bestLabel); put("battles", battles)
+        put("diff", difficulty); put("autoSwitch", autoSwitch); put("autoDiff", autoDifficulty)
+        put("autoSmelt", autoSmelt); put("bagUp", bagUp)
+        put("smeltQ", smeltQualities.joinToString(","))
+        put("smeltA", smeltAttrs.joinToString(","))
         put("equipped", JSONObject().apply {
             for ((k, v) in equipped) put(k, gearToJson(v))
         })
@@ -46,12 +72,18 @@ data class GameSave(
         private const val PREF_BASE = "a666_game_v1"
         private const val KEY = "save"
 
+        /** 背包基础格数 / 每次扩容格数 / 上限 / 首次扩容价 */
+        const val BAG_BASE = 60
+        const val BAG_STEP = 10
+        const val BAG_MAX = 400
+        const val BAG_FIRST_COST = 20.0
+
         /**
          * 存档槽位 = 授权 Key 里的姓名摘要。
          * 换 Key 但姓名没变 → 同一个槽，进度接着走；姓名变了 → 新槽，等于换号重新开局。
          */
         fun slotOf(name: String): String {
-            val raw = name.trim().ifBlank { "值班员" }
+            val raw = name.trim().ifBlank { "无名氏" }
             val digest = java.security.MessageDigest.getInstance("SHA-256")
                 .digest(raw.toByteArray(Charsets.UTF_8))
             return digest.joinToString("") { String.format("%02x", it) }.take(16)
@@ -73,8 +105,21 @@ data class GameSave(
                     killed = o.optInt("killed", 0),
                     lastSeen = o.optLong("lastSeen", 0L),
                     bestLabel = o.optString("best"),
-                    battles = o.optInt("battles", 0)
+                    battles = o.optInt("battles", 0),
+                    difficulty = o.optInt("diff", 0),
+                    autoSwitch = o.optBoolean("autoSwitch", true),
+                    autoDifficulty = o.optBoolean("autoDiff", true),
+                    autoSmelt = o.optBoolean("autoSmelt", true),
+                    bagUp = o.optInt("bagUp", 0)
                 )
+                o.optString("smeltQ").takeIf { it.isNotBlank() }?.let { raw ->
+                    s.smeltQualities.clear()
+                    raw.split(",").filter { it.isNotBlank() }.forEach { s.smeltQualities.add(it.trim()) }
+                }
+                o.optString("smeltA").takeIf { it.isNotBlank() }?.let { raw ->
+                    s.smeltAttrs.clear()
+                    raw.split(",").filter { it.isNotBlank() }.forEach { s.smeltAttrs.add(it.trim()) }
+                }
                 o.optJSONObject("equipped")?.let { eq ->
                     for (k in eq.keys()) {
                         val g = eq.optJSONObject(k)?.let { gearFromJson(it) }

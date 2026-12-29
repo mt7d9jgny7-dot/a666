@@ -82,6 +82,7 @@ fun GameScreen(nav: NavHostController) {
             delay(250)
             val now = System.currentTimeMillis()
             engine.tick((now - last) / 1000.0)
+            engine.autoAdvance()
             last = now
         }
     }
@@ -175,6 +176,13 @@ private fun StatusBar(engine: GameEngine) {
                     fontSize = 11.sp, color = MaterialTheme.colorScheme.outline
                 )
             }
+            Text(
+                "全局难度 ${engine.diff.label} ×${String.format("%.1f", engine.diff.mult)}" +
+                    " · 自动换图${if (engine.save.autoSwitch) "开" else "关"}" +
+                    " · 自动熔炼${if (engine.save.autoSmelt) "开" else "关"}" +
+                    " · 自动升难度${if (engine.save.autoDifficulty) "开" else "关"}",
+                fontSize = 11.sp, color = MaterialTheme.colorScheme.outline
+            )
             if (engine.offlineNote.isNotBlank()) {
                 Spacer(Modifier.height(4.dp))
                 Text(engine.offlineNote, fontSize = 11.sp, color = MaterialTheme.colorScheme.primary)
@@ -237,6 +245,61 @@ private fun MiniBar(fraction: Double, color: Color) {
     }
 }
 
+// ─── 小控件 ───────────────────────────────────────────────────────
+
+/** 可点的小胶囊：选中用底色淡填充，未选用灰底 */
+@Composable
+private fun Chip(text: String, on: Boolean, tint: Color? = null, onClick: () -> Unit) {
+    val base = tint ?: MaterialTheme.colorScheme.primary
+    Box(
+        Modifier
+            .background(
+                if (on) base.copy(alpha = 0.20f) else MaterialTheme.colorScheme.surfaceVariant,
+                RoundedCornerShape(9.dp)
+            )
+            .clickable { onClick() }
+            .padding(vertical = 7.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text, fontSize = 12.sp,
+            color = if (on) base else MaterialTheme.colorScheme.outline,
+            fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
+            maxLines = 1
+        )
+    }
+}
+
+/** 「开关」行：整行可点，右侧显示开/关 */
+@Composable
+private fun SwitchRow(label: String, sub: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clickable { onChange(!checked) }
+            .padding(vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(label, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            if (sub.isNotBlank()) Text(sub, fontSize = 10.5.sp, color = MaterialTheme.colorScheme.outline)
+        }
+        Box(
+            Modifier
+                .background(
+                    if (checked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
+                    RoundedCornerShape(9.dp)
+                )
+                .padding(horizontal = 12.dp, vertical = 5.dp)
+        ) {
+            Text(
+                if (checked) "开" else "关", fontSize = 12.sp,
+                color = if (checked) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
 // ─── 地图 ─────────────────────────────────────────────────────────
 
 @Composable
@@ -265,13 +328,33 @@ private fun CommunityList(engine: GameEngine, scope: kotlinx.coroutines.Coroutin
         }
         return
     }
+    Card(shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp)) {
+        Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+            SwitchRow(
+                "自动换图",
+                "大楼清空自动换下一栋；小区清空按难度从低到高换下一个小区，并直接开打",
+                engine.save.autoSwitch
+            ) { engine.setAutoSwitch(it) }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+            SwitchRow(
+                "自动提升全局难度",
+                "所有小区都清空后自动升一档：简单 1.0 → 标准 1.5 → 一般 2.0 → 困难 3.0 → 噩梦 5.0 → 地狱 10.0",
+                engine.save.autoDifficulty
+            ) { engine.setAutoDifficulty(it) }
+            Text(
+                "当前难度 ${engine.diff.label} ×${String.format("%.1f", engine.diff.mult)}" +
+                    if (engine.allMapsCleared()) " · 所有小区已清空" else "",
+                fontSize = 11.sp, color = MaterialTheme.colorScheme.primary
+            )
+        }
+    }
     Text(
-        "大地图 · ${engine.communities.size} 个小区 / ${engine.communities.sumOf { it.buildings }} 栋楼 / ${engine.communities.sumOf { it.households }} 户",
+        "大地图 · ${engine.communities.size} 个小区 / ${engine.communities.sumOf { it.buildings }} 栋楼 / ${engine.communities.sumOf { it.households }} 户 · 按难度从低到高排列",
         fontSize = 11.sp, color = MaterialTheme.colorScheme.outline,
         modifier = Modifier.padding(bottom = 6.dp)
     )
     LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        items(engine.communities, key = { it.name }) { c ->
+        items(engine.communities.sortedWith(compareBy({ it.coef }, { it.name })), key = { it.name }) { c ->
             val cleared = engine.communityCleared(c)
             val frac = if (c.households > 0) cleared.toDouble() / c.households else 0.0
             Card(shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()
@@ -280,11 +363,15 @@ private fun CommunityList(engine: GameEngine, scope: kotlinx.coroutines.Coroutin
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(c.name, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
                             maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                        Text("难度 ${String.format("%.1f", Combat.communityCoef(c.households))}×",
+                        Text("难度 ${String.format("%.1f", c.coef)}×",
                             fontSize = 11.sp, color = MaterialTheme.colorScheme.outline)
                     }
                     Text("${c.buildings} 栋楼 · ${c.households} 户 · 已清 $cleared 户",
                         fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(
+                        "用暖率 ${String.format("%.1f", c.warmRate * 100)}% · 户数 ${String.format("%.1f", Combat.sizeCoef(c.households))}× × 用暖率 ${String.format("%.1f", Combat.warmCoef(c.warmRate))}×",
+                        fontSize = 10.sp, color = MaterialTheme.colorScheme.outline
+                    )
                     Spacer(Modifier.height(5.dp))
                     MiniBar(frac, MaterialTheme.colorScheme.primary)
                 }
@@ -338,7 +425,9 @@ private fun RoomList(engine: GameEngine) {
         items(engine.rooms.withIndex().toList(), key = { it.index }) { (i, r) ->
             val done = i < idx
             val now = i == idx
-            val m = remember(r.roomKey, engine.save.season) { Combat.mobOf(r, engine.coef, engine.save.season) }
+            val m = remember(r.roomKey, engine.save.season, engine.save.difficulty) {
+                Combat.mobOf(r, engine.coef, engine.save.season, engine.diff.mult)
+            }
             Card(
                 shape = RoundedCornerShape(10.dp),
                 modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp)
@@ -497,10 +586,72 @@ private fun GearTab(engine: GameEngine) {
     } else {
         LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             item {
+                Card(shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                        SwitchRow(
+                            "自动熔炼",
+                            "掉进背包的装备只要命中下面的品级和属性，立刻熔成值班点",
+                            engine.save.autoSmelt
+                        ) { engine.setAutoSmelt(it) }
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+                        Text("按品级参与", fontSize = 11.sp, color = MaterialTheme.colorScheme.outline,
+                            modifier = Modifier.padding(top = 4.dp, bottom = 4.dp))
+                        // 高亮：灰/白/蓝/紫 一行，橙/金/绿 一行，均分宽度，避免单个胶囊折行
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
+                            Quality.values().take(4).forEach { q ->
+                                Box(Modifier.weight(1f)) {
+                                    Chip(q.label, q.name in engine.save.smeltQualities, Color(q.color.toInt())) {
+                                        engine.toggleSmeltQuality(q)
+                                    }
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(4.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
+                            Quality.values().drop(4).forEach { q ->
+                                Box(Modifier.weight(1f)) {
+                                    Chip(q.label, q.name in engine.save.smeltQualities, Color(q.color.toInt())) {
+                                        engine.toggleSmeltQuality(q)
+                                    }
+                                }
+                            }
+                            // 占位，保持后三项与上面四项同宽
+                            Spacer(Modifier.weight(1f))
+                        }
+                        Text("按属性参与", fontSize = 11.sp, color = MaterialTheme.colorScheme.outline,
+                            modifier = Modifier.padding(top = 6.dp, bottom = 4.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
+                            Attr.values().forEach { a ->
+                                Box(Modifier.weight(1f)) {
+                                    Chip(a.label, a.name in engine.save.smeltAttrs) { engine.toggleSmeltAttr(a) }
+                                }
+                            }
+                        }
+                        Text(
+                            "属性按「这件装备最强的那一项」判定；已装备的不会被动。",
+                            fontSize = 10.sp, color = MaterialTheme.colorScheme.outline,
+                            modifier = Modifier.padding(top = 5.dp)
+                        )
+                    }
+                }
+            }
+            item {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text("背包 ${engine.save.bag.size}/60，点「装备」自动换到对应槽位", fontSize = 10.5.sp,
+                    Text("背包 ${engine.save.bag.size}/${engine.save.bagCap}，点「装备」自动换到对应槽位", fontSize = 10.5.sp,
                         color = MaterialTheme.colorScheme.outline, modifier = Modifier.weight(1f))
-                    TextButton(onClick = { engine.salvageAll() }) { Text("全部熔掉", fontSize = 11.sp) }
+                    if (engine.save.canExpandBag()) {
+                        TextButton(onClick = { engine.expandBag() },
+                            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 6.dp, vertical = 0.dp)) {
+                            Text("扩容 +10（${GameEngine.fmt(engine.save.bagExpandCost)}）", fontSize = 11.sp)
+                        }
+                    } else {
+                        Text("已满 ${engine.save.bagCap} 格", fontSize = 10.5.sp,
+                            color = MaterialTheme.colorScheme.outline)
+                    }
+                    TextButton(onClick = { engine.salvageAll() },
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 6.dp, vertical = 0.dp)) {
+                        Text("全部熔掉", fontSize = 11.sp)
+                    }
                 }
             }
             items(engine.save.bag.toList(), key = { it.id }) { g ->
@@ -562,7 +713,7 @@ private fun GrowthTab(engine: GameEngine) {
                     fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Text("累计通关 ${engine.save.totalCleared()} 户 · 击败 ${engine.save.killed} 只 · 最近级别 ${engine.save.bestLabel.ifBlank { "—" }}",
                     fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text("装备 ${engine.save.equipped.size}/18 · 背包 ${engine.save.bag.size}/60 · 当前面板 攻 ${p.atk.roundToInt()} / 血 ${p.hp.roundToInt()}",
+                Text("装备 ${engine.save.equipped.size}/18 · 背包 ${engine.save.bag.size}/${engine.save.bagCap} · 当前面板 攻 ${p.atk.roundToInt()} / 血 ${p.hp.roundToInt()}",
                     fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Spacer(Modifier.height(6.dp))
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
@@ -580,10 +731,39 @@ private fun GrowthTab(engine: GameEngine) {
         Spacer(Modifier.height(8.dp))
         Card(shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.padding(12.dp)) {
+                Text("全局难度", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                Text(
+                    "当前 ${engine.diff.label} ×${String.format("%.1f", engine.diff.mult)}" +
+                        (engine.diff.next()?.let { " → 下一档 ${it.label} ×${String.format("%.1f", it.mult)}" } ?: "（已到顶）"),
+                    fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                val done = engine.communities.sumOf { engine.communityCleared(it) }
+                val need = engine.communities.sumOf { it.households }
+                Text(
+                    if (need > 0) "大地图清空进度 $done / $need 户（全部清空才会升档）" else "还没读到小区数据",
+                    fontSize = 11.sp, color = MaterialTheme.colorScheme.outline
+                )
+                Spacer(Modifier.height(4.dp))
+                SwitchRow(
+                    "自动提升全局难度",
+                    "简单 1.0 / 标准 1.5 / 一般 2.0 / 困难 3.0 / 噩梦 5.0 / 地狱 10.0",
+                    engine.save.autoDifficulty
+                ) { engine.setAutoDifficulty(it) }
+                val allDone = engine.allMapsCleared() && engine.diff.next() != null
+                TextButton(onClick = { engine.raiseDifficulty() }, enabled = allDone,
+                    modifier = Modifier.heightIn(min = 44.dp)) {
+                    Text(if (allDone) "立即升一档难度" else "清空所有大地图后可升档", fontSize = 12.sp)
+                }
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Card(shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(12.dp)) {
                 Text("说明", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                 Text(
                     "灰色/白色只有普通级；蓝色/紫色多一档「+」；橙色/金色有「+ / ++ / S / SS」四档，属性逐级翻倍。\n" +
                         "用暖户多为低级别；未用暖户从稀有起；上年用今年未用是高阶怪；禁止缴费户全是 SS，最难也最肥。\n" +
+                        "自动熔炼按品级 + 主属性筛背包；自动换图先在小区内换楼，小区清空后按难度从低到高换下一个小区。\n" +
                         "挂机收益随击败数增长，离线最多结算 8 小时、按 6 折。",
                     fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
