@@ -57,7 +57,7 @@ import kotlin.math.max
 import kotlin.math.roundToInt
 
 /**
- * 值班室 · 管网征途（纯文字冒险 + 放置增量）。
+ * 供暖大冒险（纯文字冒险 + 放置增量）。
  *
  * 地图来自本机用户库：小区 = 大地图、大楼 = 小地图、房间 = 关卡；
  * 关卡里的怪物就是这一户（用暖户 / 未用暖户 / 上年用今年未用 / 禁止缴费户），
@@ -104,7 +104,7 @@ fun GameScreen(nav: NavHostController) {
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("值班室 · 管网征途", fontWeight = FontWeight.Bold) },
+                title = { Text("供暖大冒险", fontWeight = FontWeight.Bold) },
                 navigationIcon = {
                     IconButton(onClick = { engine.persist(); nav.popBackStack() }) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回")
@@ -142,8 +142,12 @@ private fun StatusBar(engine: GameEngine) {
     Card(shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Lv${engine.save.level}", fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                Spacer(Modifier.width(10.dp))
+                Text(engine.playerName, fontWeight = FontWeight.Bold, fontSize = 15.sp,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false))
+                Spacer(Modifier.width(8.dp))
+                Text("Lv${engine.save.level}", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
+                Spacer(Modifier.width(8.dp))
                 Text(
                     "值班点 ${GameEngine.fmt(engine.save.points)}",
                     fontSize = 13.sp,
@@ -548,6 +552,8 @@ private fun GrowthTab(engine: GameEngine) {
         Card(shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.padding(12.dp)) {
                 Text("本季档案", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                Text("值班员 ${engine.playerName} · 第 ${engine.save.season} 季 · Lv${engine.save.level}",
+                    fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Text("累计通关 ${engine.save.totalCleared()} 户 · 击败 ${engine.save.killed} 只 · 最近级别 ${engine.save.bestLabel.ifBlank { "—" }}",
                     fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Text("装备 ${engine.save.equipped.size}/18 · 背包 ${engine.save.bag.size}/60 · 当前面板 攻 ${p.atk.roundToInt()} / 血 ${p.hp.roundToInt()}",

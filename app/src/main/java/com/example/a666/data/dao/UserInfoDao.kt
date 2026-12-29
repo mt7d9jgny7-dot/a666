@@ -31,7 +31,7 @@ data class WarmStatRow(
 data class CipherCell(@ColumnInfo(name = "v") val v: String = "")
 
 /**
- * 小区统计（值班室游戏的大地图用）：一行一个小区。
+ * 小区统计（供暖大冒险的大地图用）：一行一个小区。
  * 返回值只有「密文列取一条」+ 计数，调用方自行解密名字，不额外读取任何户行。
  */
 data class CommStatRow(
@@ -98,7 +98,7 @@ interface UserInfoDao {
     fun communitiesRaw(): Flow<List<CipherCell>>
 
     /**
-     * 小区清单 + 户数 + 楼栋数（值班室文字冒险的「大地图」）。
+     * 小区清单 + 户数 + 楼栋数（供暖大冒险的「大地图」）。
      * 只做一次 GROUP BY，不把 3 万多户搬进内存；名字取该小区任意一行的密文（同组同值）。
      */
     @Query(

@@ -9,7 +9,7 @@ import kotlin.math.roundToInt
 import kotlin.random.Random
 
 /**
- * 值班室 · 管网征途 —— 游戏静态数据与算法（纯文字冒险 + 放置增量）。
+ * 供暖大冒险 —— 游戏静态数据与算法（纯文字冒险 + 放置增量）。
  *
  * 地图、怪物、掉落全部来自本机用户库（heating.db.user_info）：
  *  - 小区 = 大地图；大楼 = 小地图；房间（一户）= 一个关卡；
@@ -203,7 +203,7 @@ object GearFactory {
     private val TRINKET = listOf("卡西欧电子表", "天梭机械表", "浪琴腕表", "飞亚达石英表", "华为手环", "小米智能表")
 
     private val PREFIX = listOf(
-        "加固", "精制", "老班长", "检修", "退休", "值班室", "锅炉房", "抢修", "零下二十度", "热水"
+        "加固", "精制", "老班长", "检修", "退休", "供暖所", "换热站", "抢修", "零下二十度", "热水"
     )
 
     private fun pool(slot: Slot): List<String> = when (slot) {

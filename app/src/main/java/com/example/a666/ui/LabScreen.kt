@@ -94,10 +94,10 @@ fun LabScreen(nav: NavHostController) {
                             nav.navigate("dev_mock")
                         }
                     }
-                    // 值班室：纯文字放置增量游戏，地图/怪物全部读本机用户库（小区=大地图、大楼=小地图、户=关卡）
+                    // 供暖大冒险：纯文字放置增量游戏，地图/怪物全部读本机用户库（小区=大地图、大楼=小地图、户=关卡）
                     if (AccessPolicy.allows(level, LicenseFeature.LAB_GAME)) {
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-                        LabRow("值班室 · 管网征途", "纯文字冒险 · 小区大地图 / 大楼小地图 / 一户一关 · 离线挂机") {
+                        LabRow("供暖大冒险", "纯文字冒险 · 小区大地图 / 大楼小地图 / 一户一关 · 离线挂机") {
                             nav.navigate("dev_game")
                         }
                     }

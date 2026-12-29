@@ -7,6 +7,7 @@ import androidx.compose.runtime.setValue
 import com.example.a666.data.AppDatabase
 import com.example.a666.data.Sec
 import com.example.a666.data.SeasonStack
+import com.example.a666.license.LicenseStore
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
@@ -65,6 +66,9 @@ class GameEngine(private val ctx: Context) {
     val save: GameSave = GameSave.load(ctx)
     private val repo = GameRepo(ctx)
     private val rnd = Random(System.currentTimeMillis())
+
+    /** 角色名：取授权 Key 里登记的使用者姓名；没导入 Key 时退回「值班员」 */
+    val playerName: String = LicenseStore.state.value.name.trim().ifBlank { "值班员" }
 
     /** 变化计数器：界面读它来触发重组（内部写，外部只读） */
     var rev by mutableStateOf(0)
@@ -366,7 +370,7 @@ class GameEngine(private val ctx: Context) {
         val gain = idleRate() * hours * 3600.0 * 0.6
         if (gain <= 0.0) return
         save.points += gain
-        offlineNote = "离线 ${String.format("%.1f", hours)} 小时，锅炉照看收益 +${fmt(gain)} 值班点"
+        offlineNote = "离线 ${String.format("%.1f", hours)} 小时，换热站值守收益 +${fmt(gain)} 值班点"
     }
 
     fun addLog(line: String) {

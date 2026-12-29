@@ -76,7 +76,7 @@ enum class LicenseFeature(val min: LicenseLevel) {
     LAB_DB(LicenseLevel.INSIDER),
     LAB_SCRIPT(LicenseLevel.INSIDER),
     LAB_MOCK(LicenseLevel.INSIDER),
-    /** 值班室·管网征途：纯文字冒险 + 放置增量，地图/怪物全部取自本机用户库 */
+    /** 供暖大冒险：纯文字冒险 + 放置增量，地图/怪物全部取自本机用户库 */
     LAB_GAME(LicenseLevel.INSIDER),
     // 后台保活向导（内测及以上）：主页实验室下方 + OA 页「OA 账号管理」下方两个入口
     BG_GUIDE(LicenseLevel.INSIDER),
