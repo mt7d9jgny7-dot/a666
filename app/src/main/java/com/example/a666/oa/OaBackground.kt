@@ -315,10 +315,12 @@ class OaBootReceiver : BroadcastReceiver() {
                     // 高代价保活是用户显式开过的：开机后把它接回来（系统可能拒绝后台起前台服务，
                     // 那时会在保活向导里显示「未运行」，下次打开 App 再拉起）
                     OaPersistService.start(ctx)
-                } else {
-                    OaAlarmScheduler.cancelAll(ctx)
-                    OaOutingScheduler.cancelAll(ctx)
-                    OaPersistService.stop(ctx)
+                }
+                // 级别读不到（镜像还没就绪、换钥线程没跑完）时不在这里 cancelAll：
+                // 覆盖安装本来就会清掉全部闹钟，再取消一次只会把刚排上的也抹掉；
+                // 真正的级别拦截在 OaAlarmReceiver / OaCheckinService 每次触发时都会做。
+                else {
+                    android.util.Log.i("A666Oa", "开机/换包时级别不足，暂不重排 OA 闹钟")
                 }
             }
         }

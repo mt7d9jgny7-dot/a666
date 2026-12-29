@@ -47,6 +47,15 @@ fun OaCheckinScreen(nav: NavHostController) {
     // 四个时段可在弹窗里改，改完立刻按新时段重抽并重排闹钟
     var windows by remember { mutableStateOf(OaWindows.all(ctx)) }
     var editWindows by remember { mutableStateOf(false) }
+    // 页面开着的时候时间在走：时段过去了但没成功，要能立刻显示成「未执行」，
+    // 不能一直挂着「计划 13:08:14」让人以为还会打
+    var nowMs by remember { mutableStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            nowMs = System.currentTimeMillis()
+            kotlinx.coroutines.delay(20_000L)
+        }
+    }
 
     LaunchedEffect(Unit) {
         account = OaAccountStore.currentItem(ctx)
@@ -196,11 +205,14 @@ fun OaCheckinScreen(nav: NavHostController) {
                                 Text(w.label, fontSize = 13.sp)
                                 Text(OaTime.windowText(w), fontSize = 10.sp, color = MaterialTheme.colorScheme.outline)
                             }
+                            val windowEnded = nowMs > OaTime.end(OaTime.today(), w)
                             val state = when {
                                 // 成功的时段直接带上 OA 确认的时间，和下面「当日执行记录」对得上
                                 log != null && log.success ->
                                     if (log.oaTime.isNotBlank()) "成功 ${log.oaTime}"
                                     else if (log.successAt > 0) "成功 ${log.successText}" else "成功"
+                                // 时段已经过去、又没有任何成功记录：直说没打上，别再显示「计划 xx」
+                                windowEnded -> "未执行（时段已过）"
                                 log != null -> "失败：${log.errmsg}"
                                 OaPlanStore.isFired(ctx, today, w.index) -> "已触发"
                                 (planTimes[w.index] ?: 0L) > 0L -> "计划 ${OaTime.format(planTimes[w.index] ?: 0L)}"
@@ -211,6 +223,7 @@ fun OaCheckinScreen(nav: NavHostController) {
                                 fontSize = 12.sp, fontWeight = FontWeight.Medium,
                                 color = when {
                                     log != null && log.success -> MaterialTheme.colorScheme.primary
+                                    windowEnded -> MaterialTheme.colorScheme.error
                                     log != null -> MaterialTheme.colorScheme.error
                                     else -> MaterialTheme.colorScheme.outline
                                 }

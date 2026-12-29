@@ -42,7 +42,13 @@ fun AppNavigation(prefsManager: PrefsManager) {
     val license by LicenseStore.state.collectAsStateWithLifecycle()
     // 首启分流：真·首次打开（无 Key / 库空 / 无平台账号 / 无 OA 账号）才进向导；
     // 中途跳过的从上次那步继续；有数据的老用户静默写 done 直接进主页，不弹全屏。
-    var startRoute by remember { androidx.compose.runtime.mutableStateOf<String?>(null) }
+    // 老用户（向导已走完）直接进主页：不再等「本机配置探测」，启动不再卡加载圈。
+    // 探测只在「没走完向导」时才需要，用来决定从哪一步接着走。
+    var startRoute by remember {
+        androidx.compose.runtime.mutableStateOf<String?>(
+            if (runCatching { com.example.a666.ui.onboard.OnboardPrefs.done(ctx) }.getOrDefault(false)) "main" else null
+        )
+    }
     LaunchedEffect(Unit) {
         val level = runCatching { LicenseStore.currentLevel() }
             .getOrDefault(com.example.a666.license.LicenseLevel.BASIC)
@@ -58,6 +64,9 @@ fun AppNavigation(prefsManager: PrefsManager) {
             startRoute = "onboard"
             return@LaunchedEffect
         }
+        // 已经判定为老用户（向导 done）了：探测要读平台账号、OA 账号、DB，
+        // 只为分流而做，没必要每次都卡一下启动，直接放行
+        if (startRoute == "main") return@LaunchedEffect
         // 探测加 3 秒上限：万一换钥线程还在跑（换钥会阻塞开库），也不能把启动卡在加载圈上
         val snap = kotlinx.coroutines.withTimeoutOrNull(3000L) {
             com.example.a666.ui.onboard.OnboardProbe.probe(ctx)
