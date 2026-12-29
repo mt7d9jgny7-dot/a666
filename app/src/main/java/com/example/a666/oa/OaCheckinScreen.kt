@@ -338,13 +338,15 @@ fun OaCheckinScreen(nav: NavHostController) {
                                 if (l.address.isNotBlank()) {
                                     Text("地点 ${l.address}", fontSize = 10.sp, color = MaterialTheme.colorScheme.outline)
                                 }
-                                // 偏得明显就直说偏了多少，方便判断是不是系统压住了闹钟
-                                val lateSec = if (l.firedAt > 0 && l.plannedAt > 0) (l.firedAt - l.plannedAt) / 1000L else 0L
-                                if (lateSec >= 30L) {
-                                    val m = lateSec / 60
-                                    val s = lateSec % 60
+                                // 偏得明显就直说偏了多少，方便判断是不是系统压住了闹钟 / 提前醒了
+                                val devSec = if (l.firedAt > 0 && l.plannedAt > 0) (l.firedAt - l.plannedAt) / 1000L else 0L
+                                if (devSec >= 30L || devSec <= -30L) {
+                                    val abs = kotlin.math.abs(devSec)
+                                    val m = abs / 60
+                                    val s = abs % 60
+                                    val amount = if (m > 0) "${m}分${s}秒" else "${s}秒"
                                     Text(
-                                        if (m > 0) "比计划晚 ${m}分${s}秒" else "比计划晚 ${s}秒",
+                                        if (devSec > 0) "比计划晚 $amount" else "比计划早 $amount",
                                         fontSize = 10.sp, color = MaterialTheme.colorScheme.outline
                                     )
                                 }

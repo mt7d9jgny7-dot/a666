@@ -40,6 +40,8 @@ object OaAlarmScheduler {
     private const val BASE_REQUEST = 7500
     private const val WARM_REQUEST = 7600
     private const val CHECK_REQUEST = 7550
+    /** 明天那一路核对单独起号段：原来用 CHECK_REQUEST+20（7570+index），和 HOLD_REQUEST 撞号 */
+    private const val CHECK_NEXT_REQUEST = 7580
     private const val HOLD_REQUEST = 7570
     private const val SHOW_REQUEST = 7900
 
@@ -140,13 +142,32 @@ object OaAlarmScheduler {
         runCatching {
             val am = ctx.getSystemService(AlarmManager::class.java) ?: return
             OaWindows.all(ctx).forEach {
-                am.cancel(pending(ctx, it.index, 0L))
-                am.cancel(warmPending(ctx, it.index, 0L))
-                am.cancel(checkPending(ctx, it.index, 0L, false))
-                am.cancel(checkPending(ctx, it.index, 0L, true))
-                am.cancel(holdPending(ctx, it.index))
+                cancelExisting(ctx, am, alarmIntent(ctx, it.index, 0L), BASE_REQUEST + it.index)
+                cancelExisting(ctx, am, warmIntent(ctx, it.index, 0L), WARM_REQUEST + it.index)
+                cancelExisting(ctx, am, checkIntent(ctx, it.index, 0L), CHECK_REQUEST + it.index)
+                cancelExisting(ctx, am, checkIntent(ctx, it.index, 0L), CHECK_NEXT_REQUEST + it.index)
+                cancelExisting(ctx, am, holdIntent(ctx, it.index), HOLD_REQUEST + it.index)
             }
             OaCheckJob.cancel(ctx)
+        }
+    }
+
+    /**
+     * 取消一个闹钟：用 FLAG_NO_CREATE 只找已存在的那一个，找不到就什么都不做。
+     *
+     * 原来的写法是「用 FLAG_UPDATE_CURRENT 造一个 planned_at=0 的 PendingIntent 再 cancel」，
+     * 而 FLAG_UPDATE_CURRENT 会顺手把**已经排着、还没响的那个闹钟**的 extras 刷成 0。
+     * 于是「取消 / 重排」一发生，等着响的闹钟到点拿到的 planned_at 就是 0，
+     * 执行端只能回落到计划表，或者干脆当「没有计划」立刻执行 —— 2026-12-29 上午下班
+     * 计划 12:07:17 却在 12:02:40 打掉，就是这条路径。
+     */
+    private fun cancelExisting(ctx: Context, am: AlarmManager, intent: Intent, request: Int) {
+        runCatching {
+            val pi = PendingIntent.getBroadcast(
+                ctx, request, intent,
+                PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
+            ) ?: return
+            am.cancel(pi)
         }
     }
 
@@ -154,7 +175,7 @@ object OaAlarmScheduler {
     fun exactAllowed(ctx: Context): Boolean = OaAlarmUtil.exactAllowed(ctx)
 
     private fun schedule(am: AlarmManager, ctx: Context, index: Int, at: Long) {
-        val pi = pending(ctx, index, at)
+        val pi = existingOrCreate(ctx, BASE_REQUEST + index, alarmIntent(ctx, index, at))
         // ① 系统闹钟级别（setAlarmClock）：Doze 下也准点、不受「每 9 分钟一次」配额限制，
         // 代价是锁屏/状态栏会显示一个闹钟图标；开关在保活向导里，关掉就退回普通精确闹钟。
         val exactOk = Build.VERSION.SDK_INT < Build.VERSION_CODES.S || am.canScheduleExactAlarms()
@@ -171,86 +192,80 @@ object OaAlarmScheduler {
         OaAlarmUtil.setExact(am, at, pi)
     }
 
+    private fun existingOrCreate(ctx: Context, request: Int, intent: Intent): PendingIntent =
+        PendingIntent.getBroadcast(
+            ctx, request, intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+    private fun alarmIntent(ctx: Context, index: Int, plannedAt: Long): Intent =
+        Intent(ctx, OaAlarmReceiver::class.java).apply {
+            action = ACTION
+            putExtra("window_index", index)
+            // 计划时刻只是随行信息：执行端一律以落盘计划为准，不会因为 extras 丢了就提前打卡。
+            putExtra("planned_at", plannedAt)
+        }
+
+    private fun warmIntent(ctx: Context, index: Int, plannedAt: Long): Intent =
+        Intent(ctx, OaAlarmReceiver::class.java).apply {
+            action = ACTION_WARM
+            putExtra("window_index", index)
+            putExtra("planned_at", plannedAt)
+        }
+
+    private fun checkIntent(ctx: Context, index: Int, at: Long): Intent =
+        Intent(ctx, OaAlarmReceiver::class.java).apply {
+            action = ACTION_CHECK
+            putExtra("window_index", index)
+            putExtra("planned_at", at)
+        }
+
+    private fun holdIntent(ctx: Context, index: Int): Intent =
+        Intent(ctx, OaAlarmReceiver::class.java).apply {
+            action = ACTION_HOLD
+            putExtra("window_index", index)
+        }
+
     /** 窗口常驻的拉起闹钟：时段开始前 30 分钟 */
     private fun scheduleHold(am: AlarmManager, ctx: Context, index: Int, at: Long) {
-        OaAlarmUtil.setExact(am, at, holdPending(ctx, index))
+        OaAlarmUtil.setExact(am, at, existingOrCreate(ctx, HOLD_REQUEST + index, holdIntent(ctx, index)))
     }
 
     private fun cancelHold(ctx: Context, index: Int) {
         runCatching {
-            ctx.getSystemService(AlarmManager::class.java)?.cancel(holdPending(ctx, index, 0L))
+            ctx.getSystemService(AlarmManager::class.java)?.let {
+                cancelExisting(ctx, it, holdIntent(ctx, index), HOLD_REQUEST + index)
+            }
         }
-    }
-
-    private fun holdPending(ctx: Context, index: Int, at: Long = 0L): PendingIntent {
-        val i = Intent(ctx, OaAlarmReceiver::class.java).apply {
-            action = ACTION_HOLD
-            putExtra("window_index", index)
-            putExtra("planned_at", at)
-        }
-        return PendingIntent.getBroadcast(
-            ctx, HOLD_REQUEST + index, i,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
     }
 
     private fun scheduleWarm(am: AlarmManager, ctx: Context, index: Int, plannedAt: Long, warmAt: Long) {
-        OaAlarmUtil.setExact(am, warmAt, warmPending(ctx, index, plannedAt))
+        OaAlarmUtil.setExact(am, warmAt, existingOrCreate(ctx, WARM_REQUEST + index, warmIntent(ctx, index, plannedAt)))
     }
 
     private fun cancelWarm(ctx: Context, index: Int) {
         runCatching {
-            ctx.getSystemService(AlarmManager::class.java)?.cancel(warmPending(ctx, index, 0L))
+            ctx.getSystemService(AlarmManager::class.java)?.let {
+                cancelExisting(ctx, it, warmIntent(ctx, index, 0L), WARM_REQUEST + index)
+            }
         }
     }
 
     /** 窗口结束前的兜底确认闹钟：只有这一时段还没打成才有意义 */
     private fun scheduleCheck(am: AlarmManager, ctx: Context, index: Int, at: Long, next: Boolean) {
-        OaAlarmUtil.setExact(am, at, checkPending(ctx, index, at, next))
+        val request = (if (next) CHECK_NEXT_REQUEST else CHECK_REQUEST) + index
+        OaAlarmUtil.setExact(am, at, existingOrCreate(ctx, request, checkIntent(ctx, index, at)))
     }
 
     private fun cancelCheck(ctx: Context, index: Int, next: Boolean) {
         runCatching {
-            ctx.getSystemService(AlarmManager::class.java)?.cancel(checkPending(ctx, index, 0L, next))
+            ctx.getSystemService(AlarmManager::class.java)?.let {
+                val request = (if (next) CHECK_NEXT_REQUEST else CHECK_REQUEST) + index
+                cancelExisting(ctx, it, checkIntent(ctx, index, 0L), request)
+            }
         }
     }
 
-    private fun pending(ctx: Context, index: Int, plannedAt: Long): PendingIntent {
-        val i = Intent(ctx, OaAlarmReceiver::class.java).apply {
-            action = ACTION
-            putExtra("window_index", index)
-            // 把这次闹钟对应的计划时刻一起带到执行端，日志和页面都以它为准。
-            putExtra("planned_at", plannedAt)
-        }
-        return PendingIntent.getBroadcast(
-            ctx, BASE_REQUEST + index, i,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-    }
-
-    private fun warmPending(ctx: Context, index: Int, plannedAt: Long): PendingIntent {
-        val i = Intent(ctx, OaAlarmReceiver::class.java).apply {
-            action = ACTION_WARM
-            putExtra("window_index", index)
-            putExtra("planned_at", plannedAt)
-        }
-        return PendingIntent.getBroadcast(
-            ctx, WARM_REQUEST + index, i,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-    }
-
-    private fun checkPending(ctx: Context, index: Int, at: Long, next: Boolean): PendingIntent {
-        val i = Intent(ctx, OaAlarmReceiver::class.java).apply {
-            action = ACTION_CHECK
-            putExtra("window_index", index)
-            putExtra("planned_at", at)
-        }
-        return PendingIntent.getBroadcast(
-            ctx, CHECK_REQUEST + (if (next) 20 else 0) + index, i,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-    }
 }
 
 class OaAlarmReceiver : BroadcastReceiver() {
@@ -415,6 +430,23 @@ class OaCheckinService : Service() {
     }
 
     private suspend fun execute(index: Int, plannedAt: Long, retry: Boolean = false) {
+        // 计划时刻一律以落盘计划为准（extras 只是兜底）：闹钟被系统提前、被取消动作刷掉 extras、
+        // 或者兜底核对/15 分钟补跑提前醒过来，都不能把「还没到计划的卡」提前打掉。
+        val planAt = resolvePlannedAt(index, plannedAt)
+        if (planAt > 0L) {
+            val wait = planAt - System.currentTimeMillis()
+            if (wait > 2_000L) {
+                if (wait <= OaAlarmScheduler.WARM_MAX_LEAD_MS) {
+                    // 醒早了：握着手里的 wakelock 等到计划时刻再提交（页面/通知都显示等的是哪个时刻）
+                    notifyProgress(notification(false, planAt, "等待计划时刻"))
+                    delay(wait)
+                } else {
+                    // 离计划还很远（多半是计划被重抽/闹钟串了号）：不在服务里干等，交给重排后的闹钟
+                    runCatching { OaAlarmScheduler.scheduleAll(this) }
+                    return
+                }
+            }
+        }
         // 预热、主闹钟、重试可能同时到点：只有抢到「已触发」标记的那一个真正执行；
         // 兜底那一路是「上一轮失败后的重试」，强制再跑一次
         if (retry) {
@@ -426,12 +458,27 @@ class OaCheckinService : Service() {
             val acc = OaAccountStore.current(this) ?: return
             if (OaLogStore.hasSuccessToday(this, acc.id, index)) return
         }
-        notifyProgress(notification(false, plannedAt, "执行中"))
-        val result = runCatching { OaCheckinRunner.run(this, index, plannedAt = plannedAt) }
+        notifyProgress(notification(false, planAt, "执行中"))
+        val result = runCatching { OaCheckinRunner.run(this, index, plannedAt = planAt) }
             .getOrElse { OaRunResult(false, it.message ?: "执行异常", "EXCEPTION", it.message.orEmpty()) }
         // 同一时段已有别的路径在跑（抢不到执行门锁）：这一次跳过，不发成功/失败通知，免得吓人
         if (result.errcode != "BUSY") notifyResult(result)
         runCatching { OaAlarmScheduler.scheduleAll(this) }
+    }
+
+    /**
+     * 这个时段的计划时刻：先看落盘计划（OaPlanStore，按日期固定、重启不重抽），
+     * 计划缺失时才用闹钟带来的 extras。
+     */
+    private fun resolvePlannedAt(index: Int, plannedAt: Long): Long {
+        val fromStore = runCatching {
+            if (index in OaWindows.all(this).indices) OaPlanStore.plannedAt(this, index) else 0L
+        }.getOrDefault(0L)
+        return when {
+            fromStore > 0L -> fromStore
+            plannedAt > 0L -> plannedAt
+            else -> 0L
+        }
     }
 
     private fun notification(warm: Boolean, plannedAt: Long, state: String): android.app.Notification {
