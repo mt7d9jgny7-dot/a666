@@ -84,8 +84,8 @@ object WatermarkRenderer {
         canvas.drawRect(blueRect, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = BLUE })
         canvas.restore()
 
-        // 标题文字
-        val titleBaseline = cardTop + titleH / 2 + (titlePaint.descent() + titlePaint.ascent()) / 2
+        // 标题文字（垂直居中：基线 = 段中心 - (ascent+descent)/2；ascent 是负值，取减号）
+        val titleBaseline = cardTop + titleH / 2 - (titlePaint.descent() + titlePaint.ascent()) / 2
         canvas.drawText(titleText, cardLeft + pad * 0.55f, titleBaseline, titlePaint)
 
         // 3) 右上角白段时间（HH:mm）
@@ -99,7 +99,7 @@ object WatermarkRenderer {
         if (cardWidth - titleW > timeW) {
             val timeRect = RectF(cardLeft + cardWidth - timeW, cardTop, cardLeft + cardWidth, cardTop + titleH)
             canvas.drawRoundRect(timeRect, base * 0.018f, base * 0.018f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = WHITE })
-            val tb = cardTop + titleH / 2 + (timePaint.descent() + timePaint.ascent()) / 2
+            val tb = cardTop + titleH / 2 - (timePaint.descent() + timePaint.ascent()) / 2
             canvas.drawText(timeText, timeRect.left + pad * 0.6f, tb, timePaint)
         }
 
