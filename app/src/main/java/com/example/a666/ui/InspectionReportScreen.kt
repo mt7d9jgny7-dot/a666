@@ -31,6 +31,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
@@ -89,6 +91,7 @@ fun InspectionReportScreen(nav: NavHostController, cardNo: String) {
     data class Shot(val path: String, val code: String, val ts: Long)
 
     var shots by remember { mutableStateOf<List<Shot>>(emptyList()) }
+    var preview by remember { mutableStateOf<Shot?>(null) }
     var busy by remember { mutableStateOf(false) }
     var step by remember { mutableStateOf("") }
     var result by remember { mutableStateOf<AuditSubmitter.Result?>(null) }
@@ -343,6 +346,8 @@ fun InspectionReportScreen(nav: NavHostController, cardNo: String) {
                             Modifier.size(if (elder) 110.dp else 88.dp)
                                 .clip(RoundedCornerShape(8.dp))
                                 .background(MaterialTheme.colorScheme.surfaceVariant)
+                                // 点缩略图看整张原图（含完整水印，可核对时间/地址/短码）
+                                .clickable { preview = shot }
                         ) {
                             if (bmp != null) {
                                 Image(bmp, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
@@ -439,6 +444,43 @@ fun InspectionReportScreen(nav: NavHostController, cardNo: String) {
                 }) { Text(if (r.ok) "好" else "知道了") }
             }
         )
+    }
+
+    // 点缩略图看整张：黑底铺满、按比例完整显示（不裁切），底部给出这张的 8 位防伪码
+    preview?.let { shot ->
+        val full = remember(shot.path) {
+            runCatching { BitmapFactory.decodeFile(shot.path)?.asImageBitmap() }.getOrNull()
+        }
+        Dialog(
+            onDismissRequest = { preview = null },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(Color.Black)
+                    .clickable { preview = null },
+                contentAlignment = Alignment.Center
+            ) {
+                if (full != null) {
+                    Image(full, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+                } else {
+                    Text("这张图已被清除", color = Color.White)
+                }
+                Column(
+                    Modifier.align(Alignment.BottomCenter).padding(bottom = 48.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text("防伪码 ${shot.code}", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                    Text(
+                        "点按画面关闭",
+                        color = Color.White.copy(alpha = 0.7f),
+                        fontSize = 12.sp,
+                        modifier = Modifier.padding(top = 4.dp)
+                    )
+                }
+            }
+        }
     }
 }
 
