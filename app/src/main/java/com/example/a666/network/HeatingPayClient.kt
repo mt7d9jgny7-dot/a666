@@ -19,15 +19,22 @@ sealed interface PayQueryResult {
         val total: Double,
         val buildArea: Double,
         val heatArea: Double,
-        val receivable: Double
+        val receivable: Double,
+        /**
+         * 本季「计费面积」＝ NewPayQuery 订单里的 Area 原值（不是房间档案面积）。
+         *
+         * 停供 / 未出账的户，档案面积（房间信息「供暖面积」）照样有值，
+         * 但本季没出账单时这个 Area 是 0 —— 这才是「这一户本季没计费」的信号。
+         */
+        val billArea: Double = -1.0
     ) : PayQueryResult {
         /**
-         * 面积与金额都为 0：这一户没有真实计量数据（空户 / 未挂表 / 平台返回空），
+         * 本季没出账单：待缴为 0 且本季计费面积为 0（停供 / 报停 / 未挂账 / 空户）。
          * 不能当成「已缴清」，按欠费处理。
          */
-        val zeroMeter: Boolean get() = total <= 0.0 && heatArea <= 0.0
+        val zeroMeter: Boolean get() = total <= 0.0 && (if (billArea >= 0.0) billArea else heatArea) <= 0.0
 
-        /** 待缴金额 > 0，或面积金额都为 0，都算欠费 */
+        /** 待缴金额 > 0，或本季没出账单，都算欠费 */
         val isOwed: Boolean get() = total > 0.0 || zeroMeter
     }
 
@@ -148,6 +155,8 @@ object HeatingPayClient {
         val total = num(order, "Total")
         var buildArea = num(order, "JZArea")
         var heatArea = num(order, "Area")
+        // 本季计费面积原值：房间档案面积会把它盖掉，所以先单独留一份给「有没有出账」的判定用
+        val billArea = num(order, "Area")
         // 应收不能拿 Total 顶：已缴户 Total 恒为 0。用 RoomID 再查一次房间信息拿真实应收与面积。
         var receivable = 0.0
 
@@ -171,7 +180,8 @@ object HeatingPayClient {
             total = total,
             buildArea = buildArea,
             heatArea = heatArea,
-            receivable = receivable
+            receivable = receivable,
+            billArea = billArea
         )
     }
 

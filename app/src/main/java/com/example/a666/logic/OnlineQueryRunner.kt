@@ -550,7 +550,7 @@ object OnlineQueryRunner {
                         PendingResult(
                             cardNo = cardNo,
                             code = if (r.isOwed) SeasonStack.CODE_UNPAID else SeasonStack.CODE_PAID,
-                            note = if (r.zeroMeter) "面积与金额均为 0，按欠费计" else "",
+                            note = if (r.zeroMeter) "本季无账单（停供/未出账），按欠费计" else "",
                             buildArea = r.buildArea,
                             heatArea = r.heatArea,
                             receivable = r.receivable,
