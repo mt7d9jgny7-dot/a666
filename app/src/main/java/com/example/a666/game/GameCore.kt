@@ -400,9 +400,12 @@ object Combat {
     fun communityCoef(households: Int, warmRate: Double = 1.0): Double =
         sizeCoef(households) * warmCoef(warmRate)
 
-    /** 生成某一户的怪物（同一户在同一季里恒定，重开 App 不变） */
-    fun mobOf(room: Room, coef: Double, season: Int, difficulty: Double = 1.0): Mob {
-        val seed = (room.roomKey + "#" + season).hashCode()
+    /**
+     * 生成某一户的怪物：只在该户被进入（首次或失败重进）时调用。
+     * @param salt 进关次数等随机盐，保证同一户每次重进都能重新随机，而不是固定一只
+     */
+    fun mobOf(room: Room, coef: Double, season: Int, difficulty: Double = 1.0, salt: Int = 0): Mob {
+        val seed = (room.roomKey + "#" + season + "#" + salt).hashCode()
         val rnd = Random(seed)
         val roll = MobTable.roll(room.kind, rnd)
         val area = if (room.area > 0.0) room.area else 70.0

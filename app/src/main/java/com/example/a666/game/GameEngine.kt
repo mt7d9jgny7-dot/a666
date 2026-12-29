@@ -114,6 +114,13 @@ class GameEngine(private val ctx: Context) {
 
     private var atkTimer = 0.0
     private var mobTimer = 0.0
+    /** 每户累计失败次数（同一次进楼内有效），用于连败破防 */
+    private val failCount = HashMap<String, Int>()
+    /** 冷却结束后要自动重进当前关 */
+    private var pendingReenter = false
+    /** 进关随机盐，每进一次关 +1；rollBase 每个会话随机，保证不同会话也不会撞同一只 */
+    private var rollSeq = 0
+    private val rollBase = java.util.Random().nextInt()
 
     private fun bump() { rev++ }
 
@@ -173,6 +180,7 @@ class GameEngine(private val ctx: Context) {
         cooldown = 0.0
         atkTimer = 0.0
         mobTimer = 1.5
+        failCount.clear(); pendingReenter = false
         addLog("进入 ${comm} · ${building}，共 ${rooms.size} 户。")
         spawnNext()
         bump()
@@ -181,6 +189,7 @@ class GameEngine(private val ctx: Context) {
     /** 出楼：回到小地图 */
     fun leaveBuilding() {
         bld = ""; rooms = emptyList(); mob = null; mobHp = 0.0; mobHpCap = 0.0
+        failCount.clear(); pendingReenter = false; cooldown = 0.0
         bump()
     }
 
@@ -194,13 +203,31 @@ class GameEngine(private val ctx: Context) {
             addLog("本楼已全部清空。")
             return
         }
-        val m = Combat.mobOf(room, coef, save.season, diff.mult)
+        enterRoom(room)
+    }
+
+    /** 每次进关（首次或失败重进）才按分布规则现抽一只怪，不预生成 */
+    private fun enterRoom(room: Room) {
+        val fails = failCount[room.roomKey] ?: 0
+        val weaken = max(0.5, Math.pow(0.85, fails.toDouble()))
+        // 每次进关都用新的随机盐，怪按分布规则重新抽，不会永远同一只
+        val m = Combat.mobOf(room, coef, save.season, diff.mult, rollBase + rollSeq++)
         mob = m
-        mobHpCap = m.hpMax
-        mobHp = m.hpMax
+        mobHpCap = m.hpMax * weaken
+        mobHp = m.hpMax * weaken
         mobTimer = 1.5
         atkTimer = 0.0
-        if (m.tier.mult >= 5.0) addLog("遇到 ${m.label} ${m.kind.iface}，压力不小。")
+        if (fails > 0) {
+            addLog("重进 ${room.roomNo}，重新随机到 ${m.label} ${m.kind.iface}（第 ${fails + 1} 次进关，破防 ${Math.round(weaken * 100)}% 血量）。")
+        } else if (m.tier.mult >= 5.0) {
+            addLog("遇到 ${m.label} ${m.kind.iface}，压力不小。")
+        }
+    }
+
+    /** 失败后自动重进当前关（怪物重新随机） */
+    private fun reenterCurrent() {
+        val room = rooms.getOrNull(clearedCount()) ?: return
+        enterRoom(room)
     }
 
     // ─── 每帧 ──────────────────────────────────────────────────────
@@ -211,7 +238,11 @@ class GameEngine(private val ctx: Context) {
         val p = panel()
         if (playerHp <= 0.0) playerHp = p.hp
 
-        if (cooldown > 0.0) { cooldown = max(0.0, cooldown - dt); bump(); return }
+        if (cooldown > 0.0) {
+            cooldown = max(0.0, cooldown - dt)
+            if (cooldown <= 0.0 && pendingReenter) { pendingReenter = false; reenterCurrent() }
+            bump(); return
+        }
         val m = mob ?: run { bump(); return }
 
         playerHp = min(p.hp, playerHp + p.hp * 0.02 * dt)
@@ -230,14 +261,14 @@ class GameEngine(private val ctx: Context) {
             playerHp -= raw
             if (playerHp <= 0.0) {
                 playerHp = p.hp
-                // 连败破防：这一户每被打倒一次，有效血量降到 85%，最低到原上限的 50%
-                val capped = max(m.hpMax * 0.5, mobHpCap * 0.85)
-                val broken = mobHpCap > m.hpMax * 0.5 + 1e-6
-                mobHpCap = capped
-                mobHp = capped
+                // 失败：记一次，6 秒后自动重进本关，怪物按分布规则重新随机，并按次数破防
+                val key = currentRoom()?.roomKey
+                if (key != null) failCount[key] = (failCount[key] ?: 0) + 1
+                val soon = failCount[key] ?: 0
+                val weaken = max(0.5, Math.pow(0.85, soon.toDouble()))
                 cooldown = 6.0
-                addLog(if (broken) "被 ${m.label} ${m.kind.iface} 打倒，6 秒后重来（破防，这户血量降到 ${fmt(capped)}）。"
-                else "被 ${m.label} ${m.kind.iface} 打倒，6 秒后重来（这户已破防到底，换个户或升级再来）。")
+                pendingReenter = true
+                addLog("被 ${m.label} ${m.kind.iface} 打倒，6 秒后自动重进本关（累计失败 $soon 次，下一只只有 ${Math.round(weaken * 100)}% 血量）。")
             }
         }
         bump()

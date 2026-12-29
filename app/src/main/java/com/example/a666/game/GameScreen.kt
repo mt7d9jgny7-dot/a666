@@ -2,6 +2,7 @@ package com.example.a666.game
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -45,6 +46,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -247,15 +249,20 @@ private fun MiniBar(fraction: Double, color: Color) {
 
 // ─── 小控件 ───────────────────────────────────────────────────────
 
-/** 可点的小胶囊：选中用底色淡填充，未选用灰底 */
+/** 可点的小胶囊：选中用底色淡填充 + 同色描边，未选用灰底；浅色品级（白/加强）文字改深色保证能看清 */
 @Composable
 private fun Chip(text: String, on: Boolean, tint: Color? = null, onClick: () -> Unit) {
     val base = tint ?: MaterialTheme.colorScheme.primary
+    val label = if (on) (if (base.luminance() > 0.62f) MaterialTheme.colorScheme.onSurface else base)
+    else MaterialTheme.colorScheme.outline
     Box(
         Modifier
             .background(
                 if (on) base.copy(alpha = 0.20f) else MaterialTheme.colorScheme.surfaceVariant,
                 RoundedCornerShape(9.dp)
+            )
+            .then(
+                if (on) Modifier.border(1.dp, base.copy(alpha = 0.55f), RoundedCornerShape(9.dp)) else Modifier
             )
             .clickable { onClick() }
             .padding(vertical = 7.dp),
@@ -263,7 +270,7 @@ private fun Chip(text: String, on: Boolean, tint: Color? = null, onClick: () -> 
     ) {
         Text(
             text, fontSize = 12.sp,
-            color = if (on) base else MaterialTheme.colorScheme.outline,
+            color = label,
             fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
             maxLines = 1
         )
@@ -328,29 +335,15 @@ private fun CommunityList(engine: GameEngine, scope: kotlinx.coroutines.Coroutin
         }
         return
     }
-    Card(shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp)) {
-        Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
-            SwitchRow(
-                "自动换图",
-                "大楼清空自动换下一栋；小区清空按难度从低到高换下一个小区，并直接开打",
-                engine.save.autoSwitch
-            ) { engine.setAutoSwitch(it) }
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
-            SwitchRow(
-                "自动提升全局难度",
-                "所有小区都清空后自动升一档：简单 1.0 → 标准 1.5 → 一般 2.0 → 困难 3.0 → 噩梦 5.0 → 地狱 10.0",
-                engine.save.autoDifficulty
-            ) { engine.setAutoDifficulty(it) }
-            Text(
-                "当前难度 ${engine.diff.label} ×${String.format("%.1f", engine.diff.mult)}" +
-                    if (engine.allMapsCleared()) " · 所有小区已清空" else "",
-                fontSize = 11.sp, color = MaterialTheme.colorScheme.primary
-            )
-        }
+    Row(Modifier.fillMaxWidth().padding(bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            "大地图 · ${engine.communities.size} 个小区 / ${engine.communities.sumOf { it.buildings }} 栋楼 / ${engine.communities.sumOf { it.households }} 户 · 按难度从低到高排列",
+            fontSize = 11.sp, color = MaterialTheme.colorScheme.outline, modifier = Modifier.weight(1f)
+        )
     }
     Text(
-        "大地图 · ${engine.communities.size} 个小区 / ${engine.communities.sumOf { it.buildings }} 栋楼 / ${engine.communities.sumOf { it.households }} 户 · 按难度从低到高排列",
-        fontSize = 11.sp, color = MaterialTheme.colorScheme.outline,
+        "自动换图、自动升难度、自动熔炼的开关都在「成长」页",
+        fontSize = 10.5.sp, color = MaterialTheme.colorScheme.outline.copy(alpha = 0.75f),
         modifier = Modifier.padding(bottom = 6.dp)
     )
     LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -425,9 +418,7 @@ private fun RoomList(engine: GameEngine) {
         items(engine.rooms.withIndex().toList(), key = { it.index }) { (i, r) ->
             val done = i < idx
             val now = i == idx
-            val m = remember(r.roomKey, engine.save.season, engine.save.difficulty) {
-                Combat.mobOf(r, engine.coef, engine.save.season, engine.diff.mult)
-            }
+            val cur = if (now) engine.mob else null
             Card(
                 shape = RoundedCornerShape(10.dp),
                 modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp)
@@ -445,16 +436,16 @@ private fun RoomList(engine: GameEngine) {
                     }
                     if (done) {
                         Text("已清", fontSize = 11.sp, color = MaterialTheme.colorScheme.outline)
-                    } else {
+                    } else if (now && cur != null) {
                         Text(
-                            m.label, fontSize = 11.sp,
-                            color = Color(m.tier.color.toInt()),
-                            fontWeight = if (now) FontWeight.Bold else FontWeight.Normal
+                            cur.label, fontSize = 11.sp,
+                            color = Color(cur.tier.color.toInt()),
+                            fontWeight = FontWeight.Bold
                         )
-                        if (now) {
-                            Spacer(Modifier.width(6.dp))
-                            Text("进行中", fontSize = 10.5.sp, color = MaterialTheme.colorScheme.primary)
-                        }
+                        Spacer(Modifier.width(6.dp))
+                        Text("进行中", fontSize = 10.5.sp, color = MaterialTheme.colorScheme.primary)
+                    } else {
+                        Text("未探索", fontSize = 11.sp, color = MaterialTheme.colorScheme.outline)
                     }
                 }
             }
@@ -744,6 +735,12 @@ private fun GrowthTab(engine: GameEngine) {
                     fontSize = 11.sp, color = MaterialTheme.colorScheme.outline
                 )
                 Spacer(Modifier.height(4.dp))
+                SwitchRow(
+                    "自动换图",
+                    "大楼清空自动换下一栋；小区清空按难度从低到高换下一个小区，并直接开打",
+                    engine.save.autoSwitch
+                ) { engine.setAutoSwitch(it) }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
                 SwitchRow(
                     "自动提升全局难度",
                     "简单 1.0 / 标准 1.5 / 一般 2.0 / 困难 3.0 / 噩梦 5.0 / 地狱 10.0",
