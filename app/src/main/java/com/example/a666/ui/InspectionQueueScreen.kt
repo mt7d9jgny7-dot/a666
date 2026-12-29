@@ -23,6 +23,7 @@ import androidx.navigation.NavHostController
 import com.example.a666.audit.AuditSubmitter
 import com.example.a666.data.ViolationDatabase
 import com.example.a666.data.entity.InspectionSubmitEntity
+import com.example.a666.data.entity.shortAddressOf
 import com.example.a666.ui.ha.IconButton
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
@@ -75,7 +76,7 @@ fun InspectionQueueScreen(nav: NavHostController) {
                     Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(
-                                "${item.community} ${item.building}# ${item.unit} ${item.roomNo}",
+                                queueAddressOf(item),
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 14.sp,
                                 modifier = Modifier.weight(1f)
@@ -154,6 +155,16 @@ private fun StateBadge(state: Int) {
     Box(
         Modifier.clip(RoundedCornerShape(4.dp)).background(bg).padding(horizontal = 6.dp, vertical = 2.dp)
     ) { Text(text, color = Color.White, fontSize = 11.sp) }
+}
+
+/**
+ * 队列行也用用户卡片那套「详细地址」口径（短横线连接），
+ * 小区名只在地址里没带时补前缀，避免「领将帅府 领将帅府8## 1 2」这种重复拼接。
+ */
+private fun queueAddressOf(item: InspectionSubmitEntity): String {
+    val addr = shortAddressOf(item.building, item.unit, null, item.roomNo)
+    val body = addr.ifBlank { item.community }
+    return if (item.community.isBlank() || body.contains(item.community)) body else "${item.community} $body"
 }
 
 private fun heatLabel(heat: String): String = when (heat) {

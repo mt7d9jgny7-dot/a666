@@ -44,6 +44,7 @@ import com.example.a666.data.RtisDatabase
 import com.example.a666.data.ViolationDatabase
 import com.example.a666.data.entity.InspectionSubmitEntity
 import com.example.a666.data.entity.UserProfile
+import com.example.a666.data.entity.shortAddressOf
 import com.example.a666.license.AccessPolicy
 import com.example.a666.license.LicenseFeature
 import com.example.a666.license.LicenseStore
@@ -100,7 +101,7 @@ fun InspectionReportScreen(nav: NavHostController, cardNo: String) {
             if (profile == null) loadError = "本库没有卡号 $cardNo 的记录"
         }
         profile?.let {
-            remark = "${it.building}# ${it.unit} ${it.roomNo} 违规用热，已现场取证"
+            remark = "${cardAddressOf(it)} 违规用热，已现场取证"
             runCatching { valve = 1 }
         }
     }
@@ -128,7 +129,7 @@ fun InspectionReportScreen(nav: NavHostController, cardNo: String) {
                             else -> "$addr·${p.community}"
                         }
                     }
-                    val detail = "${p.building}# ${p.unit} ${p.roomNo}"
+                    val detail = cardAddressOf(p)
                     val season = AuditCode.seasonOf(ts)
                     val code = AuditCode.sign(p.cardNo, season, ts, lat, lon, detail)
                     val index = shots.size + 1
@@ -297,7 +298,7 @@ fun InspectionReportScreen(nav: NavHostController, cardNo: String) {
             if (p != null) {
                 Card(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text("${p.community} ${p.building}# ${p.unit} ${p.roomNo}", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                        Text(cardAddressOf(p), fontWeight = FontWeight.Bold, fontSize = 15.sp)
                         Text("卡号 ${p.cardNo}", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Text("稽查时间由公司系统记录，界面不可修改", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
                     }
@@ -444,6 +445,16 @@ fun InspectionReportScreen(nav: NavHostController, cardNo: String) {
 @Composable
 private fun SectionTitle(text: String) {
     Text(text, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant)
+}
+
+/**
+ * 与用户卡片「详细地址」完全同口径：`shortAddressOf(building, unit, room, roomNo)`。
+ * 本库的 `building` 字段常常已经带了小区名（如「领将帅府8#」），所以只有小区名不在地址里时才补前缀，
+ * 避免出现「领将帅府 领将帅府8## 1 2」这种重复又别扭拼接。
+ */
+internal fun cardAddressOf(p: UserProfile): String {
+    val addr = shortAddressOf(p.building, p.unit, p.room, p.roomNo)
+    return if (p.community.isBlank() || addr.contains(p.community)) addr else "${p.community} $addr"
 }
 
 @Composable
