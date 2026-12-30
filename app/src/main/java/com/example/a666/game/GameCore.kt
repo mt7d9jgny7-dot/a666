@@ -399,7 +399,9 @@ data class Mob(
     val atk: Double,
     val reward: Double,
     val itemChance: Double,
-    val scale: Double
+    val scale: Double,
+    /** 玩家锚定（等级锚 × 战力锚），只放大这只怪的血量/攻击/奖励，不影响 [scale] 与掉落装备量级 */
+    val anchor: Double = 1.0
 ) {
     val label: String get() = "${tier.label}·${tier.short}${variant.suffix}"
     fun color(): Long = tier.color
@@ -449,15 +451,15 @@ object Combat {
         return 1.0 + log2(h.toDouble() / 20.0).coerceAtLeast(0.0) * 0.395
     }
 
-    /** 用暖率系数：100% → 1.0，用暖率每降 1 个百分点 +0.5（60% → 21.0，0% → 51.0） */
-    fun warmCoef(warmRate: Double): Double = 1.0 + (1.0 - warmRate.coerceIn(0.0, 1.0)) * 100.0 * 0.5
+    /** 用暖率系数：100% → 1.0，用暖率每降 1 个百分点 +0.15（60% → 7.0，0% → 16.0） */
+    fun warmCoef(warmRate: Double): Double = 1.0 + (1.0 - warmRate.coerceIn(0.0, 1.0)) * 100.0 * 0.15
 
     /** 禁止缴费户加权：每有 1 户禁缴户，小区难度再 +3.5× */
     fun blockedCoef(blocked: Int): Double = blocked.coerceAtLeast(0) * 3.5
 
     /**
      * 小区难度 = 户数系数 × 用暖率系数 + 禁缴户加权。
-     * 例：1117 户（户数 3.3）× 用暖率 34.9%（33.6）+ 9 户禁缴（31.5）≈ 142×。
+     * 例：1117 户（户数 3.3）× 用暖率 34.9%（10.8）+ 9 户禁缴（31.5）≈ 67×。
      */
     fun communityCoef(households: Int, warmRate: Double = 1.0, blocked: Int = 0): Double =
         sizeCoef(households) * warmCoef(warmRate) + blockedCoef(blocked)
@@ -465,16 +467,26 @@ object Combat {
     /**
      * 生成某一户的怪物：只在该户被进入（首次或失败重进）时调用。
      * @param salt 进关次数等随机盐，保证同一户每次重进都能重新随机，而不是固定一只
+     * @param playerAnchor 玩家锚定（等级锚 × 战力锚）：血量 ×总锚、攻击 ×总锚^0.67、奖励 ×总锚^0.65；
+     *   不进 [scale]，所以掉出来的装备量级仍只跟小区难度挂钩，不会随玩家变强滚雪球
      */
-    fun mobOf(room: Room, coef: Double, season: Int, difficulty: Double = 1.0, salt: Int = 0): Mob {
+    fun mobOf(
+        room: Room,
+        coef: Double,
+        season: Int,
+        difficulty: Double = 1.0,
+        salt: Int = 0,
+        playerAnchor: Double = 1.0
+    ): Mob {
         val seed = (room.roomKey + "#" + season + "#" + salt).hashCode()
         val rnd = Random(seed)
         val roll = MobTable.roll(room.kind, rnd)
         val area = if (room.area > 0.0) room.area else 70.0
         val scale = roll.tier.mult * roll.variant.mult * coef * difficulty
-        val hp = (28.0 + area * 0.55) * scale
-        val atk = (4.2 + area * 0.035) * scale * 0.55
-        val reward = (6.0 + area * 0.12) * scale * 0.9
+        val anchor = playerAnchor.coerceAtLeast(1.0)
+        val hp = (28.0 + area * 0.55) * scale * anchor
+        val atk = (4.2 + area * 0.035) * scale * 0.55 * Math.pow(anchor, 0.67)
+        val reward = (6.0 + area * 0.12) * scale * 0.9 * Math.pow(anchor, 0.65)
         val chance = when (roll.tier) {
             MobTier.GRAY -> 0.06
             MobTier.WHITE -> 0.09
@@ -483,7 +495,7 @@ object Combat {
             MobTier.ORANGE -> 0.24
             MobTier.GOLD -> 0.32
         } + roll.variant.ordinal * 0.03
-        return Mob(room.kind, roll.tier, roll.variant, hp, atk, reward, chance.coerceAtMost(0.75), scale)
+        return Mob(room.kind, roll.tier, roll.variant, hp, atk, reward, chance.coerceAtMost(0.75), scale, anchor)
     }
 }
 
@@ -528,6 +540,35 @@ object Stats {
     }
 
     fun levelCost(level: Int): Double = 80.0 * Math.pow(1.32, level.toDouble())
+
+    /**
+     * 玩家锚定：怪物强度跟着玩家变，不封顶。
+     *
+     * - 等级锚 = 1 + 0.25 × (等级 - 1)：面板裸装战力本身是线性的（每级 +10.7 点 ≈ 0.207/级），
+     *   0.25/级 正好略快于面板自然增速（约 1.18 倍），所以升级不会变成负收益，也不会越练越轻松。
+     * - 战力锚 = (E / E0)^0.25：E 是去掉授权倍率与换季威望后的面板战力，E0 是同级裸装基准，
+     *   所以「升级带来的属性」由等级锚管、「装备带来的膨胀」只由这一项管，两边不重复计算。
+     * - 两者相乘即总锚，只作用于怪物血量(×总锚)/攻击(×总锚^0.67)/奖励(×总锚^0.65)。
+     */
+    data class Anchor(val levelBoost: Double, val gearAnchor: Double) {
+        val total: Double get() = levelBoost * gearAnchor
+    }
+
+    /** 战力指数：攻 + 0.20×血 + 1.5×防 */
+    private fun powerOf(atk: Double, hp: Double, def: Double): Double = atk + 0.20 * hp + 1.5 * def
+
+    /** 同级裸装基准战力：E0(L) = (12+4L) + 0.20×(130+26L) + 1.5×(2+L) = 41 + 10.7L */
+    private fun powerBase(level: Int): Double = powerOf(12.0 + 4.0 * level, 130.0 + 26.0 * level, 2.0 + level)
+
+    fun anchor(panel: Panel, level: Int, prestiges: Int, keyMult: Double = 1.0): Anchor {
+        val levelBoost = 1.0 + 0.25 * (level - 1).coerceAtLeast(0)
+        val divide = (1.0 + 0.15 * prestiges) * keyMult.coerceAtLeast(0.01)
+        val e = powerOf(panel.atk / divide, panel.hp / divide, panel.def / divide)
+        val base = powerBase(level)
+        val ratio = (e / base).coerceAtLeast(1.0)
+        val gearAnchor = Math.pow(ratio, 0.25)
+        return Anchor(levelBoost, gearAnchor)
+    }
 
     /** 换季所需：累计通关户数 */
     fun prestigeNeed(): Int = 1000

@@ -21,8 +21,12 @@ data class GameSave(
     var equipped: MutableMap<String, Gear> = HashMap(),
     /** 背包（上限 60 件） */
     var bag: MutableList<Gear> = ArrayList(),
-    /** 每栋楼打到第几户："小区|楼" → 已清户数 */
+    /** 每栋楼打到第几户："小区|楼" → 已清户数（只记当前全局难度这一轮，升档/交季后归零重清） */
     var cleared: MutableMap<String, Int> = HashMap(),
+    /** 累计通关户数：跨难度、跨季度都累加，只有清空存档才归零 */
+    var life: Int = 0,
+    /** 本季通关户数：交季时归零，换季标尺按它算 */
+    var seasonClear: Int = 0,
     /** 历史最高怪物级别（图鉴用） */
     var bestLabel: String = "",
     var battles: Int = 0,
@@ -53,11 +57,20 @@ data class GameSave(
     fun canExpandBag(): Boolean = bagCap < BAG_MAX
 
     fun clearedOf(key: String): Int = cleared[key] ?: 0
-    fun totalCleared(): Int = cleared.values.sum()
+
+    /** 累计通关（跨难度、跨季度） */
+    fun totalCleared(): Int = life
+
+    /** 本季通关（换季标尺） */
+    fun seasonCleared(): Int = seasonClear
+
+    /** 已交季次数 */
+    fun seasonsDone(): Int = (season - 1).coerceAtLeast(0)
 
     fun toJson(): String = JSONObject().apply {
         put("points", points); put("level", level); put("season", season)
         put("prestiges", prestiges); put("killed", killed); put("lastSeen", lastSeen)
+        put("life", life); put("sc", seasonClear)
         put("best", bestLabel); put("battles", battles)
         put("diff", difficulty); put("autoSwitch", autoSwitch); put("autoDiff", autoDifficulty)
         put("autoSmelt", autoSmelt); put("bagUp", bagUp)
@@ -107,6 +120,8 @@ data class GameSave(
                     season = o.optInt("season", 1).coerceAtLeast(1),
                     prestiges = o.optInt("prestiges", 0),
                     killed = o.optInt("killed", 0),
+                    life = o.optInt("life", 0),
+                    seasonClear = o.optInt("sc", 0),
                     lastSeen = o.optLong("lastSeen", 0L),
                     bestLabel = o.optString("best"),
                     battles = o.optInt("battles", 0),
@@ -141,6 +156,9 @@ data class GameSave(
                 o.optJSONObject("cleared")?.let { c ->
                     for (k in c.keys()) s.cleared[k] = c.optInt(k)
                 }
+                // 老存档没有 life / sc：用当前这一轮的地图进度补一个下限，别把累计数清成 0
+                if (!o.has("life")) s.life = s.cleared.values.sum()
+                if (!o.has("sc")) s.seasonClear = s.cleared.values.sum()
                 s
             }.getOrDefault(GameSave())
         }

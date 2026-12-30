@@ -210,6 +210,9 @@ class GameEngine private constructor(private val ctx: Context) {
 
     fun panel(): Panel = Stats.panel(save.level, save.equipped.values.toList(), save.prestiges, levelMult)
 
+    /** 当前玩家锚（等级锚 × 战力锚），界面上展示用 */
+    fun anchor(): Stats.Anchor = Stats.anchor(panel(), save.level, save.prestiges, levelMult)
+
     fun idleRate(): Double = 0.6 * (1.0 + save.killed * 0.8).pow(0.5)
 
     fun clearedCount(): Int = save.clearedOf("$comm|$bld")
@@ -301,7 +304,8 @@ class GameEngine private constructor(private val ctx: Context) {
     /** 每次进关（首次或失败重进）才按分布规则现抽一只怪，不预生成；失败不破防，怪永远满血 */
     private fun enterRoom(room: Room) {
         // 每次进关都用新的随机盐，怪按分布规则重新抽，不会永远同一只
-        val m = Combat.mobOf(room, coef, save.season, diff.mult, rollBase + rollSeq++)
+        // 玩家锚只在进关时取一次：战斗中途升级/换装不影响当前这一关的血条，只影响下一关
+        val m = Combat.mobOf(room, coef, save.season, diff.mult, rollBase + rollSeq++, anchor().total)
         mob = m
         mobHpCap = m.hpMax
         mobHp = m.hpMax
@@ -382,6 +386,8 @@ class GameEngine private constructor(private val ctx: Context) {
         val key = "$comm|$bld"
         val idx = clearedCount()
         save.cleared[key] = idx + 1
+        save.life++          // 累计通关：跨难度、跨季度
+        save.seasonClear++   // 本季通关：交季时归零
         save.points += m.reward
         save.killed++
         save.battles++
@@ -501,9 +507,14 @@ class GameEngine private constructor(private val ctx: Context) {
         return true
     }
 
+    /**
+     * 升档：全局难度变了，之前那一轮打的关卡全部作废，所有小区都要从第 1 户重新清。
+     * 累计通关（[GameSave.life]）和本季通关（[GameSave.seasonClear]）不动。
+     */
     private fun applyDifficulty(next: Difficulty) {
         save.difficulty = next.ordinal
-        addLog("全局难度升到「${next.label}」×${String.format("%.1f", next.mult)}。")
+        save.cleared.clear()
+        addLog("全局难度升到「${next.label}」×${String.format("%.1f", next.mult)}，所有关卡从第 1 户重新清。")
         respawnMob()
         bump(); persist()
     }
@@ -642,18 +653,20 @@ class GameEngine private constructor(private val ctx: Context) {
     }
 
     fun prestige(): Boolean {
-        val gain = Stats.prestigeGain(save.totalCleared())
+        val gain = Stats.prestigeGain(save.seasonCleared())
         if (gain <= 0) return false
         save.prestiges += gain
         save.level = 1
         save.points = 0.0
         save.season++
+        save.seasonClear = 0
+        save.difficulty = 0            // 换季回到「简单」，难度从头再爬
         save.cleared.clear()
         save.equipped.clear()
         save.bag.clear()
         save.killed = 0
         rooms = emptyList(); mob = null; bld = ""
-        addLog("交季完成：威望 +${gain}，全局属性 +${gain * 15}%，地图与装备重新开始。")
+        addLog("交季完成：进入第 ${save.season} 季，威望 +${gain}，全局属性 +${gain * 15}%；全局难度重置为「简单」，地图与装备重新开始。")
         bump(); persist()
         return true
     }
@@ -662,6 +675,7 @@ class GameEngine private constructor(private val ctx: Context) {
         GameSave.reset(ctx, slot)
         save.points = 0.0; save.level = 1; save.season = 1; save.prestiges = 0
         save.killed = 0; save.battles = 0; save.bestLabel = ""
+        save.life = 0; save.seasonClear = 0
         save.difficulty = 0; save.bagUp = 0
         save.equipped.clear(); save.bag.clear(); save.cleared.clear()
         rooms = emptyList(); mob = null; bld = ""

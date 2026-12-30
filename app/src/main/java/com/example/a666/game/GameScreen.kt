@@ -329,6 +329,14 @@ private fun SwitchRow(label: String, sub: String, checked: Boolean, onChange: (B
 @Composable
 private fun MapTab(engine: GameEngine, scope: kotlinx.coroutines.CoroutineScope) {
     Column(Modifier.fillMaxSize()) {
+        // 季度计数 + 当前全局难度：三层地图都先看到这一行，清楚进度属于哪一轮
+        Text(
+            "第 ${engine.save.season} 季 · 全局难度 ${engine.diff.label} ×${String.format("%.1f", engine.diff.mult)}" +
+                " · 已交季 ${engine.save.seasonsDone()} 次 · 本轮已清 ${engine.communities.sumOf { engine.communityCleared(it) }} 户",
+            fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(bottom = 4.dp)
+        )
         // 正在打就挂一条横幅：列表页也能看到战况、一键回到战场
         if (engine.mob != null && engine.mapView < 2) {
             FightBanner(engine)
@@ -472,8 +480,8 @@ private fun RoomList(engine: GameEngine) {
         TextButton(onClick = { engine.leaveBuilding() }) { Text("← 楼栋") }
         Text("${engine.comm} · ${engine.bld}", fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
             modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Text("${engine.clearedCount()}/${engine.rooms.size}", fontSize = 11.sp,
-            color = MaterialTheme.colorScheme.outline)
+        Text("${engine.clearedCount()}/${engine.rooms.size} · ${engine.diff.label} ×${String.format("%.1f", engine.diff.mult)}",
+            fontSize = 11.sp, color = MaterialTheme.colorScheme.outline)
     }
     val idx = engine.clearedCount()
     LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -494,7 +502,8 @@ private fun RoomList(engine: GameEngine) {
                             fontSize = 13.sp, fontWeight = FontWeight.SemiBold
                         )
                         Text(
-                            "${r.kind.label} · ${if (r.area > 0.0) String.format("%.0f", r.area) + "㎡" else "面积/金额为 0，按欠费计"}",
+                            "${r.kind.label} · ${if (r.area > 0.0) String.format("%.0f", r.area) + "㎡" else "面积/金额为 0，按欠费计"}" +
+                                " · 难度 ${engine.diff.label}×${String.format("%.1f", engine.diff.mult)}",
                             fontSize = 10.5.sp, color = MaterialTheme.colorScheme.outline
                         )
                     }
@@ -550,6 +559,8 @@ private fun FightTab(engine: GameEngine) {
             val area = room?.area ?: 0.0
             Text("${mob.kind.iface}（${mob.kind.label}）· 面积 ${if (area > 0.0) String.format("%.0f", area) + "㎡" else "未登记"} · 强度 ${String.format("%.1f", mob.scale)}×",
                 fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("怪物加成 ×${String.format("%.1f", mob.anchor)}（等级 ×${String.format("%.2f", engine.anchor().levelBoost)} · 战力 ×${String.format("%.2f", engine.anchor().gearAnchor)}）",
+                fontSize = 11.sp, color = MaterialTheme.colorScheme.outline)
             Spacer(Modifier.height(8.dp))
             val cap = if (engine.mobHpCap > 0.0) engine.mobHpCap else mob.hpMax
             Text("怪物血量 ${GameEngine.fmt(max(0.0, engine.mobHp))} / ${GameEngine.fmt(cap)}", fontSize = 11.5.sp)
@@ -800,17 +811,22 @@ private fun GrowthTab(engine: GameEngine) {
                 Text("本季档案", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                 Text("${engine.playerName} · 第 ${engine.save.season} 季 · Lv${engine.save.level} · Key 级别 ${engine.levelLabel} ×${String.format("%.1f", engine.levelMult)}",
                     fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text("累计通关 ${engine.save.totalCleared()} 户 · 击败 ${engine.save.killed} 只 · 最近级别 ${engine.save.bestLabel.ifBlank { "—" }}",
+                Text("本季通关 ${engine.save.seasonCleared()} 户 · 累计通关 ${engine.save.totalCleared()} 户 · 击败 ${engine.save.killed} 只 · 最近级别 ${engine.save.bestLabel.ifBlank { "—" }}",
                     fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Text("装备 ${engine.save.equipped.size}/18 · 背包 ${engine.save.bag.size}/${engine.save.bagCap} · 当前面板 攻 ${p.atk.roundToInt()} / 血 ${p.hp.roundToInt()}",
+                    fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                val an = engine.anchor()
+                Text("玩家锚 ×${String.format("%.2f", an.total)}（等级 ×${String.format("%.2f", an.levelBoost)} · 战力 ×${String.format("%.2f", an.gearAnchor)}）：升级和装备都会让怪物同步变强，授权级别与换季威望不计入",
                     fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Spacer(Modifier.height(6.dp))
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 Spacer(Modifier.height(6.dp))
-                Text("换季（重置地图与装备，换永久威望）", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                val gain = Stats.prestigeGain(engine.save.totalCleared())
+                Text("换季（重置地图与装备、全局难度回到简单，换永久威望）", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                Text("第 ${engine.save.season} 季 · 已交季 ${engine.save.seasonsDone()} 次", fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.outline)
+                val gain = Stats.prestigeGain(engine.save.seasonCleared())
                 Text(
-                    if (gain > 0) "可获得威望 +$gain（全局 +${gain * 15}%）" else "需累计通关 ${Stats.prestigeNeed()} 户，当前 ${engine.save.totalCleared()} 户",
+                    if (gain > 0) "可获得威望 +$gain（全局 +${gain * 15}%）" else "需本季通关 ${Stats.prestigeNeed()} 户，当前 ${engine.save.seasonCleared()} 户",
                     fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 TextButton(onClick = { engine.prestige() }, enabled = gain > 0,
@@ -829,7 +845,7 @@ private fun GrowthTab(engine: GameEngine) {
                 val done = engine.communities.sumOf { engine.communityCleared(it) }
                 val need = engine.communities.sumOf { it.households }
                 Text(
-                    if (need > 0) "大地图清空进度 $done / $need 户（全部清空才会升档）" else "还没读到小区数据",
+                    if (need > 0) "本轮清空进度 $done / $need 户（全部清空才会升档；升档后所有关卡从第 1 户重清）" else "还没读到小区数据",
                     fontSize = 11.sp, color = MaterialTheme.colorScheme.outline
                 )
                 Spacer(Modifier.height(4.dp))
