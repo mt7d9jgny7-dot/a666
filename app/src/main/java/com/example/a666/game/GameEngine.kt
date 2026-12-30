@@ -138,6 +138,8 @@ class GameEngine private constructor(private val ctx: Context) {
     private var mobTimer = 0.0
     /** 冷却结束后要自动重进当前关 */
     private var pendingReenter = false
+    /** 关卡失败：等冷却结束把这个小区进度归零，从第一个小地图（第一栋）的第一关卡重开 */
+    private var pendingRestart = false
     /** 进关随机盐，每进一次关 +1；rollBase 每个会话随机，保证不同会话也不会撞同一只 */
     private var rollSeq = 0
     private val rollBase = java.util.Random().nextInt()
@@ -199,7 +201,7 @@ class GameEngine private constructor(private val ctx: Context) {
         cooldown = 0.0
         atkTimer = 0.0
         mobTimer = 1.5
-        pendingReenter = false
+        pendingReenter = false; pendingRestart = false
         mapView = 2
         addLog("回到 ${c} · ${b}，接着打第 ${clearedCount() + 1} 户。")
         spawnNext()
@@ -273,7 +275,7 @@ class GameEngine private constructor(private val ctx: Context) {
         cooldown = 0.0
         atkTimer = 0.0
         mobTimer = 1.5
-        pendingReenter = false
+        pendingReenter = false; pendingRestart = false
         mapView = 2
         save.lastComm = comm
         save.lastBld = building
@@ -322,6 +324,31 @@ class GameEngine private constructor(private val ctx: Context) {
         enterRoom(room)
     }
 
+    /**
+     * 关卡失败：只把这个小区本轮进度归零（其他小区不动），
+     * 然后从该小区第一个小地图（第一栋楼）的第一个关卡重新开始，界面层级保持用户原来看的那一层。
+     */
+    private suspend fun restartCommunity() {
+        pendingRestart = false
+        pendingReenter = false
+        val c = comm
+        if (c.isBlank()) return
+        save.cleared.keys.removeIf { it.startsWith("$c|") }
+        browseComm = c
+        buildings = runCatching { repo.buildings(c) }.getOrDefault(emptyList())
+        val first = buildings.firstOrNull()
+        if (first == null) {
+            mob = null; rooms = emptyList()
+            addLog("$c 没有可打的楼栋。")
+            bump(); persist(); return
+        }
+        val view = mapView
+        openBuilding(first.name, first.households)
+        mapView = view
+        addLog("$c 从头重打：本轮已清归零，从 ${first.name} 第 1 户开始。")
+        bump(); persist()
+    }
+
     // ─── 每帧 ──────────────────────────────────────────────────────
 
     fun tick(dt: Double) {
@@ -335,7 +362,11 @@ class GameEngine private constructor(private val ctx: Context) {
 
         if (cooldown > 0.0) {
             cooldown = max(0.0, cooldown - dt)
-            if (cooldown <= 0.0 && pendingReenter) { pendingReenter = false; reenterCurrent() }
+            if (cooldown <= 0.0 && pendingReenter) {
+                pendingReenter = false
+                // 失败要走「整个小区从头重打」，交给 autoAdvance（suspend，能读楼栋表）处理
+                if (!pendingRestart) reenterCurrent()
+            }
             bump(); return
         }
         val m = mob ?: run { bump(); return }
@@ -358,10 +389,11 @@ class GameEngine private constructor(private val ctx: Context) {
             playerHp -= raw
             if (playerHp <= 0.0) {
                 playerHp = p.hp
-                // 失败：1 秒后自动重进本关，怪物按分布规则重新随机，满血不打折
+                // 失败：这个小区本轮白打，冷却 1 秒后回到第一个小地图（第一栋）的第一关卡重新开始
                 cooldown = 1.0
                 pendingReenter = true
-                addLog("被 ${m.label} ${m.kind.iface} 打倒，1 秒后自动重进本关。")
+                pendingRestart = true
+                addLog("被 ${m.label} ${m.kind.iface} 打倒，${comm} 本轮进度作废，1 秒后从第一栋的第一户重新开始。")
             }
         }
         bump()
@@ -547,6 +579,11 @@ class GameEngine private constructor(private val ctx: Context) {
         if (loading) return
         // 关闭自动战斗＝整场暂停，自动换图也跟着停，避免锁屏状态下乱切图
         if (!auto) return
+        // 打输了：本小区进度归零，回到第一个小地图（第一栋）的第一关卡
+        if (pendingRestart && cooldown <= 0.0) {
+            restartCommunity()
+            return
+        }
         // 全部大地图清空 → 自动升难度
         if (save.autoDifficulty && diff.next() != null && allMapsCleared()) {
             applyDifficulty(diff.next()!!)

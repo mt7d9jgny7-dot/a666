@@ -367,7 +367,7 @@ private fun FightBanner(engine: GameEngine) {
                 )
                 Text(
                     "${m.label} ${m.kind.iface} · 怪物血量 ${GameEngine.fmt(max(0.0, engine.mobHp))}/${GameEngine.fmt(engine.mobHpCap)}" +
-                        if (engine.cooldown > 0.0) " · 撤退中 ${engine.cooldown.roundToInt()}s" else "",
+                        if (engine.cooldown > 0.0) " · 重整中 ${engine.cooldown.roundToInt()}s" else "",
                     fontSize = 10.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1, overflow = TextOverflow.Ellipsis
                 )
@@ -575,6 +575,10 @@ private fun FightTab(engine: GameEngine) {
                 "一击 ${GameEngine.fmt(p.atk)} 伤害 · 怪物一击 ${GameEngine.fmt(mob.atk)} · 掉落率 ${(mob.itemChance * 100).roundToInt()}% · 通关奖励 ${GameEngine.fmt(mob.reward)} 值班点",
                 fontSize = 10.5.sp, color = MaterialTheme.colorScheme.outline
             )
+            Text(
+                "打输＝${engine.comm} 本轮进度作废，回到第一栋的第一户重新开始",
+                fontSize = 10.5.sp, color = MaterialTheme.colorScheme.error.copy(alpha = 0.85f)
+            )
         }
     }
 
@@ -583,7 +587,7 @@ private fun FightTab(engine: GameEngine) {
         TextButton(
             onClick = { engine.tap() },
             modifier = Modifier.weight(1f).heightIn(min = 44.dp)
-        ) { Text(if (engine.cooldown > 0) "撤退中 ${engine.cooldown.roundToInt()}s" else "补一刀") }
+        ) { Text(if (engine.cooldown > 0) "重整中 ${engine.cooldown.roundToInt()}s" else "补一刀") }
         TextButton(
             onClick = { engine.setAutoBattle(!engine.auto) },
             modifier = Modifier.weight(1f).heightIn(min = 44.dp)
