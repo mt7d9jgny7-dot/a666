@@ -802,7 +802,10 @@ private fun GrowthTab(engine: GameEngine) {
                     v >= 100.0 -> String.format("%.0f", v)
                     else -> String.format("%.1f", v)
                 }
-                Text("Lv$lv → Lv${lv + 1}：基础属性 +35% · 攻 ${num(Stats.baseAtk(lv))} → ${num(Stats.baseAtk(lv + 1))} · 血 ${num(Stats.baseHp(lv))} → ${num(Stats.baseHp(lv + 1))} · 防 ${num(Stats.baseDef(lv))} → ${num(Stats.baseDef(lv + 1))}（不含装备与 Key/威望加成）",
+                val nextGain = Stats.levelGainRate(lv + 1) * 100.0
+                val gainTxt = if (kotlin.math.abs(nextGain - nextGain.roundToInt()) < 1e-6) "${nextGain.roundToInt()}%"
+                    else String.format("%.2f", nextGain).trimEnd('0').trimEnd('.') + "%"
+                Text("Lv$lv → Lv${lv + 1}：基础属性 +$gainTxt · 攻 ${num(Stats.baseAtk(lv))} → ${num(Stats.baseAtk(lv + 1))} · 血 ${num(Stats.baseHp(lv))} → ${num(Stats.baseHp(lv + 1))} · 防 ${num(Stats.baseDef(lv))} → ${num(Stats.baseDef(lv + 1))}（每 5 级递减 20%，最低 1%；不含装备与 Key/威望加成）",
                     fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Spacer(Modifier.height(6.dp))
                 TextButton(onClick = { engine.levelUp() }, modifier = Modifier.heightIn(min = 44.dp)) {
@@ -839,7 +842,7 @@ private fun GrowthTab(engine: GameEngine) {
                 Text("装备 ${engine.save.equipped.size}/18 · 背包 ${engine.save.bag.size}/${engine.save.bagCap} · 当前面板 攻 ${p.atk.roundToInt()} / 血 ${p.hp.roundToInt()}",
                     fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 val an = engine.anchor()
-                Text("玩家锚 ×${String.format("%.2f", an.total)}（等级 ×${String.format("%.2f", an.levelBoost)} · 战力 ×${String.format("%.2f", an.gearAnchor)}）：升级让基础属性每级 +35%，怪物每级只 +24% 且封顶 10 倍；装备膨胀按战力锚放大；授权级别与换季威望不计入",
+                Text("玩家锚 ×${String.format("%.2f", an.total)}（等级 ×${String.format("%.2f", an.levelBoost)} · 战力 ×${String.format("%.2f", an.gearAnchor)}）：升级让基础属性每级 +40% 起、每 5 级递减 20% 最低 1%；怪物等级锚每级 ×1.35 起、每 5 级递减 21% 最低 ×1.008 且不封顶；装备膨胀按战力锚放大；授权级别与换季威望不计入",
                     fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Spacer(Modifier.height(6.dp))
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)

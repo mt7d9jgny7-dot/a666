@@ -551,25 +551,57 @@ data class Panel(
 
 object Stats {
 
-    /** 每升一级，基础属性在原值上再加这么多（35%） */
-    const val LEVEL_GAIN_RATE = 0.35
-
     /** Lv1 裸装基础属性：攻 16 / 血 156 / 防 3 */
     const val BASE_ATK_1 = 16.0
     const val BASE_HP_1 = 156.0
     const val BASE_DEF_1 = 3.0
 
+    /** 升级收益：每级 +40% 起，每 5 级衰减 20%（×0.8），最低 1% */
+    const val LEVEL_GAIN_START = 0.40
+    const val LEVEL_GAIN_DECAY = 0.80
+    const val LEVEL_GAIN_FLOOR = 0.01
+
+    /** 怪物等级锚：每级 ×1.35 起，每 5 级衰减 21%（×0.79），最低 ×1.008，不设上限 */
+    const val ANCHOR_STEP_START = 0.35
+    const val ANCHOR_STEP_DECAY = 0.79
+    const val ANCHOR_STEP_FLOOR = 0.008
+
+    /** 升到 [level] 这一级时，基础属性在原有值上加的比例（每 5 级一档，最低 1%） */
+    fun levelGainRate(level: Int): Double {
+        val band = ((level - 1).coerceAtLeast(0)) / 5
+        return max(LEVEL_GAIN_FLOOR, LEVEL_GAIN_START * Math.pow(LEVEL_GAIN_DECAY, band.toDouble()))
+    }
+
+    /** 等级锚从 [level]-1 升到 [level] 时乘的因子（每 5 级一档，最低 ×1.008） */
+    fun levelAnchorFactor(level: Int): Double {
+        val band = ((level - 1).coerceAtLeast(0)) / 5
+        return 1.0 + max(ANCHOR_STEP_FLOOR, ANCHOR_STEP_START * Math.pow(ANCHOR_STEP_DECAY, band.toDouble()))
+    }
+
+    /** 基础属性随等级的累积倍率：Lv1 = 1.0，之后逐级 ×(1 + [levelGainRate])，逐级复利 */
+    fun levelMult(level: Int): Double = cumProd(level) { 1.0 + levelGainRate(it) }
+
+    /** 等级锚（怪物随玩家等级的涨幅）：Lv1 = 1.0，之后逐级 ×[levelAnchorFactor]，不封顶 */
+    fun levelAnchor(level: Int): Double = cumProd(level) { levelAnchorFactor(it) }
+
+    private inline fun cumProd(level: Int, factor: (Int) -> Double): Double {
+        var m = 1.0
+        for (lv in 2..level.coerceAtLeast(1)) m *= factor(lv)
+        return m
+    }
+
     /**
      * 等级带来的基础属性（未乘任何加成、未含装备）。
      *
-     * 规则：每升一级，在「现有基础属性」上再加 35%，即 base(L) = base(1) × 1.35^(L-1)。
+     * 规则：每升一级，在「现有基础属性」上加 [levelGainRate]（40% 起、每 5 级 ×0.8、最低 1%），
+     * 即 base(L) = base(1) × ∏(i=2..L) (1 + levelGainRate(i))。
      * 这是玩家真正的练级收益：装备、Key 倍率、换季威望都叠加在这之上，不参与这里的复利。
      */
-    fun baseAtk(level: Int): Double = BASE_ATK_1 * Math.pow(1.0 + LEVEL_GAIN_RATE, (level - 1).coerceAtLeast(0).toDouble())
+    fun baseAtk(level: Int): Double = BASE_ATK_1 * levelMult(level)
 
-    fun baseHp(level: Int): Double = BASE_HP_1 * Math.pow(1.0 + LEVEL_GAIN_RATE, (level - 1).coerceAtLeast(0).toDouble())
+    fun baseHp(level: Int): Double = BASE_HP_1 * levelMult(level)
 
-    fun baseDef(level: Int): Double = BASE_DEF_1 * Math.pow(1.0 + LEVEL_GAIN_RATE, (level - 1).coerceAtLeast(0).toDouble())
+    fun baseDef(level: Int): Double = BASE_DEF_1 * levelMult(level)
 
     /**
      * @param keyMult 授权 Key 级别带来的属性倍率（基础 1.0 / 标准 1.2 / 专业 1.5 / 内测 2.0 / 开发者 3.0 / 所有者 5.0）
@@ -603,21 +635,18 @@ object Stats {
     fun levelCost(level: Int): Double = 80.0 * Math.pow(1.32, level.toDouble())
 
     /**
-     * 玩家锚定：怪物强度跟着玩家变，等级锚封顶 10 倍、战力锚不封顶。
+     * 玩家锚定：怪物强度跟着玩家变，等级锚不封顶、战力锚也不封顶。
      *
-     * - 等级锚 = 1 + 0.24 × (等级 - 1)，封顶 10.0（约 Lv38 到顶）。这是怪物随玩家等级的涨幅：
-     *   玩家基础属性每级 +35%（见 [baseAtk]），怪物只有 0.24/级且封顶 10 倍，所以练级是实打实的收益，
-     *   升得越高越轻松；封顶之后高等级继续靠装备与换季变强，怪物不再跟着翻倍。
+     * - 等级锚 = ∏(i=2..L) levelAnchorFactor(i)：每级 ×1.35 起、每 5 级衰减 21%（×0.79）、
+     *   最低 ×1.008，不设上限（见 [levelAnchor]）。玩家基础属性每级 +40% 起、每 5 级 ×0.8、最低 1%
+     *   （见 [baseAtk]），一直比等级锚快一点，所以练级始终是正收益，只是领先幅度逐级收窄。
      * - 战力锚 = (E / E0)^0.25：E 是去掉授权倍率与换季威望后的面板战力，E0 是同级裸装基准
-     *   （按新的基础属性曲线算，所以裸装角色恒为 1.0），只用来管「装备带来的膨胀」。
+     *   （按基础属性曲线算，所以裸装角色恒为 1.0），只用来管「装备带来的膨胀」。
      * - 两者相乘即总锚，只作用于怪物血量(×总锚)/攻击(×总锚^0.67)/奖励(×总锚^0.65)。
      */
     data class Anchor(val levelBoost: Double, val gearAnchor: Double) {
         val total: Double get() = levelBoost * gearAnchor
     }
-
-    /** 等级锚封顶：10 倍（1 + 0.24 × (Lv - 1) 在 Lv38 附近到顶） */
-    const val LEVEL_BOOST_CAP = 10.0
 
     /** 战力指数：攻 + 0.20×血 + 1.5×防 */
     private fun powerOf(atk: Double, hp: Double, def: Double): Double = atk + 0.20 * hp + 1.5 * def
@@ -626,7 +655,7 @@ object Stats {
     private fun powerBase(level: Int): Double = powerOf(baseAtk(level), baseHp(level), baseDef(level))
 
     fun anchor(panel: Panel, level: Int, prestiges: Int, keyMult: Double = 1.0): Anchor {
-        val levelBoost = (1.0 + 0.24 * (level - 1).coerceAtLeast(0)).coerceAtMost(LEVEL_BOOST_CAP)
+        val levelBoost = levelAnchor(level)
         val divide = (1.0 + 0.15 * prestiges) * keyMult.coerceAtLeast(0.01)
         val e = powerOf(panel.atk / divide, panel.hp / divide, panel.def / divide)
         val base = powerBase(level)
