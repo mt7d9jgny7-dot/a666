@@ -404,11 +404,6 @@ private fun CommunityList(engine: GameEngine, scope: kotlinx.coroutines.Coroutin
             fontSize = 11.sp, color = MaterialTheme.colorScheme.outline, modifier = Modifier.weight(1f)
         )
     }
-    Text(
-        "自动战斗、自动换图、自动升难度的开关在「成长」页；自动熔炼在「装备」页点「设置」弹窗里调",
-        fontSize = 10.5.sp, color = MaterialTheme.colorScheme.outline.copy(alpha = 0.75f),
-        modifier = Modifier.padding(bottom = 6.dp)
-    )
     LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         items(engine.communities.sortedWith(compareBy({ it.coef }, { it.name })), key = { it.name }) { c ->
             val cleared = engine.communityCleared(c)
@@ -574,10 +569,6 @@ private fun FightTab(engine: GameEngine) {
             Text(
                 "一击 ${GameEngine.fmt(p.atk)} 伤害 · 怪物一击 ${GameEngine.fmt(mob.atk)} · 掉落率 ${(mob.itemChance * 100).roundToInt()}% · 通关奖励 ${GameEngine.fmt(mob.reward)} 值班点",
                 fontSize = 10.5.sp, color = MaterialTheme.colorScheme.outline
-            )
-            Text(
-                "打输＝${engine.comm} 本轮进度作废，回到第一栋的第一户重新开始",
-                fontSize = 10.5.sp, color = MaterialTheme.colorScheme.error.copy(alpha = 0.85f)
             )
         }
     }

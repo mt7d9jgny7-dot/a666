@@ -149,7 +149,7 @@ class GameEngine private constructor(private val ctx: Context) {
     )
     private var loopJob: kotlinx.coroutines.Job? = null
 
-    /** 引擎自带心跳：不依赖游戏页面是否在前台，退出页面战斗照跑 */
+    /** 引擎自带心跳：不依赖游戏页面是否在前台，退出页面、锁屏、切后台都照跑 */
     private fun startLoop() {
         if (loopJob != null) return
         loopJob = loopScope.launch {
@@ -158,12 +158,25 @@ class GameEngine private constructor(private val ctx: Context) {
             while (isActive) {
                 kotlinx.coroutines.delay(250)
                 val now = System.currentTimeMillis()
-                val dt = (now - last) / 1000.0
+                val gap = (now - last) / 1000.0
                 last = now
+                // 心跳被系统冻住过（锁屏进休眠、ROM 挂起进程）时：多出来的时间按离线挂机折算，
+                // 战斗只按最多 10 秒推进，不假装一口气打了几百户
+                val dt = gap.coerceAtMost(10.0)
+                if (gap > 10.0) runCatching { catchUpIdle(gap - dt) }
                 runCatching { tick(dt); autoAdvance() }
                 if (now - lastSave > 15_000) { lastSave = now; runCatching { persist() } }
             }
         }
+    }
+
+    /** 心跳缺席的那段时间：按离线挂机的六折收益补值班点，并记一条提示 */
+    private fun catchUpIdle(seconds: Double) {
+        if (seconds <= 0.0) return
+        val gain = idleRate() * seconds * 0.6
+        if (gain <= 0.0) return
+        save.points += gain
+        offlineNote = "后台停了 ${fmt(seconds)} 秒，按挂机 +${fmt(gain)} 值班点补上"
     }
 
     private fun bump() { rev++ }
@@ -172,6 +185,8 @@ class GameEngine private constructor(private val ctx: Context) {
         settleOffline()
         save.lastSeen = System.currentTimeMillis()
         GameSave.save(ctx, save, slot)
+        // 自动战斗开着就拉起常驻前台服务：锁屏、切后台都不冻心跳（见 GamePushService）
+        if (auto) runCatching { GamePushService.start(ctx) }
         // 进程上次被杀掉时正在打哪一栋，就悄悄接回来，玩家一进游戏页已经在打
         loopScope.launch { runCatching { restoreFight() } }
     }
@@ -623,7 +638,13 @@ class GameEngine private constructor(private val ctx: Context) {
 
     // ─── 操作 ──────────────────────────────────────────────────────
 
-    fun setAutoBattle(v: Boolean) { auto = v; bump() }
+    /** 自动战斗开关：开着就挂常驻前台服务（锁屏/后台不暂停），关掉就收掉，通知栏不留残渣 */
+    fun setAutoBattle(v: Boolean) {
+        auto = v
+        runCatching { if (v) GamePushService.start(ctx) else GamePushService.stop(ctx) }
+        addLog(if (v) "自动战斗：开（锁屏、切后台照打）。" else "自动战斗：关（整场暂停）。")
+        bump()
+    }
 
     fun levelUp(): Boolean {
         val cost = Stats.levelCost(save.level)
