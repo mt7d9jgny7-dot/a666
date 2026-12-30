@@ -37,7 +37,9 @@ object OaCheckJob {
                 com.example.a666.license.LicenseStore.currentLevel(),
                 com.example.a666.license.LicenseFeature.LAB_OA
             )
-            if (!OaPrefs.enabled(ctx) || !OaDeviceCode.allowed(ctx) || !KeepAliveConfig.checkJob(ctx) || !levelOk) {
+            // 打卡关掉、只留外出单时也要注册：这层现在兼着外出单的自愈补跑
+            val anyOn = OaPrefs.enabled(ctx) || OaOutingPrefs.enabled(ctx)
+            if (!anyOn || !OaDeviceCode.allowed(ctx) || !KeepAliveConfig.checkJob(ctx) || !levelOk) {
                 jm.cancel(JOB_ID)
                 return
             }
@@ -95,7 +97,8 @@ class OaCheckJobService : JobService() {
 
     override fun onStartJob(params: JobParameters?): Boolean {
         val allowed = runCatching {
-            OaDeviceCode.allowed(this) && OaPrefs.enabled(this) && KeepAliveConfig.checkJob(this) &&
+            OaDeviceCode.allowed(this) && KeepAliveConfig.checkJob(this) &&
+                (OaPrefs.enabled(this) || OaOutingPrefs.enabled(this)) &&
                 com.example.a666.license.AccessPolicy.allows(
                     com.example.a666.license.LicenseStore.currentLevel(),
                     com.example.a666.license.LicenseFeature.LAB_OA
@@ -110,6 +113,10 @@ class OaCheckJobService : JobService() {
         jobScope = js
         js.launch {
             try {
+                // 外出单先自愈：闹钟被系统吞掉 / 手机重启过 / 进程被杀过，
+                // 原来这一层完全不碰外出单，导致当天整段空白，只有进页面才会重排（那时窗口已经过了）。
+                runCatching { OaOutingScheduler.scheduleAll(this@OaCheckJobService) }
+                runCatching { OaOutingScheduler.fillMissedToday(this@OaCheckJobService) }
                 runCatching { OaCheckJob.fillFirstMissing(this@OaCheckJobService) }
             } finally {
                 jobFinished(params, false)

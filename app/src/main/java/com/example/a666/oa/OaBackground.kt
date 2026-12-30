@@ -54,8 +54,8 @@ object OaAlarmScheduler {
     /** 预热服务最多提前这么多等计划时刻，超过就当计划已过期 */
     const val WARM_MAX_LEAD_MS = 900_000L
 
-    /** 第二道保险（外出单用）：填报窗口结束前 2 分钟再查一次有没有报上去 */
-    const val CHECK_LEAD_MS = 120_000L
+    /** 第二道保险（外出单用）：填报窗口结束前 4 分钟再查一次有没有报上去（原来 2 分钟，窗口只有 10 分钟时太贴边） */
+    const val CHECK_LEAD_MS = 240_000L
 
     /**
      * 打卡保底：每个时段**最后 5 分钟**再核对一次。
@@ -66,14 +66,21 @@ object OaAlarmScheduler {
 
     fun scheduleAll(ctx: Context) {
         runCatching {
-            if (!OaPrefs.enabled(ctx) || !OaDeviceCode.allowed(ctx) ||
-                !com.example.a666.license.AccessPolicy.allows(
-                    com.example.a666.license.LicenseStore.currentLevel(),
-                    com.example.a666.license.LicenseFeature.LAB_OA
-                )
-            ) {
+            val levelOk = com.example.a666.license.AccessPolicy.allows(
+                com.example.a666.license.LicenseStore.currentLevel(),
+                com.example.a666.license.LicenseFeature.LAB_OA
+            )
+            if (!levelOk || !OaDeviceCode.allowed(ctx)) {
                 cancelAll(ctx)
                 runCatching { OaOutingScheduler.cancelAll(ctx) }
+                return
+            }
+            // 只关了「自动打卡」时不能把外出单一起带走：原来这条分支直接 cancelAll 外出单，
+            // 关打卡之后只要没再进外出单页/没重启，外出单就整天没有闹钟（静默漏报）。
+            if (!OaPrefs.enabled(ctx)) {
+                cancelAll(ctx)
+                runCatching { OaOutingScheduler.scheduleAll(ctx) }
+                OaCheckJob.schedule(ctx)
                 return
             }
             val am = ctx.getSystemService(AlarmManager::class.java) ?: return

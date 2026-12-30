@@ -128,10 +128,15 @@ data class OaOutingTemplate(
 private fun parseHm(text: String): LocalTime? =
     runCatching { LocalTime.parse(text) }.getOrNull()
 
+/** 「7分52秒」这类人话时长，用在「超窗多少」的痕迹里 */
+private fun spanText(ms: Long): String {
+    val total = (ms / 1000L).coerceAtLeast(0L)
+    return if (total >= 60L) "${total / 60}分${total % 60}秒" else "${total}秒"
+}
+
 /** 当天每个填报时段的随机上报时刻：生成一次后落盘，页面与闹钟共用同一个值。 */
 object OaOutingPlanStore {
     private const val FILE = "oa_outing_plan"
-    private const val SAFETY_MS = 90_000L
 
     private fun sp(ctx: Context) = ctx.applicationContext.getSharedPreferences(FILE, Context.MODE_PRIVATE)
 
@@ -148,10 +153,11 @@ object OaOutingPlanStore {
             val saved = prefs.getLong(key, 0L)
             if (saved in start..end) return saved
 
-            // 随机落在填报窗口内，并给登录、提交留出 60 秒。
-            val latest = (end - SAFETY_MS).coerceAtLeast(start)
-            val span = latest - start
-            val at = start + if (span > 0) Random.nextLong(span + 1) else 0L
+            // 随机点只落在窗口「前 2/3」：原来一直贴着「结束前 90 秒」抽，
+            // 系统把闹钟推迟几分钟就落到窗口外，10 分钟的窗口当天直接报废（2026-12-31 06:23:27 那次）。
+            val span = end - start
+            val latest = start + (span * 2L) / 3L
+            val at = if (latest > start) start + Random.nextLong(latest - start + 1) else start
             val edit = prefs.edit().putLong(key, at)
             // 新生成时顺手清掉历史日期的计划，避免 prefs 随天数无限增长
             val todayKey = OaTime.dateKey()
@@ -244,7 +250,15 @@ object OaOutingRunStore {
         val fired: Boolean,
         val at: Long,
         val ok: Boolean?,
-        val msg: String
+        val msg: String,
+        /** 最近一次闹钟在系统里响的时刻（0 = 今天这个时段一次都没响过） */
+        val alarmAt: Long = 0L,
+        /** 闹钟来源：主 / 预热 / 兜底核对 */
+        val alarmKind: String = "",
+        /** 最近一次执行端真正进场（跨过窗口判断）的时刻 */
+        val wakeAt: Long = 0L,
+        /** 进场判定：正常 / 早于窗口 xx / 超出窗口 xx（超窗就是漏报的直接证据） */
+        val wakeNote: String = ""
     )
 
     private fun sp(ctx: Context) = ctx.applicationContext.getSharedPreferences(FILE, Context.MODE_PRIVATE)
@@ -253,6 +267,40 @@ object OaOutingRunStore {
     private fun okKey(date: String, slot: Int, period: Int) = "ok:$date:$slot:$period"
     private fun msgKey(date: String, slot: Int, period: Int) = "msg:$date:$slot:$period"
     private fun triesKey(date: String, slot: Int, period: Int) = "tries:$date:$slot:$period"
+    private fun alarmKey(date: String, slot: Int, period: Int) = "alarm:$date:$slot:$period"
+    private fun wakeKey(date: String, slot: Int, period: Int) = "wake:$date:$slot:$period"
+
+    /**
+     * 闹钟到点先落痕：区分「闹钟根本没响」和「响了但执行端没进场」。
+     * 没有这两笔记录时，页面只能显示一个空的「未执行」，2026-12-31 那天就是这么查不出原因的。
+     */
+    fun markAlarm(ctx: Context, date: String, slot: Int, period: Int, kind: String, at: Long = System.currentTimeMillis()) {
+        runCatching {
+            val p = sp(ctx)
+            val e = p.edit().putString(alarmKey(date, slot, period), "$at|$kind")
+            // 痕迹只留当天：顺手清掉更早的 alarm:/wake: 键，别让 prefs 随天数无限长
+            p.all.keys.forEach { k ->
+                if ((k.startsWith("alarm:") || k.startsWith("wake:")) &&
+                    k.substringAfter(':').substringBefore(':') < date
+                ) e.remove(k)
+            }
+            e.apply()
+        }
+    }
+
+    /** 执行端进场（跨过窗口判断那一行）之前先记一笔，超窗也留证据 */
+    fun markWake(ctx: Context, date: String, slot: Int, period: Int, note: String, at: Long = System.currentTimeMillis()) {
+        runCatching {
+            sp(ctx).edit().putString(wakeKey(date, slot, period), "$at|$note").apply()
+        }
+    }
+
+    private fun parseStamp(raw: String?): Pair<Long, String> {
+        if (raw.isNullOrBlank()) return 0L to ""
+        val i = raw.indexOf('|')
+        if (i <= 0) return 0L to ""
+        return (raw.substring(0, i).toLongOrNull() ?: 0L) to raw.substring(i + 1)
+    }
 
     private const val K_STATUS = "day:status"
     private const val K_SLOT = "day:slot"
@@ -383,7 +431,9 @@ object OaOutingRunStore {
         val at = if (p.contains(atKey(date, slot, period))) p.getLong(atKey(date, slot, period), 0L) else 0L
         val ok = if (p.contains(okKey(date, slot, period))) p.getBoolean(okKey(date, slot, period), false) else null
         val msg = p.getString(msgKey(date, slot, period), "").orEmpty()
-        return State(fired, at, ok, msg)
+        val (alarmAt, alarmKind) = parseStamp(p.getString(alarmKey(date, slot, period), null))
+        val (wakeAt, wakeNote) = parseStamp(p.getString(wakeKey(date, slot, period), null))
+        return State(fired, at, ok, msg, alarmAt, alarmKind, wakeAt, wakeNote)
     }
 
     fun markFired(ctx: Context, date: String, slot: Int, period: Int) {
@@ -427,6 +477,8 @@ object OaOutingScheduler {
     private const val BASE_REQUEST = 7600
     private const val WARM_REQUEST = 7900
     private const val CHECK_REQUEST = 7950
+    /** setAlarmClock 的「点图标去哪」：单独号段，别和打卡的 7900 / 常驻的 7570 撞号 */
+    private const val SHOW_REQUEST = 8900
 
     private data class Candidate(
         val t: OaOutingTemplate,
@@ -446,6 +498,8 @@ object OaOutingScheduler {
             val today = OaTime.date(now)
             val todayKey = OaTime.dateKey(today)
             OaOutingRunStore.settleStale(ctx, todayKey, now)
+            // 让 15 分钟那一层把外出单也纳入自愈（原来它只管打卡，外出单闹钟一丢就整天空白）
+            runCatching { OaCheckJob.schedule(ctx) }
 
             // 一天只报一张：先清掉全部旧闹钟，再只给「最近的一个候选」排一套
             cancelAll(ctx)
@@ -464,6 +518,48 @@ object OaOutingScheduler {
             val chosen = best ?: return
             schedule(ctx, chosen, now)
         }
+    }
+
+    /**
+     * 15 分钟兜底那一路用的「补跑」：窗口内、已经过了计划时刻、还没触发过的时段，直接起执行端。
+     *
+     * 原来 15 分钟 Job 只管打卡（`OaCheckJob.fillFirstMissing` 只调 `OaCheckinRunner`），
+     * 外出单一旦闹钟丢了就整天空白——只有进页面才会重排，而进页面时窗口早过了。
+     * 返回 true 表示这一轮已经补起一个时段，本轮不用再补第二个。
+     */
+    fun fillMissedToday(ctx: Context): Boolean {
+        return runCatching {
+            if (!OaOutingPrefs.enabled(ctx) || !OaDeviceCode.allowed(ctx)) return@runCatching false
+            if (!AccessPolicy.allows(LicenseStore.currentLevel(), LicenseFeature.LAB_OA)) return@runCatching false
+            val now = System.currentTimeMillis()
+            val today = OaTime.date(now)
+            val todayKey = OaTime.dateKey(today)
+            OaOutingRunStore.settleStale(ctx, todayKey, now)
+            if (OaOutingRunStore.isDayBlocked(ctx, todayKey)) return@runCatching false
+
+            for (t in OaOutingTemplateStore.all(ctx)) {
+                if (!t.active || !t.on(today)) continue
+                for (index in 0..1) {
+                    val p = t.period(index) ?: continue
+                    val fs = parseHm(p.fillStart) ?: continue
+                    val fe = parseHm(p.fillEnd) ?: continue
+                    val start = OaTime.at(today, fs.hour, fs.minute)
+                    val end = OaTime.at(today, fe.hour, fe.minute)
+                    if (now !in start..end) continue
+                    if (OaOutingRunStore.state(ctx, todayKey, t.slot, index).fired) continue
+                    // 没到计划时刻就交给主闹钟，别把随机时刻拉回到窗口起点
+                    val planned = OaOutingPlanStore.plannedFillAt(ctx, t, p, today)
+                    if (planned > now) continue
+                    runCatching {
+                        ContextCompat.startForegroundService(
+                            ctx, OaOutingService.intent(ctx, t.slot, index, 0L, false, false)
+                        )
+                    }
+                    return@runCatching true
+                }
+            }
+            false
+        }.getOrDefault(false)
     }
 
     fun cancelAll(ctx: Context) {
@@ -524,7 +620,10 @@ object OaOutingScheduler {
         else OaAlarmScheduler.WARM_LEAD_INEXACT_MS
         val slot = c.t.slot
         val index = c.p.index
-        setAlarm(am, c.at, pending(ctx, slot, index, c.at, false, false))
+        // 主闹钟走「系统闹钟级别」（和打卡同档）：Doze 下也准点，不再被 9 分钟配额推迟到窗口外
+        OaAlarmUtil.setCritical(
+            ctx, am, c.at, pending(ctx, slot, index, c.at, false, false), showIntent(ctx, slot, index)
+        )
         val warmAt = c.at - lead
         if (warmAt > now + 20_000L) setAlarm(am, warmAt, pending(ctx, slot, index, c.at, true, false))
 
@@ -548,6 +647,15 @@ object OaOutingScheduler {
             }
         }
     }
+
+    /** setAlarmClock 要求带一个「点闹钟图标去哪」的界面；单独起号段，别和打卡的 7900 撞 */
+    private fun showIntent(ctx: Context, slot: Int, index: Int): PendingIntent =
+        PendingIntent.getActivity(
+            ctx, SHOW_REQUEST + slot * 10 + index,
+            Intent(ctx, com.example.a666.MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
 
     private fun setAlarm(am: AlarmManager, at: Long, pi: PendingIntent) {
         OaAlarmUtil.setExact(am, at, pi)
@@ -609,13 +717,22 @@ class OaOutingAlarmReceiver : BroadcastReceiver() {
         if (slot !in 1..OaOutingTemplateStore.SLOTS || index !in 0..1) return
         val t = OaOutingTemplateStore.load(ctx, slot)
         val p = t.period(index)
-        if (!t.active || p == null || !t.on(OaTime.today())) {
-            runCatching { OaOutingScheduler.scheduleAll(ctx) }
-            return
-        }
         val plannedAt = intent.getLongExtra("planned_at", 0L)
         val warm = intent.action == OaOutingScheduler.ACTION_WARM
         val check = intent.action == OaOutingScheduler.ACTION_CHECK
+        val kind = when {
+            check -> "兜底核对"
+            warm -> "预热"
+            else -> "主闹钟"
+        }
+        if (!t.active || p == null || !t.on(OaTime.today())) {
+            // 闹钟确实响了，但模板/星期判定说不该报：也要落一笔，别让它看起来像「闹钟从没响」
+            runCatching { OaOutingRunStore.markAlarm(ctx, OaTime.dateKey(), slot, index, "$kind·模板今日不执行") }
+            runCatching { OaOutingScheduler.scheduleAll(ctx) }
+            return
+        }
+        // 系统真的把这个闹钟送来了：先落痕，页面据此区分「没响」与「响了没进场」
+        runCatching { OaOutingRunStore.markAlarm(ctx, OaTime.dateKey(), slot, index, kind) }
         runCatching {
             ContextCompat.startForegroundService(
                 ctx, OaOutingService.intent(ctx, slot, index, plannedAt, warm, check)
@@ -727,6 +844,15 @@ class OaOutingService : Service() {
                     val fe = parseHm(p.fillEnd) ?: return@withLock
                     val start = OaTime.at(today, fs.hour, fs.minute)
                     val end = OaTime.at(today, fe.hour, fe.minute)
+
+                    // 执行端真的进场了：先落一笔「进场时刻 + 窗口判定」。
+                    // 超窗就写清超了多少——这正是 2026-12-31 06:23 那天查不出来的那条信息。
+                    val wakeNote = when {
+                        now < start -> "早于窗口 " + spanText(start - now)
+                        now > end -> "超出窗口 " + spanText(now - end)
+                        else -> "正常"
+                    }
+                    OaOutingRunStore.markWake(ctx, todayKey, slot, index, wakeNote, now)
 
                     OaOutingRunStore.settleStale(ctx, todayKey, now)
                     val day = OaOutingRunStore.dayState(ctx, todayKey)

@@ -27,6 +27,22 @@ object OaAlarmUtil {
     }
 
     /**
+     * 关键闹钟：优先「系统闹钟级别」（`setAlarmClock`，Doze 下也准点、不受每 9 分钟一次配额限制），
+     * 精确闹钟权限没有、或保活向导里把这一档关掉时，退回 [setExact]。
+     *
+     * 打卡一路早就这么做了，外出单原来只用 `setExactAndAllowWhileIdle`：同样的 10 分钟窗口，
+     * 深度空闲里被合并推迟几分钟就落到窗口外，当天直接作废（2026-12-31 06:23 那次就是这样）。
+     */
+    fun setCritical(ctx: Context, am: AlarmManager, at: Long, pi: PendingIntent, showIntent: PendingIntent?) {
+        val exactOk = Build.VERSION.SDK_INT < Build.VERSION_CODES.S || am.canScheduleExactAlarms()
+        if (exactOk && showIntent != null && KeepAliveConfig.alarmClock(ctx)) {
+            val info = AlarmManager.AlarmClockInfo(at, showIntent)
+            if (runCatching { am.setAlarmClock(info, pi) }.isSuccess) return
+        }
+        setExact(am, at, pi)
+    }
+
+    /**
      * 申请一段非引用计数的 PARTIAL_WAKE_LOCK：
      * 预热要握到计划时刻之后；普通触发可能重试到窗口结束，握到 [capMs]。
      */

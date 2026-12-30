@@ -1,5 +1,9 @@
 package com.example.a666.oa
 
+import android.content.Intent
+import android.net.Uri
+import android.os.PowerManager
+import android.provider.Settings
 import android.widget.Toast
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -210,6 +214,9 @@ fun OaOutingScreen(nav: NavHostController) {
                     }
                 }
             }
+
+            // 触发精度体检：和「自动打卡」页同一套判据，缺哪项就在这儿点过去开
+            OaOutingPrecisionCard(enabled)
 
             TodayPlanCard(template, enabled, tick, hasAccount = account != null)
 
@@ -472,6 +479,30 @@ private fun TodayPlanCard(template: OaOutingTemplate, enabled: Boolean, tick: In
                             color = MaterialTheme.colorScheme.outline
                         )
                     }
+                    // 唤醒痕迹：把「闹钟没响」和「响了但执行端没进场/进晚了」分开写出来。
+                    // 没有这一行时，漏报只能显示一个空的「未执行」，现场完全查不出是哪一环。
+                    val trace = when {
+                        run.wakeAt > 0 && run.wakeNote.isNotBlank() && run.wakeNote != "正常" ->
+                            "唤醒：${OaTime.format(run.wakeAt)} 进场 · ${run.wakeNote}，未提交"
+                        run.alarmAt > 0 && run.wakeAt <= 0 ->
+                            "唤醒：${OaTime.format(run.alarmAt)} 闹钟已响（${run.alarmKind}）· 执行端没进场"
+                        run.wakeAt > 0 -> "唤醒：${OaTime.format(run.wakeAt)} 进场 · 正常"
+                        row.plannedAt > 0 && row.plannedAt < now ->
+                            "唤醒：计划 ${OaTime.format(row.plannedAt)} 没收到闹钟（被系统压住或没排上）"
+                        else -> ""
+                    }
+                    val traceBad = (run.wakeAt > 0 && run.wakeNote.isNotBlank() && run.wakeNote != "正常") ||
+                        (run.alarmAt > 0 && run.wakeAt <= 0) ||
+                        (run.wakeAt <= 0 && run.alarmAt <= 0 && row.plannedAt > 0 && row.plannedAt < now)
+                    if (trace.isNotBlank()) {
+                        Text(
+                            trace,
+                            fontSize = 11.sp,
+                            lineHeight = 16.sp,
+                            color = if (traceBad) MaterialTheme.colorScheme.error
+                            else MaterialTheme.colorScheme.outline
+                        )
+                    }
                     // 偏得明显就写清偏了多少，用来判断是不是系统压住了闹钟
                     val drift = if (run.at > 0 && row.plannedAt > 0) run.at - row.plannedAt else 0L
                     if (kotlin.math.abs(drift) >= 20_000L) {
@@ -496,6 +527,62 @@ private fun TodayPlanCard(template: OaOutingTemplate, enabled: Boolean, tick: In
                         )
                     }
                 }
+            }
+        }
+    }
+}
+
+/**
+ * 触发精度体检：精确闹钟 / 电池白名单。
+ *
+ * 外出单的填报窗口只有 10 分钟，缺了精确闹钟或被电池优化压住，闹钟晚到几分钟就直接落到窗口外，
+ * 原来这一页一个字都不提示（「自动打卡」页早就有了），所以漏报时用户根本不知道是权限问题。
+ * 两项都正常时整张卡不渲染，不占版面。
+ */
+@Composable
+private fun OaOutingPrecisionCard(enabled: Boolean) {
+    if (!enabled) return
+    val ctx = LocalContext.current
+    val exactOk = OaAlarmScheduler.exactAllowed(ctx)
+    val batteryOk = runCatching {
+        ctx.getSystemService(PowerManager::class.java)?.isIgnoringBatteryOptimizations(ctx.packageName) ?: true
+    }.getOrDefault(true)
+    if (exactOk && batteryOk) return
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(14.dp)) {
+            Text("触发精度", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(4.dp))
+            if (!exactOk) {
+                Text(
+                    "系统没允许「闹钟与提醒」，到点可能晚几分钟才触发；外出单窗口只有 10 分钟，晚到就落到窗口外。",
+                    fontSize = 11.sp, color = MaterialTheme.colorScheme.error
+                )
+                TextButton(onClick = {
+                    runCatching {
+                        ctx.startActivity(
+                            Intent(
+                                Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
+                                Uri.parse("package:${ctx.packageName}")
+                            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        )
+                    }
+                }) { Text("去开启精确闹钟") }
+            }
+            if (!batteryOk) {
+                Text(
+                    "本应用还在电池优化限制里，锁屏久了会被压住唤醒。",
+                    fontSize = 11.sp, color = MaterialTheme.colorScheme.outline
+                )
+                TextButton(onClick = {
+                    runCatching {
+                        ctx.startActivity(
+                            Intent(
+                                Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                                Uri.parse("package:${ctx.packageName}")
+                            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        )
+                    }
+                }) { Text("去关闭电池优化") }
             }
         }
     }

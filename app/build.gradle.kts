@@ -17,8 +17,8 @@ plugins {
 }
 
 /** 版本号唯一来源：defaultConfig 与本文件的密钥包混淆盐都用它 */
-val a666VersionCode = 363
-val a666VersionName = "2.0.16"
+val a666VersionCode = 364
+val a666VersionName = "2.0.17"
 
 val generatedSecretsDir = layout.buildDirectory.dir("generated/secrets/kotlin")
 
