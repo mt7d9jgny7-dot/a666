@@ -115,15 +115,22 @@ fun GameScreen(nav: NavHostController) {
                 .fillMaxSize()
                 .padding(horizontal = 10.dp)
         ) {
-            StatusBar(engine)
-            TabBar(tab) { tab = it }
-            Spacer(Modifier.height(6.dp))
-            when (tab) {
-                0 -> MapTab(engine, scope)
-                1 -> FightTab(engine)
-                2 -> GearTab(engine)
-                else -> GrowthTab(engine)
+            // 内容区：四个页签共用一块完整高度，页签条固定在屏幕最下端
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                when (tab) {
+                    // 地图页：标题下面直接是「大地图 · N 个小区…」+ 小区列表，不再有任何其它内容
+                    0 -> MapTab(engine, scope)
+                    1 -> FightTab(engine)
+                    // 角色属性卡只出现在装备页
+                    2 -> Column(Modifier.fillMaxSize()) {
+                        StatusBar(engine)
+                        Spacer(Modifier.height(8.dp))
+                        GearTab(engine)
+                    }
+                    else -> GrowthTab(engine)
+                }
             }
+            TabBar(tab) { tab = it }
         }
     }
 }
@@ -192,30 +199,33 @@ private fun StatusBar(engine: GameEngine) {
 @Composable
 private fun TabBar(current: Int, onPick: (Int) -> Unit) {
     val names = listOf("地图", "战斗", "装备", "成长")
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .padding(vertical = 6.dp),
-        horizontalArrangement = Arrangement.spacedBy(6.dp)
-    ) {
-        names.forEachIndexed { i, n ->
-            val on = i == current
-            Box(
-                Modifier
-                    .weight(1f)
-                    .background(
-                        if (on) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
-                        RoundedCornerShape(10.dp)
+    Column(Modifier.fillMaxWidth()) {
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(top = 8.dp, bottom = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            names.forEachIndexed { i, n ->
+                val on = i == current
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .background(
+                            if (on) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
+                            RoundedCornerShape(10.dp)
+                        )
+                        .clickable { onPick(i) }
+                        .padding(vertical = 10.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        n, fontSize = 13.sp,
+                        color = if (on) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal
                     )
-                    .clickable { onPick(i) }
-                    .padding(vertical = 8.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    n, fontSize = 13.sp,
-                    color = if (on) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal
-                )
+                }
             }
         }
     }
@@ -333,20 +343,8 @@ private fun SwitchRow(label: String, sub: String, checked: Boolean, onChange: (B
 
 @Composable
 private fun MapTab(engine: GameEngine, scope: kotlinx.coroutines.CoroutineScope) {
+    // 标题下面只留地图本身：大地图页从「大地图 · N 个小区…」这一行开始，楼栋/户列表页从返回行开始
     Column(Modifier.fillMaxSize()) {
-        // 季度计数 + 当前全局难度：三层地图都先看到这一行，清楚进度属于哪一轮
-        Text(
-            "第 ${engine.save.season} 季 · 全局难度 ${engine.diff.label} ×${String.format("%.1f", engine.diff.mult)}" +
-                " · 已交季 ${engine.save.seasonsDone()} 次 · 本轮已清 ${engine.communities.sumOf { engine.communityCleared(it) }} 户",
-            fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(bottom = 4.dp)
-        )
-        // 正在打就挂一条横幅：列表页也能看到战况、一键回到战场
-        if (engine.mob != null && engine.mapView < 2) {
-            FightBanner(engine)
-            Spacer(Modifier.height(6.dp))
-        }
         when (engine.mapView) {
             1 -> BuildingList(engine, scope)
             2 -> RoomList(engine)
@@ -554,72 +552,80 @@ private fun FightTab(engine: GameEngine) {
     val room = engine.currentRoom()
     val p = engine.panel()
 
-    Card(shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(12.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        room?.let { it.addr.ifBlank { "${it.unit}单元 ${it.floor}层 ${it.roomNo}" } } ?: "",
-                        fontSize = 15.sp, fontWeight = FontWeight.Bold,
-                        modifier = Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis
-                    )
-                    if (room?.boss == true) {
-                        Spacer(Modifier.width(4.dp))
+    Column(Modifier.fillMaxSize()) {
+        // 对战卡片：整张卡片就是「补一刀」按钮，点一下打一刀
+        Card(
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier.fillMaxWidth().clickable { engine.tap() }
+        ) {
+            Column(Modifier.padding(12.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
                         Text(
-                            "[终]", fontSize = 12.sp, fontWeight = FontWeight.Bold,
-                            color = Color(MobTier.ORANGE.color.toInt())
+                            room?.let { it.addr.ifBlank { "${it.unit}单元 ${it.floor}层 ${it.roomNo}" } } ?: "",
+                            fontSize = 15.sp, fontWeight = FontWeight.Bold,
+                            modifier = Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis
                         )
+                        if (room?.boss == true) {
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                "[终]", fontSize = 12.sp, fontWeight = FontWeight.Bold,
+                                color = Color(MobTier.ORANGE.color.toInt())
+                            )
+                        }
                     }
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        "${mob.tier.label}·${mob.tier.short}${mob.variant.suffix}",
+                        fontSize = 12.sp, color = Color(mob.tier.color.toInt()), fontWeight = FontWeight.Bold
+                    )
                 }
-                Spacer(Modifier.width(6.dp))
+                val area = room?.area ?: 0.0
+                Text("${mob.kind.iface}（${mob.kind.label}）· 面积 ${if (area > 0.0) String.format("%.0f", area) + "㎡" else "未登记"} · 强度 ${String.format("%.1f", mob.scale)}×",
+                    fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("怪物加成 ×${String.format("%.1f", mob.anchor)}（等级 ×${String.format("%.2f", engine.anchor().levelBoost)} · 战力 ×${String.format("%.2f", engine.anchor().gearAnchor)}）",
+                    fontSize = 11.sp, color = MaterialTheme.colorScheme.outline)
+                Spacer(Modifier.height(8.dp))
+                val cap = if (engine.mobHpCap > 0.0) engine.mobHpCap else mob.hpMax
+                Text("怪物血量 ${GameEngine.fmt(max(0.0, engine.mobHp))} / ${GameEngine.fmt(cap)}", fontSize = 11.5.sp)
+                Spacer(Modifier.height(4.dp))
+                MiniBar(engine.mobHp / cap, Color(mob.tier.color.toInt()))
+                Spacer(Modifier.height(10.dp))
+                Text("我方血量 ${GameEngine.fmt(engine.playerHp)} / ${GameEngine.fmt(p.hp)}", fontSize = 11.5.sp)
+                Spacer(Modifier.height(4.dp))
+                MiniBar(engine.playerHp / p.hp, MaterialTheme.colorScheme.primary)
+                Spacer(Modifier.height(10.dp))
                 Text(
-                    "${mob.tier.label}·${mob.tier.short}${mob.variant.suffix}",
-                    fontSize = 12.sp, color = Color(mob.tier.color.toInt()), fontWeight = FontWeight.Bold
+                    "一击 ${GameEngine.fmt(p.atk)} 伤害 · 怪物一击 ${GameEngine.fmt(mob.atk)} · 掉落率 ${(mob.itemChance * 100).roundToInt()}% · 通关奖励 ${GameEngine.fmt(mob.reward)} 值班点",
+                    fontSize = 10.5.sp, color = MaterialTheme.colorScheme.outline
                 )
             }
-            val area = room?.area ?: 0.0
-            Text("${mob.kind.iface}（${mob.kind.label}）· 面积 ${if (area > 0.0) String.format("%.0f", area) + "㎡" else "未登记"} · 强度 ${String.format("%.1f", mob.scale)}×",
-                fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text("怪物加成 ×${String.format("%.1f", mob.anchor)}（等级 ×${String.format("%.2f", engine.anchor().levelBoost)} · 战力 ×${String.format("%.2f", engine.anchor().gearAnchor)}）",
-                fontSize = 11.sp, color = MaterialTheme.colorScheme.outline)
-            Spacer(Modifier.height(8.dp))
-            val cap = if (engine.mobHpCap > 0.0) engine.mobHpCap else mob.hpMax
-            Text("怪物血量 ${GameEngine.fmt(max(0.0, engine.mobHp))} / ${GameEngine.fmt(cap)}", fontSize = 11.5.sp)
-            Spacer(Modifier.height(4.dp))
-            MiniBar(engine.mobHp / cap, Color(mob.tier.color.toInt()))
-            Spacer(Modifier.height(10.dp))
-            Text("我方血量 ${GameEngine.fmt(engine.playerHp)} / ${GameEngine.fmt(p.hp)}", fontSize = 11.5.sp)
-            Spacer(Modifier.height(4.dp))
-            MiniBar(engine.playerHp / p.hp, MaterialTheme.colorScheme.primary)
-            Spacer(Modifier.height(10.dp))
-            Text(
-                "一击 ${GameEngine.fmt(p.atk)} 伤害 · 怪物一击 ${GameEngine.fmt(mob.atk)} · 掉落率 ${(mob.itemChance * 100).roundToInt()}% · 通关奖励 ${GameEngine.fmt(mob.reward)} 值班点",
-                fontSize = 10.5.sp, color = MaterialTheme.colorScheme.outline
-            )
         }
-    }
 
-    Spacer(Modifier.height(8.dp))
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-        TextButton(
-            onClick = { engine.tap() },
-            modifier = Modifier.weight(1f).heightIn(min = 44.dp)
-        ) { Text(if (engine.cooldown > 0) "重整中 ${engine.cooldown.roundToInt()}s" else "补一刀") }
-        TextButton(
-            onClick = { engine.setAutoBattle(!engine.auto) },
-            modifier = Modifier.weight(1f).heightIn(min = 44.dp)
-        ) { Text(if (engine.auto) "自动战斗：开" else "自动战斗：关") }
-    }
+        Spacer(Modifier.height(6.dp))
+        Text(
+            if (engine.cooldown > 0.0) "重整中 ${engine.cooldown.roundToInt()}s，稍等再点卡片补刀"
+            else "点卡片补一刀 · 自动战斗${if (engine.auto) "开" else "关"}（成长页切换）",
+            fontSize = 10.5.sp, color = MaterialTheme.colorScheme.outline,
+            modifier = Modifier.fillMaxWidth().padding(start = 2.dp)
+        )
 
-    Spacer(Modifier.height(8.dp))
-    Card(shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth().height(200.dp)) {
-        Column(Modifier.padding(12.dp)) {
-            Text("战报", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-            Spacer(Modifier.height(6.dp))
-            Column(Modifier.verticalScroll(rememberScrollState())) {
-                engine.logs.forEach { l ->
-                    Text(l, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(bottom = 3.dp))
+        Spacer(Modifier.height(8.dp))
+        // 战报吃掉剩下全部高度，并自动跟到最新一条
+        Card(shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth().weight(1f)) {
+            Column(Modifier.padding(12.dp)) {
+                Text("战报", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(6.dp))
+                val scroll = rememberScrollState()
+                // 战报最新一条在最上方，保持停留在顶部
+                LaunchedEffect(engine.logs.firstOrNull()) {
+                    if (scroll.value != 0) scroll.animateScrollTo(0)
+                }
+                Column(Modifier.weight(1f).verticalScroll(scroll)) {
+                    engine.logs.forEach { l ->
+                        Text(l, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(bottom = 3.dp))
+                    }
                 }
             }
         }
@@ -861,7 +867,7 @@ private fun GrowthTab(engine: GameEngine) {
                 Text("装备 ${engine.save.equipped.size}/18 · 背包 ${engine.save.bag.size}/${engine.save.bagCap} · 当前面板 攻 ${p.atk.roundToInt()} / 血 ${p.hp.roundToInt()}",
                     fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 val an = engine.anchor()
-                Text("玩家锚 ×${String.format("%.2f", an.total)}（等级 ×${String.format("%.2f", an.levelBoost)} · 战力 ×${String.format("%.2f", an.gearAnchor)}）：升级和装备都会让怪物同步变强（等级锚封顶 10 倍），授权级别与换季威望不计入",
+                Text("玩家锚 ×${String.format("%.2f", an.total)}（等级 ×${String.format("%.2f", an.levelBoost)} · 战力 ×${String.format("%.2f", an.gearAnchor)}）：升级让基础属性每级 +10%，怪物每级只 +24% 且封顶 10 倍；装备膨胀按战力锚放大；授权级别与换季威望不计入",
                     fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Spacer(Modifier.height(6.dp))
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
