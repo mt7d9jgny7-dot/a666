@@ -405,7 +405,7 @@ private fun CommunityList(engine: GameEngine, scope: kotlinx.coroutines.Coroutin
         )
     }
     LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        items(engine.communities.sortedWith(compareBy({ it.coef }, { it.name })), key = { it.name }) { c ->
+        items(engine.sortedCommunities(), key = { it.name }) { c ->
             val cleared = engine.communityCleared(c)
             val frac = if (c.households > 0) cleared.toDouble() / c.households else 0.0
             Card(shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()
@@ -490,12 +490,22 @@ private fun RoomList(engine: GameEngine) {
             ) {
                 Row(Modifier.padding(horizontal = 10.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
-                        Text(
-                            r.addr.ifBlank {
-                                "${if (r.unit.isBlank()) "" else r.unit + "单元 "}${if (r.floor.isBlank()) "" else r.floor + "层 "}${r.roomNo}"
-                            },
-                            fontSize = 13.sp, fontWeight = FontWeight.SemiBold
-                        )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                r.addr.ifBlank {
+                                    "${if (r.unit.isBlank()) "" else r.unit + "单元 "}${if (r.floor.isBlank()) "" else r.floor + "层 "}${r.roomNo}"
+                                },
+                                fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis
+                            )
+                            if (r.boss) {
+                                Spacer(Modifier.width(4.dp))
+                                Text(
+                                    "[终]", fontSize = 11.sp, fontWeight = FontWeight.Bold,
+                                    color = Color(MobTier.ORANGE.color.toInt())
+                                )
+                            }
+                        }
                         Text(
                             "${r.kind.label} · ${if (r.area > 0.0) String.format("%.0f", r.area) + "㎡" else "面积/金额为 0，按欠费计"}" +
                                 " · 难度 ${engine.diff.label}×${String.format("%.1f", engine.diff.mult)}",
@@ -542,10 +552,21 @@ private fun FightTab(engine: GameEngine) {
     Card(shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    room?.let { it.addr.ifBlank { "${it.unit}单元 ${it.floor}层 ${it.roomNo}" } } ?: "",
-                    fontSize = 15.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f)
-                )
+                Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        room?.let { it.addr.ifBlank { "${it.unit}单元 ${it.floor}层 ${it.roomNo}" } } ?: "",
+                        fontSize = 15.sp, fontWeight = FontWeight.Bold,
+                        modifier = Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis
+                    )
+                    if (room?.boss == true) {
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            "[终]", fontSize = 12.sp, fontWeight = FontWeight.Bold,
+                            color = Color(MobTier.ORANGE.color.toInt())
+                        )
+                    }
+                }
+                Spacer(Modifier.width(6.dp))
                 Text(
                     "${mob.tier.label}·${mob.tier.short}${mob.variant.suffix}",
                     fontSize = 12.sp, color = Color(mob.tier.color.toInt()), fontWeight = FontWeight.Bold

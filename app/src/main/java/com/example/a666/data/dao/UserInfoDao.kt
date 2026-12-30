@@ -42,14 +42,18 @@ data class CommStatRow(
     /** 本季已缴费（用暖）户数：供暖大冒险的小区难度要按用暖率加权（面积金额都为 0 的不算用暖） */
     @ColumnInfo(name = "w") val w: Int = 0,
     /** 禁止缴费户数：每户让该小区的怪物难度额外 +2.0× */
-    @ColumnInfo(name = "b10") val b10: Int = 0
+    @ColumnInfo(name = "b10") val b10: Int = 0,
+    /** 这个小区里有没有「终极关卡」（有效面积 > 1000㎡ 的户）：1 有 / 0 没有 */
+    @ColumnInfo(name = "bg") val bg: Int = 0
 )
 
 /** 楼栋统计（小地图用） */
 data class BldStatRow(
     @ColumnInfo(name = "name") val name: String = "",
     @ColumnInfo(name = "h") val h: String = "",
-    @ColumnInfo(name = "n") val n: Int = 0
+    @ColumnInfo(name = "n") val n: Int = 0,
+    /** 这栋楼里有没有「终极关卡」（有效面积 > 1000㎡ 的户）：1 有 / 0 没有 */
+    @ColumnInfo(name = "bg") val bg: Int = 0
 )
 
 /**
@@ -113,14 +117,19 @@ interface UserInfoDao {
             "SUM(CASE WHEN substr(season, 1, 2) = '00' AND (" +
             "heat_area > 0 OR amount > 0 OR q_heat_area > 0 OR q_receivable > 0" +
             ") THEN 1 ELSE 0 END) AS w, " +
-            "SUM(CASE WHEN substr(season, 1, 2) = '10' THEN 1 ELSE 0 END) AS b10 " +
+            "SUM(CASE WHEN substr(season, 1, 2) = '10' THEN 1 ELSE 0 END) AS b10, " +
+            // 终极关卡（面积 > 1000㎡）的存在性：面积口径与 GameRepo 一致——台账供暖面积 > 在线查询供暖面积 > 建筑面积
+            "MAX(CASE WHEN (CASE WHEN heat_area > 0 THEN heat_area " +
+            "WHEN q_heat_area > 0 THEN q_heat_area ELSE build_area END) > 1000 THEN 1 ELSE 0 END) AS bg " +
             "FROM user_info WHERE c_comm <> '' GROUP BY h_comm"
     )
     suspend fun commStatsRaw(): List<CommStatRow>
 
     /** 某小区里的楼栋清单 + 户数（「小地图」） */
     @Query(
-        "SELECT MAX(c_bld) AS name, h_bld AS h, COUNT(*) AS n " +
+        "SELECT MAX(c_bld) AS name, h_bld AS h, COUNT(*) AS n, " +
+            "MAX(CASE WHEN (CASE WHEN heat_area > 0 THEN heat_area " +
+            "WHEN q_heat_area > 0 THEN q_heat_area ELSE build_area END) > 1000 THEN 1 ELSE 0 END) AS bg " +
             "FROM user_info WHERE h_comm = :hComm AND c_bld <> '' GROUP BY h_bld"
     )
     suspend fun bldStatsRaw(hComm: String): List<BldStatRow>

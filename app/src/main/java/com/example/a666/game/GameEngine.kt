@@ -22,17 +22,22 @@ data class CommunityInfo(
     val households: Int,
     val buildings: Int,
     val warm: Int = 0,
-    val blocked: Int = 0
+    val blocked: Int = 0,
+    /** 这个小区里有没有终极关卡（户面积 > 1000㎡）：有的话那个关卡排在该小区最后 */
+    val boss: Boolean = false
 ) {
     /** 用暖率 0~1；没有户数据时按 100% 处理，不额外加惩罚 */
     val warmRate: Double get() = if (households > 0) (warm.toDouble() / households).coerceIn(0.0, 1.0) else 1.0
 
     /** 小区难度：户数系数 × 用暖率系数，再加每户禁缴户 +2.0× */
     val coef: Double get() = Combat.communityCoef(households, warmRate, blocked)
+
+    /** 整个小区只有这一个关卡，而且它就是终极关卡 → 这个大地图排到所有大地图的最后面 */
+    val bossOnly: Boolean get() = boss && households <= 1
 }
 
-/** 小地图一项：一栋楼 */
-data class BuildingInfo(val name: String, val households: Int)
+/** 小地图一项：一栋楼（boss = 这栋楼里有终极关卡，排在小区里最后开打） */
+data class BuildingInfo(val name: String, val households: Int, val boss: Boolean = false)
 
 /** 只读的数据源：地图与怪物全部从本机用户库现算，不写库 */
 class GameRepo(ctx: Context) {
@@ -40,15 +45,16 @@ class GameRepo(ctx: Context) {
 
     suspend fun communities(): List<CommunityInfo> =
         dao.commStatsRaw()
-            .map { CommunityInfo(Sec.dec(it.name), it.n, it.b, it.w, it.b10) }
+            .map { CommunityInfo(Sec.dec(it.name), it.n, it.b, it.w, it.b10, it.bg != 0) }
             .filter { it.name.isNotBlank() }
             .sortedBy { it.name }
 
     suspend fun buildings(community: String): List<BuildingInfo> =
         dao.bldStatsRaw(Sec.loc(community))
-            .map { BuildingInfo(Sec.dec(it.name), it.n) }
+            .map { BuildingInfo(Sec.dec(it.name), it.n, it.bg != 0) }
             .filter { it.name.isNotBlank() }
-            .sortedBy { it.name }
+            // 有终极关卡的那栋楼排在最后：终极关卡就是该小区最后一关
+            .sortedWith(compareBy({ if (it.boss) 1 else 0 }, { it.name }))
 
     /** 一栋楼里的全部户 → 关卡列表（按单元/楼层/房号排好，进度就是「打到第几户」） */
     suspend fun rooms(community: String, building: String): List<Room> =
@@ -75,6 +81,8 @@ class GameRepo(ctx: Context) {
                 addr = shortAddressOf(e.building, e.unit, e.room, e.roomNo)
             )
         }
+        // 终极关卡（面积 > 1000㎡）排在这一栋的最后（稳定排序，其余户仍按楼层/单元/房号）
+        .sortedWith(compareBy { if (it.boss) 1 else 0 })
 }
 
 /**
@@ -328,7 +336,9 @@ class GameEngine private constructor(private val ctx: Context) {
         mobHp = m.hpMax
         mobTimer = 1.5
         atkTimer = 0.0
-        if (m.tier.mult >= 5.0) {
+        if (m.boss) {
+            addLog("终极关卡「[终] ${room.addr}」：${m.label} ${m.kind.iface} 守着这一户。")
+        } else if (m.tier.mult >= 5.0) {
             addLog("遇到 ${m.label} ${m.kind.iface}，压力不小。")
         }
     }
@@ -572,11 +582,16 @@ class GameEngine private constructor(private val ctx: Context) {
         spawnNext()
     }
 
-    /** 按难度（户数 × 用暖率）从低到高挑下一个还没清空的小区 */
+    /**
+     * 大地图排序（界面与自动换图共用）：
+     * 普通小区按难度从低到高；「有且仅有一个关卡、且它就是终极关卡」的小区排到所有大地图的最后面。
+     */
+    fun sortedCommunities(): List<CommunityInfo> =
+        communities.sortedWith(compareBy({ if (it.bossOnly) 1 else 0 }, { it.coef }, { it.name }))
+
     private fun nextCommunity(): CommunityInfo? =
-        communities
+        sortedCommunities()
             .filter { communityCleared(it) < it.households }
-            .sortedWith(compareBy({ it.coef }, { it.name }))
             .firstOrNull()
 
     private suspend fun openFirstBuilding() {

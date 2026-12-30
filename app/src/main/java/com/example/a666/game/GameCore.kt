@@ -129,6 +129,12 @@ object MobTable {
         d(MobTier.GOLD, MobVariant.ANCIENT, 45.0)
     )
 
+    /** 终极关卡（面积 > 1000㎡）：只有两个级别——橙色·史诗SS 55 / 金色·传奇SS 45 */
+    val BOSS = listOf(
+        d(MobTier.ORANGE, MobVariant.ANCIENT, 55.0),
+        d(MobTier.GOLD, MobVariant.ANCIENT, 45.0)
+    )
+
     fun rolls(kind: MobKind): List<MobRoll> = when (kind) {
         MobKind.USED -> USED
         MobKind.UNUSED -> UNUSED
@@ -136,8 +142,8 @@ object MobTable {
         MobKind.BLOCKED -> BLOCKED
     }
 
-    fun roll(kind: MobKind, rnd: Random): MobRoll {
-        val list = rolls(kind)
+    /** 按权重抽一条（终极关卡与普通户共用同一套抽法） */
+    fun pick(list: List<MobRoll>, rnd: Random): MobRoll {
         val total = list.sumOf { it.w }
         var x = rnd.nextDouble() * total
         for (r in list) {
@@ -146,6 +152,11 @@ object MobTable {
         }
         return list.last()
     }
+
+    fun roll(kind: MobKind, rnd: Random): MobRoll = pick(rolls(kind), rnd)
+
+    /** 终极关卡的怪：只在橙 SS / 金 SS 里抽，与户的缴费状态无关 */
+    fun rollBoss(rnd: Random): MobRoll = pick(BOSS, rnd)
 }
 
 /** 装备槽：全身 18 格（含戒指 4 槽、饰品 2 槽） */
@@ -389,7 +400,10 @@ data class Room(
     val kind: MobKind,
     /** 用户卡片里那套「详细地址」：楼栋-单元-房间，直接取卡片口径，界面不再自己拼 */
     val addr: String = ""
-)
+) {
+    /** 终极关卡：面积超过 1000㎡ 的户，卡片上标「[终]」，怪只有橙 SS / 金 SS 两种 */
+    val boss: Boolean get() = Combat.isBoss(area)
+}
 
 data class Mob(
     val kind: MobKind,
@@ -401,7 +415,9 @@ data class Mob(
     val itemChance: Double,
     val scale: Double,
     /** 玩家锚定（等级锚 × 战力锚），只放大这只怪的血量/攻击/奖励，不影响 [scale] 与掉落装备量级 */
-    val anchor: Double = 1.0
+    val anchor: Double = 1.0,
+    /** 终极关卡的怪（面积 > 1000㎡ 的户生成）：只有橙 SS / 金 SS，界面标「终极」 */
+    val boss: Boolean = false
 ) {
     val label: String get() = "${tier.label}·${tier.short}${variant.suffix}"
     fun color(): Long = tier.color
@@ -451,6 +467,12 @@ object Combat {
         return 1.0 + log2(h.toDouble() / 20.0).coerceAtLeast(0.0) * 0.395
     }
 
+    /** 终极关卡的面积门槛：面积 > 1000㎡ 的户单独成「终极 boss」，且在小区的关卡顺序里排最后 */
+    const val BOSS_AREA = 1000.0
+
+    /** 这一户是不是终极关卡（面积大于 1000㎡） */
+    fun isBoss(area: Double): Boolean = area > BOSS_AREA
+
     /** 用暖率系数：100% → 1.0，用暖率每降 1 个百分点 +0.15（60% → 7.0，0% → 16.0） */
     fun warmCoef(warmRate: Double): Double = 1.0 + (1.0 - warmRate.coerceIn(0.0, 1.0)) * 100.0 * 0.15
 
@@ -480,12 +502,16 @@ object Combat {
     ): Mob {
         val seed = (room.roomKey + "#" + season + "#" + salt).hashCode()
         val rnd = Random(seed)
-        val roll = MobTable.roll(room.kind, rnd)
+        // 终极关卡（面积 > 1000㎡）只抽橙 SS / 金 SS，普通户按缴费状态的分布表抽
+        val boss = room.boss
+        val roll = if (boss) MobTable.rollBoss(rnd) else MobTable.roll(room.kind, rnd)
         val area = if (room.area > 0.0) room.area else 70.0
         val scale = roll.tier.mult * roll.variant.mult * coef * difficulty
         val anchor = playerAnchor.coerceAtLeast(1.0)
         val hp = (28.0 + area * 0.55) * scale * anchor
-        val atk = (4.2 + area * 0.035) * scale * 0.55 * Math.pow(anchor, 0.67)
+        // 终极关卡的攻单独算：小面积系数、锚 0.7 次方，避免 22000㎡ 这种脏数据把一击顶到几十万
+        val atk = if (boss) (4.0 + area * 0.0025) * scale * 0.5 * Math.pow(anchor, 0.7)
+        else (4.2 + area * 0.035) * scale * 0.55 * Math.pow(anchor, 0.67)
         val reward = (6.0 + area * 0.12) * scale * 0.9 * Math.pow(anchor, 0.65)
         val chance = when (roll.tier) {
             MobTier.GRAY -> 0.06
@@ -495,7 +521,7 @@ object Combat {
             MobTier.ORANGE -> 0.24
             MobTier.GOLD -> 0.32
         } + roll.variant.ordinal * 0.03
-        return Mob(room.kind, roll.tier, roll.variant, hp, atk, reward, chance.coerceAtMost(0.75), scale, anchor)
+        return Mob(room.kind, roll.tier, roll.variant, hp, atk, reward, chance.coerceAtMost(0.75), scale, anchor, boss)
     }
 }
 
