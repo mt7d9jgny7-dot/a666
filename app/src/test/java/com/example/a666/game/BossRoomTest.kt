@@ -40,7 +40,7 @@ class BossRoomTest {
         val r = room("boss-atk", 22000.0)
         val m = Combat.mobOf(r, coef = 16.0, season = 1, salt = 5, playerAnchor = 3.9)
         val area = 22000.0
-        val want = (4.0 + area * 0.0025) * m.scale * 0.5 * Math.pow(3.9, 0.7)
+        val want = (4.0 + area * 0.0015) * m.scale * 0.2 * Math.pow(3.9, 0.4)
         assertEquals(want, m.atk, 1e-6)
         // 血与奖励沿用普通关卡公式
         assertEquals((28.0 + area * 0.55) * m.scale * 3.9, m.hpMax, 1e-6)

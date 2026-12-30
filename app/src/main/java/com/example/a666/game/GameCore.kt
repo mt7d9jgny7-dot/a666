@@ -509,8 +509,8 @@ object Combat {
         val scale = roll.tier.mult * roll.variant.mult * coef * difficulty
         val anchor = playerAnchor.coerceAtLeast(1.0)
         val hp = (28.0 + area * 0.55) * scale * anchor
-        // 终极关卡的攻单独算：小面积系数、锚 0.7 次方，避免 22000㎡ 这种脏数据把一击顶到几十万
-        val atk = if (boss) (4.0 + area * 0.0025) * scale * 0.5 * Math.pow(anchor, 0.7)
+        // 终极关卡的攻单独算：面积系数 0.0015、整体 ×0.2、锚 0.4 次方，避免 22000㎡ 这种脏数据把一击顶到几十万
+        val atk = if (boss) (4.0 + area * 0.0015) * scale * 0.2 * Math.pow(anchor, 0.4)
         else (4.2 + area * 0.035) * scale * 0.55 * Math.pow(anchor, 0.67)
         val reward = (6.0 + area * 0.12) * scale * 0.9 * Math.pow(anchor, 0.65)
         val chance = when (roll.tier) {
