@@ -1,5 +1,6 @@
 package com.example.a666.game
 
+import com.example.a666.license.LicenseLevel
 import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.log2
@@ -536,6 +537,27 @@ data class Panel(
 )
 
 object Stats {
+
+    /** 每升一级，基础属性在原值上再加这么多（10%） */
+    const val LEVEL_GAIN_RATE = 0.10
+
+    /** Lv1 裸装基础属性：攻 16 / 血 156 / 防 3 */
+    const val BASE_ATK_1 = 16.0
+    const val BASE_HP_1 = 156.0
+    const val BASE_DEF_1 = 3.0
+
+    /**
+     * 等级带来的基础属性（未乘任何加成、未含装备）。
+     *
+     * 规则：每升一级，在「现有基础属性」上再加 10%，即 base(L) = base(1) × 1.1^(L-1)。
+     * 这是玩家真正的练级收益：装备、Key 倍率、换季威望都叠加在这之上，不参与这里的复利。
+     */
+    fun baseAtk(level: Int): Double = BASE_ATK_1 * Math.pow(1.0 + LEVEL_GAIN_RATE, (level - 1).coerceAtLeast(0).toDouble())
+
+    fun baseHp(level: Int): Double = BASE_HP_1 * Math.pow(1.0 + LEVEL_GAIN_RATE, (level - 1).coerceAtLeast(0).toDouble())
+
+    fun baseDef(level: Int): Double = BASE_DEF_1 * Math.pow(1.0 + LEVEL_GAIN_RATE, (level - 1).coerceAtLeast(0).toDouble())
+
     /**
      * @param keyMult 授权 Key 级别带来的属性倍率（基础 1.0 / 标准 1.2 / 专业 1.5 / 内测 2.0 / 开发者 3.0 / 所有者 5.0）
      */
@@ -554,9 +576,9 @@ object Stats {
             if (n >= 6) setCrit += 6.0
         }
         val pMult = 1.0 + 0.15 * prestiges
-        val baseAtk = 12.0 + 4.0 * level
-        val baseHp = 130.0 + 26.0 * level
-        val baseDef = 2.0 + 1.0 * level
+        val baseAtk = baseAtk(level)
+        val baseHp = baseHp(level)
+        val baseDef = baseDef(level)
         val totalAtk = (baseAtk + atk) * pMult * (1.0 + setAtk) * keyMult
         val totalHp = (baseHp + hp) * pMult * (1.0 + setHp) * keyMult
         val totalDef = (baseDef + def) * pMult * keyMult
@@ -568,26 +590,30 @@ object Stats {
     fun levelCost(level: Int): Double = 80.0 * Math.pow(1.32, level.toDouble())
 
     /**
-     * 玩家锚定：怪物强度跟着玩家变，不封顶。
+     * 玩家锚定：怪物强度跟着玩家变，等级锚封顶 10 倍、战力锚不封顶。
      *
-     * - 等级锚 = 1 + 0.25 × (等级 - 1)：面板裸装战力本身是线性的（每级 +10.7 点 ≈ 0.207/级），
-     *   0.25/级 正好略快于面板自然增速（约 1.18 倍），所以升级不会变成负收益，也不会越练越轻松。
-     * - 战力锚 = (E / E0)^0.25：E 是去掉授权倍率与换季威望后的面板战力，E0 是同级裸装基准，
-     *   所以「升级带来的属性」由等级锚管、「装备带来的膨胀」只由这一项管，两边不重复计算。
+     * - 等级锚 = 1 + 0.24 × (等级 - 1)，封顶 10.0（约 Lv38 到顶）。这是怪物随玩家等级的涨幅：
+     *   玩家基础属性每级 +10%（见 [baseAtk]），怪物只有 0.24/级且封顶 10 倍，所以练级是实打实的收益，
+     *   升得越高越轻松；封顶之后高等级继续靠装备与换季变强，怪物不再跟着翻倍。
+     * - 战力锚 = (E / E0)^0.25：E 是去掉授权倍率与换季威望后的面板战力，E0 是同级裸装基准
+     *   （按新的基础属性曲线算，所以裸装角色恒为 1.0），只用来管「装备带来的膨胀」。
      * - 两者相乘即总锚，只作用于怪物血量(×总锚)/攻击(×总锚^0.67)/奖励(×总锚^0.65)。
      */
     data class Anchor(val levelBoost: Double, val gearAnchor: Double) {
         val total: Double get() = levelBoost * gearAnchor
     }
 
+    /** 等级锚封顶：10 倍（1 + 0.24 × (Lv - 1) 在 Lv38 附近到顶） */
+    const val LEVEL_BOOST_CAP = 10.0
+
     /** 战力指数：攻 + 0.20×血 + 1.5×防 */
     private fun powerOf(atk: Double, hp: Double, def: Double): Double = atk + 0.20 * hp + 1.5 * def
 
-    /** 同级裸装基准战力：E0(L) = (12+4L) + 0.20×(130+26L) + 1.5×(2+L) = 41 + 10.7L */
-    private fun powerBase(level: Int): Double = powerOf(12.0 + 4.0 * level, 130.0 + 26.0 * level, 2.0 + level)
+    /** 同级裸装基准战力：直接取该等级的基础属性算，保证裸装角色的战力锚恒为 1.0 */
+    private fun powerBase(level: Int): Double = powerOf(baseAtk(level), baseHp(level), baseDef(level))
 
     fun anchor(panel: Panel, level: Int, prestiges: Int, keyMult: Double = 1.0): Anchor {
-        val levelBoost = 1.0 + 0.25 * (level - 1).coerceAtLeast(0)
+        val levelBoost = (1.0 + 0.24 * (level - 1).coerceAtLeast(0)).coerceAtMost(LEVEL_BOOST_CAP)
         val divide = (1.0 + 0.15 * prestiges) * keyMult.coerceAtLeast(0.01)
         val e = powerOf(panel.atk / divide, panel.hp / divide, panel.def / divide)
         val base = powerBase(level)
@@ -602,5 +628,23 @@ object Stats {
     fun prestigeGain(cleared: Int): Int {
         if (cleared < prestigeNeed()) return 0
         return floor(Math.pow(cleared.toDouble() / prestigeNeed().toDouble(), 0.7) * 2.0).toInt().coerceAtLeast(1)
+    }
+}
+
+/**
+ * 角色 Key 加成级别的生效规则。
+ *
+ * 只有「所有者」这一级可以自选加成档位（基础/标准/专业/内测/开发者/所有者），其它级别固定跟随授权 Key；
+ * 自选只改攻/血/防的倍率，暴击、攻速与玩家锚都不吃它。存档里存的是 LicenseLevel.code，空串表示跟随授权级别。
+ */
+object KeyLevelRule {
+
+    /** 这一级能不能自选加成档位 */
+    fun canPick(license: LicenseLevel): Boolean = license == LicenseLevel.OWNER
+
+    /** 当前生效的加成级别：所有者自选优先（认不出就回落所有者），其它级别一律等于授权级别 */
+    fun active(license: LicenseLevel, overrideCode: String): LicenseLevel {
+        if (!canPick(license)) return license
+        return LicenseLevel.of(overrideCode) ?: LicenseLevel.OWNER
     }
 }

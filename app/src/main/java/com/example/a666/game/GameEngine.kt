@@ -8,6 +8,7 @@ import com.example.a666.data.AppDatabase
 import com.example.a666.data.Sec
 import com.example.a666.data.SeasonStack
 import com.example.a666.data.entity.shortAddressOf
+import com.example.a666.license.LicenseLevel
 import com.example.a666.license.LicenseStore
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -108,9 +109,39 @@ class GameEngine private constructor(private val ctx: Context) {
     private val repo = GameRepo(ctx)
     private val rnd = Random(System.currentTimeMillis())
 
+    /** 授权 Key 的真实级别：决定能看到哪些功能，玩家不能自己改 */
+    val licenseLevel: LicenseLevel get() = LicenseStore.state.value.level
+
+    /** 只有「所有者」能自选角色加成级别 */
+    val canPickKeyLevel: Boolean get() = KeyLevelRule.canPick(licenseLevel)
+
+    /** 当前生效的加成级别：所有者自选的优先，其它级别一律跟随授权级别 */
+    val activeLevel: LicenseLevel get() = KeyLevelRule.active(licenseLevel, save.keyLevelCode)
+
     /** Key 级别带来的角色属性倍率：基础 1.0、标准 1.2、专业 1.5、内测 2.0、开发者 3.0、所有者 5.0 */
-    val levelMult: Double = LicenseStore.state.value.level.statMultiplier()
-    val levelLabel: String = LicenseStore.state.value.level.label
+    val levelMult: Double get() = activeLevel.statMultiplier()
+    val levelLabel: String get() = activeLevel.label
+
+    /** 所有者可切换的六档（基础 → 所有者），按倍率从小到大 */
+    val keyLevelChoices: List<LicenseLevel> get() = LicenseLevel.entries
+
+    /**
+     * 所有者切换角色加成级别：只影响攻/血/防的 Key 倍率（暴击、攻速、玩家锚都不吃这个倍率），
+     * 换完立刻按新面版重算血量条并落盘，界面同一帧就能看到数值变化。
+     */
+    fun setKeyLevel(lv: LicenseLevel) {
+        if (!canPickKeyLevel) return
+        if (lv == activeLevel) return
+        val oldHp = panel().hp
+        val ratio = if (oldHp > 0.0) (playerHp / oldHp).coerceIn(0.0, 1.0) else 1.0
+        // 选回「所有者」= 清掉自选，恢复跟随授权级别
+        save.keyLevelCode = if (lv == LicenseLevel.OWNER) "" else lv.code
+        val newHp = panel().hp
+        playerHp = (ratio * newHp).coerceIn(1.0, newHp)
+        persist()
+        bump()
+        addLog("角色加成切到 ${lv.label} ×${String.format("%.1f", lv.statMultiplier())}（所有者自调）")
+    }
 
     /** 变化计数器：界面读它来触发重组（内部写，外部只读） */
     var rev by mutableStateOf(0)

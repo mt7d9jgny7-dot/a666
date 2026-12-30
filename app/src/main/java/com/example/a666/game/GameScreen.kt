@@ -138,18 +138,22 @@ private fun StatusBar(engine: GameEngine) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(engine.playerName, fontWeight = FontWeight.Bold, fontSize = 15.sp,
                     maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false))
+                    modifier = Modifier.weight(1f))
                 Spacer(Modifier.width(8.dp))
-                Text("Lv${engine.save.level}", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
+                Text("Lv${engine.save.level}", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline,
+                    maxLines = 1, softWrap = false)
                 Spacer(Modifier.width(8.dp))
+                // 值班点必须整串一行显示（数字到千万级时会带「万」）：不换行、不吃弹性空间，宽度不够时让名字先缩
                 Text(
                     "值班点 ${GameEngine.fmt(engine.save.points)}",
                     fontSize = 13.sp,
                     color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.weight(1f)
+                    maxLines = 1,
+                    softWrap = false
                 )
+                Spacer(Modifier.width(8.dp))
                 Text("挂机 +${String.format("%.1f", engine.idleRate())}/s", fontSize = 11.sp,
-                    color = MaterialTheme.colorScheme.outline)
+                    color = MaterialTheme.colorScheme.outline, maxLines = 1, softWrap = false)
             }
             Spacer(Modifier.height(4.dp))
             Text(
@@ -163,9 +167,10 @@ private fun StatusBar(engine: GameEngine) {
                     fontSize = 11.sp, color = MaterialTheme.colorScheme.outline
                 )
             }
-            if (engine.levelMult > 1.0) {
+            if (engine.levelMult > 1.0 || engine.canPickKeyLevel) {
                 Text(
-                    "Key 级别加成 ×${String.format("%.1f", engine.levelMult)}（${engine.levelLabel}）",
+                    "Key 级别加成 ×${String.format("%.1f", engine.levelMult)}（${engine.levelLabel}" +
+                        if (engine.canPickKeyLevel && engine.activeLevel != engine.licenseLevel) "· 所有者自调）" else "）",
                     fontSize = 11.sp, color = MaterialTheme.colorScheme.outline
                 )
             }
@@ -813,7 +818,13 @@ private fun GrowthTab(engine: GameEngine) {
         Card(shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.padding(12.dp)) {
                 Text("值班等级", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                Text("Lv${engine.save.level} → Lv${engine.save.level + 1}：攻 +4、血 +26、防 +1",
+                val lv = engine.save.level
+                fun num(v: Double): String = when {
+                    v >= 1000.0 -> GameEngine.fmt(v)
+                    v >= 100.0 -> String.format("%.0f", v)
+                    else -> String.format("%.1f", v)
+                }
+                Text("Lv$lv → Lv${lv + 1}：基础属性 +10% · 攻 ${num(Stats.baseAtk(lv))} → ${num(Stats.baseAtk(lv + 1))} · 血 ${num(Stats.baseHp(lv))} → ${num(Stats.baseHp(lv + 1))} · 防 ${num(Stats.baseDef(lv))} → ${num(Stats.baseDef(lv + 1))}（不含装备与 Key/威望加成）",
                     fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Spacer(Modifier.height(6.dp))
                 TextButton(onClick = { engine.levelUp() }, modifier = Modifier.heightIn(min = 44.dp)) {
@@ -822,17 +833,35 @@ private fun GrowthTab(engine: GameEngine) {
             }
         }
         Spacer(Modifier.height(8.dp))
+        if (engine.canPickKeyLevel) {
+            Card(shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(12.dp)) {
+                    Text("角色加成（所有者可调）", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    Text("当前 ${engine.levelLabel} ×${String.format("%.1f", engine.levelMult)}：只改攻/血/防的 Key 倍率，暴击、攻速与玩家锚不变，点了立刻生效",
+                        fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(Modifier.height(6.dp))
+                    val choices = engine.keyLevelChoices
+                    ChipGrid(
+                        choices.map {
+                            Triple("${it.label}×${String.format("%.1f", it.statMultiplier())}", it == engine.activeLevel, null)
+                        }
+                    ) { i -> engine.setKeyLevel(choices[i]) }
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+        }
         Card(shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.padding(12.dp)) {
                 Text("本季档案", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                Text("${engine.playerName} · 第 ${engine.save.season} 季 · Lv${engine.save.level} · Key 级别 ${engine.levelLabel} ×${String.format("%.1f", engine.levelMult)}",
+                Text("${engine.playerName} · 第 ${engine.save.season} 季 · Lv${engine.save.level} · Key 级别 ${engine.levelLabel} ×${String.format("%.1f", engine.levelMult)}" +
+                        if (engine.canPickKeyLevel && engine.activeLevel != engine.licenseLevel) "（所有者自调）" else "",
                     fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Text("本季通关 ${engine.save.seasonCleared()} 户 · 累计通关 ${engine.save.totalCleared()} 户 · 击败 ${engine.save.killed} 只 · 最近级别 ${engine.save.bestLabel.ifBlank { "—" }}",
                     fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Text("装备 ${engine.save.equipped.size}/18 · 背包 ${engine.save.bag.size}/${engine.save.bagCap} · 当前面板 攻 ${p.atk.roundToInt()} / 血 ${p.hp.roundToInt()}",
                     fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 val an = engine.anchor()
-                Text("玩家锚 ×${String.format("%.2f", an.total)}（等级 ×${String.format("%.2f", an.levelBoost)} · 战力 ×${String.format("%.2f", an.gearAnchor)}）：升级和装备都会让怪物同步变强，授权级别与换季威望不计入",
+                Text("玩家锚 ×${String.format("%.2f", an.total)}（等级 ×${String.format("%.2f", an.levelBoost)} · 战力 ×${String.format("%.2f", an.gearAnchor)}）：升级和装备都会让怪物同步变强（等级锚封顶 10 倍），授权级别与换季威望不计入",
                     fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Spacer(Modifier.height(6.dp))
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)

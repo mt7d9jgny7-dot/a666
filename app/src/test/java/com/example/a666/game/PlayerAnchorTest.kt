@@ -17,12 +17,20 @@ class PlayerAnchorTest {
     }
 
     @Test
-    fun levelBoostIsQuarterPerLevel() {
+    fun levelBoostIsPointTwoFourPerLevel() {
         val p = Panel(16.0 * 2, 156.0 * 2, 3.0 * 2, 5.0, 1.0, 0.0)
-        assertEquals(1.25, Stats.anchor(p, 2, 0, 1.0).levelBoost, 1e-9)
-        assertEquals(6.0, Stats.anchor(p, 21, 0, 1.0).levelBoost, 1e-9)
-        // 不封顶
-        assertEquals(25.75, Stats.anchor(p, 100, 0, 1.0).levelBoost, 1e-9)
+        assertEquals(1.24, Stats.anchor(p, 2, 0, 1.0).levelBoost, 1e-9)
+        assertEquals(5.8, Stats.anchor(p, 21, 0, 1.0).levelBoost, 1e-9)
+    }
+
+    @Test
+    fun levelBoostCapsAtTen() {
+        val p = Panel(16.0 * 2, 156.0 * 2, 3.0 * 2, 5.0, 1.0, 0.0)
+        // 1 + 0.24 × (Lv - 1)：Lv38 = 9.88 未到顶，Lv39 起封顶 10.0
+        assertEquals(9.88, Stats.anchor(p, 38, 0, 1.0).levelBoost, 1e-9)
+        assertEquals(10.0, Stats.anchor(p, 39, 0, 1.0).levelBoost, 1e-9)
+        assertEquals(10.0, Stats.anchor(p, 100, 0, 1.0).levelBoost, 1e-9)
+        assertEquals(10.0, Stats.anchor(p, 900, 0, 1.0).levelBoost, 1e-9)
     }
 
     @Test
@@ -34,13 +42,35 @@ class PlayerAnchorTest {
     }
 
     @Test
+    fun baseStatsCompoundTenPercentPerLevel() {
+        // 每级在现有基础属性上加 10%，即 base(L) = base(1) × 1.1^(L-1)
+        assertEquals(16.0, Stats.baseAtk(1), 1e-9)
+        assertEquals(156.0, Stats.baseHp(1), 1e-9)
+        assertEquals(3.0, Stats.baseDef(1), 1e-9)
+        assertEquals(17.6, Stats.baseAtk(2), 1e-9)
+        assertEquals(171.6, Stats.baseHp(2), 1e-9)
+        assertEquals(3.3, Stats.baseDef(2), 1e-9)
+        assertEquals(16.0 * Math.pow(1.1, 20.0), Stats.baseAtk(21), 1e-9)
+        assertEquals(16.0 * Math.pow(1.1, 99.0), Stats.baseAtk(100), 1e-6)
+    }
+
+    @Test
+    fun barePanelKeepsGearAnchorAtOneOnEveryLevel() {
+        // 裸装（无装备、无换季、Key×1）在任何等级战力锚都必须正好是 1.0
+        listOf(1, 2, 5, 21, 39, 100).forEach { lv ->
+            val bare = Stats.panel(lv, emptyList(), 0, 1.0)
+            assertEquals(1.0, Stats.anchor(bare, lv, 0, 1.0).gearAnchor, 1e-9)
+        }
+    }
+
+    @Test
     fun gearAnchorMatchesThe7000HouseholdSample() {
         // 实测样本：Lv21 + 所有者 ×5，攻 160284 / 血 1222907 / 防 69355
         val p = Panel(160284.0, 1222907.0, 69355.0, 31.1, 1.17, 0.0)
         val a = Stats.anchor(p, level = 21, prestiges = 0, keyMult = 5.0)
-        // 战力比 R = 383 → R^0.25 = 4.42，总锚 = 6.0 × 4.42 = 26.5
-        assertEquals(4.42, a.gearAnchor, 0.02)
-        assertEquals(26.5, a.total, 0.2)
+        // 同级裸装基准换成新基础属性（Lv21 攻 107.6 / 血 1049.5 / 防 20.2）→ 战力比 R ≈ 293 → R^0.25 ≈ 4.14
+        assertEquals(4.14, a.gearAnchor, 0.05)
+        assertEquals(5.8 * 4.14, a.total, 0.4)
     }
 
     @Test
