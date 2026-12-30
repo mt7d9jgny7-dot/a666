@@ -30,7 +30,7 @@ data class CommunityInfo(
     /** 用暖率 0~1；没有户数据时按 100% 处理，不额外加惩罚 */
     val warmRate: Double get() = if (households > 0) (warm.toDouble() / households).coerceIn(0.0, 1.0) else 1.0
 
-    /** 小区难度：户数系数 × 用暖率系数，再加每户禁缴户 +2.0× */
+    /** 小区难度：户数系数 × 用暖率系数，再加每户禁缴户 +3.5× */
     val coef: Double get() = Combat.communityCoef(households, warmRate, blocked)
 
     /** 整个小区只有这一个关卡，而且它就是终极关卡 → 这个大地图排到所有大地图的最后面 */
@@ -92,7 +92,7 @@ class GameRepo(ctx: Context) {
  * 引擎是进程内单例（[GameEngine.get]），自带 0.25s 心跳：只要进过一次关卡，
  * 战斗就一直跑，退到小地图 / 大地图 / App 主页都不停，只有关掉「自动战斗」才暂停。
  * 界面通过读 [rev] 感知变化。
- * 所有数值都从 [save] 现算，不缓存面板，避免升级/换装后忘了刷新。
+ * 面板 / 玩家锚在内存里缓存一份，换装、强化、升级、换 Key 档、交季、清档时立刻作废重算（见 [invalidatePanel]）。
  */
 class GameEngine private constructor(private val ctx: Context) {
 
@@ -108,6 +108,13 @@ class GameEngine private constructor(private val ctx: Context) {
     val save: GameSave = GameSave.load(ctx, slot)
     private val repo = GameRepo(ctx)
     private val rnd = Random(System.currentTimeMillis())
+
+    /** 面板 / 玩家锚缓存：只在存档里影响面板的字段变化时作废（见 [invalidatePanel]） */
+    private var panelCache: Panel? = null
+    private var anchorCache: Stats.Anchor? = null
+
+    /** 小区已清户数汇总（小区名 → 已清户数）：进度变了才重建，列表每帧刷新不再逐个小区扫前缀 */
+    private var clearedByComm: Map<String, Int>? = null
 
     /** 授权 Key 的真实级别：决定能看到哪些功能，玩家不能自己改 */
     val licenseLevel: LicenseLevel get() = LicenseStore.state.value.level
@@ -136,6 +143,7 @@ class GameEngine private constructor(private val ctx: Context) {
         val ratio = if (oldHp > 0.0) (playerHp / oldHp).coerceIn(0.0, 1.0) else 1.0
         // 选回「所有者」= 清掉自选，恢复跟随授权级别
         save.keyLevelCode = if (lv == LicenseLevel.OWNER) "" else lv.code
+        invalidatePanel()
         val newHp = panel().hp
         playerHp = (ratio * newHp).coerceIn(1.0, newHp)
         persist()
@@ -168,15 +176,14 @@ class GameEngine private constructor(private val ctx: Context) {
     var mobHpCap by mutableStateOf(0.0)
     var playerHp by mutableStateOf(0.0)
     var cooldown by mutableStateOf(0.0)
-    var auto by mutableStateOf(true)
+    /** 自动战斗开关：读存档里的值，关掉后跨进程重启也保持关 */
+    var auto by mutableStateOf(save.autoBattle)
     var logs by mutableStateOf<List<String>>(emptyList())
     var offlineNote by mutableStateOf("")
     var loading by mutableStateOf(false)
 
     private var atkTimer = 0.0
     private var mobTimer = 0.0
-    /** 冷却结束后要自动重进当前关 */
-    private var pendingReenter = false
     /** 关卡失败：等冷却结束把这个小区进度归零，从第一个小地图（第一栋）的第一关卡重开 */
     private var pendingRestart = false
     /** 进关随机盐，每进一次关 +1；rollBase 每个会话随机，保证不同会话也不会撞同一只 */
@@ -236,38 +243,55 @@ class GameEngine private constructor(private val ctx: Context) {
         val b = save.lastBld
         if (c.isBlank() || b.isBlank()) return
         if (communities.isEmpty()) communities = runCatching { repo.communities() }.getOrDefault(emptyList())
-        if (communities.none { it.name == c }) return
+        val civ = communities.firstOrNull { it.name == c } ?: return
         loading = true; bump()
-        val bl = runCatching { repo.buildings(c) }.getOrDefault(emptyList())
-        val info = bl.firstOrNull { it.name == b } ?: return
-        buildings = bl
-        browseComm = c
-        comm = c
-        bld = b
-        households = info.households
-        val civ = communities.firstOrNull { it.name == c }
-        commRate = civ?.warmRate ?: 1.0
-        coef = Combat.communityCoef(info.households, commRate, civ?.blocked ?: 0)
-        rooms = runCatching { repo.rooms(c, b) }.getOrDefault(emptyList())
-        loading = false
-        if (rooms.isEmpty()) return
-        playerHp = panel().hp
-        cooldown = 0.0
-        atkTimer = 0.0
-        mobTimer = 1.5
-        pendingReenter = false; pendingRestart = false
-        mapView = 2
-        addLog("回到 ${c} · ${b}，接着打第 ${clearedCount() + 1} 户。")
-        spawnNext()
-        bump()
+        try {
+            val bl = runCatching { repo.buildings(c) }.getOrDefault(emptyList())
+            val info = bl.firstOrNull { it.name == b }
+            if (info == null) {
+                // 这栋楼在用户库里已经没了（重新导入 / 改名）：作废战位，别让 loading 卡在 true
+                save.lastBld = ""
+                return
+            }
+            buildings = bl
+            browseComm = c
+            comm = c
+            bld = b
+            households = info.households
+            commRate = civ.warmRate
+            // 户数按小区算，与大地图卡片上显示的小区难度同口径
+            coef = Combat.communityCoef(civ.households, commRate, civ.blocked)
+            rooms = runCatching { repo.rooms(c, b) }.getOrDefault(emptyList())
+            if (rooms.isEmpty()) return
+            playerHp = panel().hp
+            cooldown = 0.0
+            atkTimer = 0.0
+            mobTimer = 1.5
+            pendingRestart = false
+            mapView = 2
+            addLog("回到 ${c} · ${b}，接着打第 ${clearedCount() + 1} 户。")
+            spawnNext()
+        } finally {
+            // 任何提前 return / 异常都要把 loading 放开，否则 autoAdvance 会永远停在第一行
+            loading = false
+            bump()
+        }
     }
 
     // ─── 面板 / 进度 ───────────────────────────────────────────────
 
-    fun panel(): Panel = Stats.panel(save.level, save.equipped.values.toList(), save.prestiges, levelMult)
+    fun panel(): Panel = panelCache ?: Stats.panel(save.level, save.equipped.values.toList(), save.prestiges, levelMult)
+        .also { panelCache = it }
 
     /** 当前玩家锚（等级锚 × 战力锚），界面上展示用 */
-    fun anchor(): Stats.Anchor = Stats.anchor(panel(), save.level, save.prestiges, levelMult)
+    fun anchor(): Stats.Anchor = anchorCache ?: Stats.anchor(panel(), save.level, save.prestiges, levelMult)
+        .also { anchorCache = it }
+
+    /** 影响面板的存档变化（换装 / 强化 / 升级 / 换 Key 档 / 交季 / 清档）后必须调用 */
+    private fun invalidatePanel() {
+        panelCache = null
+        anchorCache = null
+    }
 
     fun idleRate(): Double = 0.6 * (1.0 + save.killed * 0.8).pow(0.5)
 
@@ -278,14 +302,27 @@ class GameEngine private constructor(private val ctx: Context) {
         return rooms.getOrNull(idx)
     }
 
-    fun progressOf(community: String, building: String): Pair<Int, Int> =
-        save.clearedOf("$community|$building") to 0
-
-    fun communityCleared(c: CommunityInfo): Int =
-        // 小区进度：该小区所有楼加起来（只算存档里有的键，避免读库）
-        save.cleared.keys.filter { it.startsWith("${c.name}|") }.sumOf { save.cleared[it] ?: 0 }
+    /** 小区已清户数：从汇总索引取，单次 O(1)，不用每次刷新都遍历整个进度表 */
+    fun communityCleared(c: CommunityInfo): Int = clearedSumOf(c.name)
 
     fun buildingCleared(community: String, b: BuildingInfo): Int = save.clearedOf("$community|${b.name}")
+
+    private fun clearedSumOf(community: String): Int {
+        val idx = clearedByComm ?: HashMap<String, Int>().also { m ->
+            for ((k, v) in save.cleared) {
+                val sep = k.indexOf('|')
+                if (sep > 0) {
+                    val c = k.substring(0, sep)
+                    m[c] = (m[c] ?: 0) + v
+                }
+            }
+            clearedByComm = m
+        }
+        return idx[community] ?: 0
+    }
+
+    /** 进度表（save.cleared）有任何改动后必须调用 */
+    private fun invalidateCleared() { clearedByComm = null }
 
     // ─── 载入地图 ──────────────────────────────────────────────────
 
@@ -316,12 +353,14 @@ class GameEngine private constructor(private val ctx: Context) {
 
     suspend fun openBuilding(building: String, total: Int) {
         if (browseComm.isNotBlank()) comm = browseComm
+        if (communities.isEmpty()) communities = runCatching { repo.communities() }.getOrDefault(emptyList())
         bld = building
         households = total
         val civ = communities.firstOrNull { it.name == comm }
         commRate = civ?.warmRate ?: 1.0
-        // 小区难度 = 户数系数 × 用暖率系数 + 每户禁缴户 +2.0×（用暖率越低、禁缴户越多越难）
-        coef = Combat.communityCoef(total, commRate, civ?.blocked ?: 0)
+        // 小区难度 = 户数系数 × 用暖率系数 + 每户禁缴户 +3.5×（用暖率越低、禁缴户越多越难）。
+        // 户数按「整个小区」算，和大地图卡片上显示的难度同一个口径（以前误用了楼栋户数，显示的难度≠实战强度）
+        coef = Combat.communityCoef(civ?.households ?: total, commRate, civ?.blocked ?: 0)
         loading = true; bump()
         rooms = runCatching { repo.rooms(comm, building) }.getOrDefault(emptyList())
         loading = false
@@ -329,7 +368,7 @@ class GameEngine private constructor(private val ctx: Context) {
         cooldown = 0.0
         atkTimer = 0.0
         mobTimer = 1.5
-        pendingReenter = false; pendingRestart = false
+        pendingRestart = false
         mapView = 2
         save.lastComm = comm
         save.lastBld = building
@@ -345,7 +384,14 @@ class GameEngine private constructor(private val ctx: Context) {
     }
 
     private fun spawnNext() {
-        val idx = clearedCount()
+        val key = "$comm|$bld"
+        var idx = clearedCount()
+        if (rooms.isNotEmpty() && idx > rooms.size) {
+            // 用户库重导后这栋楼户数变少：把超出的旧进度夹回本楼户数，避免界面出现「已清 75/70」
+            idx = rooms.size
+            save.cleared[key] = idx
+            invalidateCleared()
+        }
         val room = rooms.getOrNull(idx)
         if (room == null) {
             mob = null
@@ -374,22 +420,16 @@ class GameEngine private constructor(private val ctx: Context) {
         }
     }
 
-    /** 失败后自动重进当前关（怪物重新随机） */
-    private fun reenterCurrent() {
-        val room = rooms.getOrNull(clearedCount()) ?: return
-        enterRoom(room)
-    }
-
     /**
      * 关卡失败：只把这个小区本轮进度归零（其他小区不动），
      * 然后从该小区第一个小地图（第一栋楼）的第一个关卡重新开始，界面层级保持用户原来看的那一层。
      */
     private suspend fun restartCommunity() {
         pendingRestart = false
-        pendingReenter = false
         val c = comm
         if (c.isBlank()) return
         save.cleared.keys.removeIf { it.startsWith("$c|") }
+        invalidateCleared()
         browseComm = c
         buildings = runCatching { repo.buildings(c) }.getOrDefault(emptyList())
         val first = buildings.firstOrNull()
@@ -416,40 +456,56 @@ class GameEngine private constructor(private val ctx: Context) {
         // 关掉自动战斗＝整场暂停：我方不攻击、怪物也不再打，进度与冷却都冻住
         if (!auto) { bump(); return }
 
+        var remain = dt
         if (cooldown > 0.0) {
-            cooldown = max(0.0, cooldown - dt)
-            if (cooldown <= 0.0 && pendingReenter) {
-                pendingReenter = false
-                // 失败要走「整个小区从头重打」，交给 autoAdvance（suspend，能读楼栋表）处理
-                if (!pendingRestart) reenterCurrent()
-            }
-            bump(); return
+            val step = min(cooldown, remain)
+            cooldown -= step
+            remain -= step
+            if (cooldown > 1e-9) { bump(); return }
+            cooldown = 0.0
+            // 失败冷却走完：交给 autoAdvance 把这个小区从头重打
+            if (pendingRestart) { bump(); return }
         }
-        val m = mob ?: run { bump(); return }
-
-        playerHp = min(p.hp, playerHp + p.hp * 0.02 * dt)
-
-        atkTimer -= dt
-        if (atkTimer <= 0.0) {
-            atkTimer = 1.0 / p.spd
-            strike(p, m)
-        }
+        // 本轮已判负、还等着 autoAdvance 重开：这期间不能再出手
+        if (pendingRestart) { bump(); return }
         if (mob == null) { bump(); return }
 
-        mobTimer -= dt
-        if (mobTimer <= 0.0) {
-            mobTimer = 1.7
-            // 防御减伤封顶 45%：装备防御再高也不会把怪物打成挠痒痒
-            val cut = (p.def * 0.35 / m.atk).coerceIn(0.0, 0.45)
-            val raw = max(1.0, m.atk * (1.0 - cut))
-            playerHp -= raw
-            if (playerHp <= 0.0) {
-                playerHp = p.hp
-                // 失败：这个小区本轮白打，冷却 1 秒后回到第一个小地图（第一栋）的第一关卡重新开始
-                cooldown = 1.0
-                pendingReenter = true
-                pendingRestart = true
-                addLog("被 ${m.label} ${m.kind.iface} 打倒，${comm} 本轮进度作废，1 秒后从第一栋的第一户重新开始。")
+        // 一帧 dt 里可能有多刀 / 怪物多次出手（心跳被冻过后 dt 最大 10s）：
+        // 按「下一刀 / 下一掌」的事件时间逐段推进，帧再大也不会吞掉攻击次数
+        var guard = 0
+        while (remain > 1e-9 && guard++ < 240) {
+            val m = mob ?: break
+            val step = min(remain, min(atkTimer.coerceAtLeast(0.0), mobTimer.coerceAtLeast(0.0)))
+            if (step > 0.0) {
+                playerHp = min(p.hp, playerHp + p.hp * 0.02 * step)
+                atkTimer -= step
+                mobTimer -= step
+                remain -= step
+            }
+            if (atkTimer <= 1e-9) {
+                atkTimer = 1.0 / p.spd
+                strike(p, m)
+                if (mob == null) break
+                if (mob !== m) {
+                    // 换到下一户：新怪满血、独立计时，不把上一刀余下的冷却带进来连击
+                    atkTimer = 1.0 / p.spd
+                    continue
+                }
+            }
+            if (mobTimer <= 1e-9) {
+                mobTimer = 1.7
+                // 防御减伤封顶 45%：装备防御再高也不会把怪物打成挠痒痒
+                val cut = (p.def * 0.35 / m.atk).coerceIn(0.0, 0.45)
+                val raw = max(1.0, m.atk * (1.0 - cut))
+                playerHp -= raw
+                if (playerHp <= 0.0) {
+                    playerHp = p.hp
+                    // 失败：这个小区本轮白打，冷却 1 秒后回到第一个小地图（第一栋）的第一关卡重新开始
+                    cooldown = 1.0
+                    pendingRestart = true
+                    addLog("被 ${m.label} ${m.kind.iface} 打倒，${comm} 本轮进度作废，1 秒后从第一栋的第一户重新开始。")
+                    break
+                }
             }
         }
         bump()
@@ -458,7 +514,7 @@ class GameEngine private constructor(private val ctx: Context) {
     /** 手动补一刀（点击） */
     fun tap() {
         val m = mob ?: return
-        if (cooldown > 0.0) return
+        if (cooldown > 0.0 || pendingRestart) return
         strike(panel(), m)
         bump()
     }
@@ -474,6 +530,7 @@ class GameEngine private constructor(private val ctx: Context) {
         val key = "$comm|$bld"
         val idx = clearedCount()
         save.cleared[key] = idx + 1
+        invalidateCleared()
         save.life++          // 累计通关：跨难度、跨季度
         save.seasonClear++   // 本季通关：交季时归零
         save.points += m.reward
@@ -482,7 +539,8 @@ class GameEngine private constructor(private val ctx: Context) {
         if (m.tier.mult >= 5.0 || m.variant.ordinal >= 3) {
             addLog("拿下 ${m.label} ${m.kind.iface}，+${fmt(m.reward)} 值班点。")
         }
-        if (save.bestLabel.isBlank()) save.bestLabel = m.label
+        // 历史最高级别：按「级别档 → 变体」比大小，越打越高的才会刷新（以前只写第一次，永远是灰普通）
+        if (m.rank > MobTable.rankOf(save.bestLabel)) save.bestLabel = m.label
         if (rnd.nextDouble() < m.itemChance) drop(m)
         spawnNext()
     }
@@ -494,6 +552,7 @@ class GameEngine private constructor(private val ctx: Context) {
         if (old == null || g.score() > old.score()) {
             if (old != null) pushBag(old)
             save.equipped[g.slot.name] = g
+            invalidatePanel()
             if (old != null) addLog("  换下 ${old.name}，已放进背包。")
         } else {
             pushBag(g)
@@ -582,9 +641,13 @@ class GameEngine private constructor(private val ctx: Context) {
     /** 所有大地图（小区）是否都已清空 */
     fun allMapsCleared(): Boolean {
         if (communities.isEmpty()) return false
-        val need = communities.sumOf { it.households }
-        if (need <= 0) return false
-        return communities.sumOf { communityCleared(it) } >= need
+        var need = 0
+        var done = 0
+        for (c in communities) {
+            need += c.households
+            done += communityCleared(c)
+        }
+        return need > 0 && done >= need
     }
 
     /** 手动升一档难度（全部大地图清空后才允许） */
@@ -602,6 +665,7 @@ class GameEngine private constructor(private val ctx: Context) {
     private fun applyDifficulty(next: Difficulty) {
         save.difficulty = next.ordinal
         save.cleared.clear()
+        invalidateCleared()
         addLog("全局难度升到「${next.label}」×${String.format("%.1f", next.mult)}，所有关卡从第 1 户重新清。")
         respawnMob()
         bump(); persist()
@@ -687,9 +751,10 @@ class GameEngine private constructor(private val ctx: Context) {
     /** 自动战斗开关：开着就挂常驻前台服务（锁屏/后台不暂停），关掉就收掉，通知栏不留残渣 */
     fun setAutoBattle(v: Boolean) {
         auto = v
+        save.autoBattle = v
         runCatching { if (v) GamePushService.start(ctx) else GamePushService.stop(ctx) }
         addLog(if (v) "自动战斗：开（锁屏、切后台照打）。" else "自动战斗：关（整场暂停）。")
-        bump()
+        bump(); persist()
     }
 
     fun levelUp(): Boolean {
@@ -697,6 +762,7 @@ class GameEngine private constructor(private val ctx: Context) {
         if (save.points < cost) return false
         save.points -= cost
         save.level++
+        invalidatePanel()
         playerHp = panel().hp
         addLog("值班等级提升到 Lv${save.level}。")
         bump(); persist()
@@ -709,24 +775,36 @@ class GameEngine private constructor(private val ctx: Context) {
         if (save.points < cost) return false
         save.points -= cost
         g.level++
+        invalidatePanel()
         bump(); persist()
         return true
     }
 
     fun equip(g: Gear) {
+        val oldHp = panel().hp
+        val ratio = if (oldHp > 0.0) (playerHp / oldHp).coerceIn(0.0, 1.0) else 1.0
         val slot = g.slot.name
         val old = save.equipped[slot]
         save.equipped[slot] = g
         save.bag.remove(g)
         if (old != null) save.bag.add(old)
-        playerHp = panel().hp
+        invalidatePanel()
+        // 换装不回满血：按换装前的血量百分比换算到新上限（和切 Key 档同口径，不能拿来回血）
+        val newHp = panel().hp
+        if (playerHp > 0.0) playerHp = (ratio * newHp).coerceIn(1.0, newHp)
         runAutoSmelt()
         bump(); persist()
     }
 
     fun unequip(slotName: String) {
-        val g = save.equipped.remove(slotName) ?: return
+        val g = save.equipped[slotName] ?: return
+        val oldHp = panel().hp
+        val ratio = if (oldHp > 0.0) (playerHp / oldHp).coerceIn(0.0, 1.0) else 1.0
+        save.equipped.remove(slotName)
         if (save.bag.size >= save.bagCap) { save.points += g.score() * 0.04 } else save.bag.add(g)
+        invalidatePanel()
+        val newHp = panel().hp
+        if (playerHp > 0.0) playerHp = (ratio * newHp).coerceIn(1.0, newHp)
         bump(); persist()
     }
 
@@ -769,7 +847,9 @@ class GameEngine private constructor(private val ctx: Context) {
         save.equipped.clear()
         save.bag.clear()
         save.killed = 0
-        rooms = emptyList(); mob = null; bld = ""
+        save.lastComm = ""
+        save.lastBld = ""
+        clearFightState()
         addLog("交季完成：进入第 ${save.season} 季，威望 +${gain}，全局属性 +${gain * 15}%；全局难度重置为「简单」，地图与装备重新开始。")
         bump(); persist()
         return true
@@ -777,14 +857,23 @@ class GameEngine private constructor(private val ctx: Context) {
 
     fun resetAll() {
         GameSave.reset(ctx, slot)
-        save.points = 0.0; save.level = 1; save.season = 1; save.prestiges = 0
-        save.killed = 0; save.battles = 0; save.bestLabel = ""
-        save.life = 0; save.seasonClear = 0
-        save.difficulty = 0; save.bagUp = 0
-        save.equipped.clear(); save.bag.clear(); save.cleared.clear()
-        rooms = emptyList(); mob = null; bld = ""
+        // 内存里这份存档也要整体回到默认值，不然旧开关 / 旧战位 / 旧筛选会在下一次存盘时又写回去
+        save.resetToDefaults()
+        clearFightState()
+        auto = save.autoBattle
+        runCatching { if (auto) GamePushService.start(ctx) else GamePushService.stop(ctx) }
+        logs = emptyList()
         addLog("存档已清空。")
         bump(); persist()
+    }
+
+    /** 清掉战斗运行态并把面板 / 进度缓存作废（换季、清档共用） */
+    private fun clearFightState() {
+        comm = ""; browseComm = ""; bld = ""; households = 0; coef = 1.0; commRate = 1.0
+        mapView = 0
+        rooms = emptyList(); mob = null; mobHp = 0.0; mobHpCap = 0.0
+        playerHp = 0.0; cooldown = 0.0; atkTimer = 0.0; mobTimer = 0.0; pendingRestart = false
+        invalidatePanel(); invalidateCleared()
     }
 
     private fun settleOffline() {

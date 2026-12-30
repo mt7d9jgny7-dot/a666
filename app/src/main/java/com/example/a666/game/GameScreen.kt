@@ -84,8 +84,8 @@ fun GameScreen(nav: NavHostController) {
     DisposableEffect(Unit) {
         onDispose { engine.persist() }
     }
-    // 返回键：户列表 → 楼栋 → 小区 → 交还给导航（只会切视图，正在打的关不中断）
-    BackHandler(enabled = engine.mapView > 0) {
+    // 返回键：只在「地图」页签里按层级退（户列表 → 楼栋 → 小区），其它页签交还给导航
+    BackHandler(enabled = tab == 0 && engine.mapView > 0) {
         when (engine.mapView) {
             2 -> engine.leaveBuilding()
             1 -> engine.backToCommunities()
@@ -93,6 +93,7 @@ fun GameScreen(nav: NavHostController) {
     }
 
     // 读一次 rev，让界面跟着引擎心跳重组
+    @Suppress("UNUSED_VARIABLE")
     val rev = engine.rev
 
     Scaffold(
@@ -353,37 +354,6 @@ private fun MapTab(engine: GameEngine, scope: kotlinx.coroutines.CoroutineScope)
     }
 }
 
-/** 「战斗一直在跑」的提示条：点整条回到当前关卡 */
-@Composable
-private fun FightBanner(engine: GameEngine) {
-    val m = engine.mob ?: return
-    Card(
-        shape = RoundedCornerShape(12.dp),
-        modifier = Modifier.fillMaxWidth().clickable { engine.mapView = 2 }
-    ) {
-        Row(Modifier.padding(horizontal = 10.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text(
-                    "战斗继续中 · ${engine.comm} ${engine.bld}",
-                    fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    "${m.label} ${m.kind.iface} · 怪物血量 ${GameEngine.fmt(max(0.0, engine.mobHp))}/${GameEngine.fmt(engine.mobHpCap)}" +
-                        if (engine.cooldown > 0.0) " · 重整中 ${engine.cooldown.roundToInt()}s" else "",
-                    fontSize = 10.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis
-                )
-            }
-            Spacer(Modifier.width(8.dp))
-            Text(
-                if (engine.auto) "回到战斗 ›" else "已暂停 · 回战场 ›",
-                fontSize = 11.5.sp, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold
-            )
-        }
-    }
-}
-
 @Composable
 private fun CommunityList(engine: GameEngine, scope: kotlinx.coroutines.CoroutineScope) {
     if (engine.loading && engine.communities.isEmpty()) {
@@ -409,7 +379,8 @@ private fun CommunityList(engine: GameEngine, scope: kotlinx.coroutines.Coroutin
     }
     LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         items(engine.sortedCommunities(), key = { it.name }) { c ->
-            val cleared = engine.communityCleared(c)
+            // 进度按本小区户数夹一下：用户库重导后旧进度超出户数时，别显示「已清 75 / 70 户」
+            val cleared = engine.communityCleared(c).coerceAtMost(c.households)
             val frac = if (c.households > 0) cleared.toDouble() / c.households else 0.0
             Card(shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()
                 .clickable { scope.launch { engine.loadBuildings(c.name) } }) {
@@ -451,7 +422,7 @@ private fun BuildingList(engine: GameEngine, scope: kotlinx.coroutines.Coroutine
     }
     LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         items(engine.buildings, key = { it.name }) { b ->
-            val cleared = engine.buildingCleared(engine.browseComm, b)
+            val cleared = engine.buildingCleared(engine.browseComm, b).coerceAtMost(b.households)
             val frac = if (b.households > 0) cleared.toDouble() / b.households else 0.0
             Card(shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()
                 .clickable { scope.launch { engine.openBuilding(b.name, b.households) } }) {
@@ -551,6 +522,7 @@ private fun FightTab(engine: GameEngine) {
     }
     val room = engine.currentRoom()
     val p = engine.panel()
+    val an = engine.anchor()
 
     Column(Modifier.fillMaxSize()) {
         // 对战卡片：整张卡片就是「补一刀」按钮，点一下打一刀
@@ -583,7 +555,7 @@ private fun FightTab(engine: GameEngine) {
                 val area = room?.area ?: 0.0
                 Text("${mob.kind.iface}（${mob.kind.label}）· 面积 ${if (area > 0.0) String.format("%.0f", area) + "㎡" else "未登记"} · 强度 ${String.format("%.1f", mob.scale)}×",
                     fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text("怪物加成 ×${String.format("%.1f", mob.anchor)}（等级 ×${String.format("%.2f", engine.anchor().levelBoost)} · 战力 ×${String.format("%.2f", engine.anchor().gearAnchor)}）",
+                Text("怪物加成 ×${String.format("%.1f", mob.anchor)}（等级 ×${String.format("%.2f", an.levelBoost)} · 战力 ×${String.format("%.2f", an.gearAnchor)}）",
                     fontSize = 11.sp, color = MaterialTheme.colorScheme.outline)
                 Spacer(Modifier.height(8.dp))
                 val cap = if (engine.mobHpCap > 0.0) engine.mobHpCap else mob.hpMax
@@ -830,7 +802,7 @@ private fun GrowthTab(engine: GameEngine) {
                     v >= 100.0 -> String.format("%.0f", v)
                     else -> String.format("%.1f", v)
                 }
-                Text("Lv$lv → Lv${lv + 1}：基础属性 +10% · 攻 ${num(Stats.baseAtk(lv))} → ${num(Stats.baseAtk(lv + 1))} · 血 ${num(Stats.baseHp(lv))} → ${num(Stats.baseHp(lv + 1))} · 防 ${num(Stats.baseDef(lv))} → ${num(Stats.baseDef(lv + 1))}（不含装备与 Key/威望加成）",
+                Text("Lv$lv → Lv${lv + 1}：基础属性 +35% · 攻 ${num(Stats.baseAtk(lv))} → ${num(Stats.baseAtk(lv + 1))} · 血 ${num(Stats.baseHp(lv))} → ${num(Stats.baseHp(lv + 1))} · 防 ${num(Stats.baseDef(lv))} → ${num(Stats.baseDef(lv + 1))}（不含装备与 Key/威望加成）",
                     fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Spacer(Modifier.height(6.dp))
                 TextButton(onClick = { engine.levelUp() }, modifier = Modifier.heightIn(min = 44.dp)) {
@@ -862,12 +834,12 @@ private fun GrowthTab(engine: GameEngine) {
                 Text("${engine.playerName} · 第 ${engine.save.season} 季 · Lv${engine.save.level} · Key 级别 ${engine.levelLabel} ×${String.format("%.1f", engine.levelMult)}" +
                         if (engine.canPickKeyLevel && engine.activeLevel != engine.licenseLevel) "（所有者自调）" else "",
                     fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text("本季通关 ${engine.save.seasonCleared()} 户 · 累计通关 ${engine.save.totalCleared()} 户 · 击败 ${engine.save.killed} 只 · 最近级别 ${engine.save.bestLabel.ifBlank { "—" }}",
+                Text("本季通关 ${engine.save.seasonCleared()} 户 · 累计通关 ${engine.save.totalCleared()} 户 · 击败 ${engine.save.killed} 只 · 最高级别 ${engine.save.bestLabel.ifBlank { "—" }}",
                     fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Text("装备 ${engine.save.equipped.size}/18 · 背包 ${engine.save.bag.size}/${engine.save.bagCap} · 当前面板 攻 ${p.atk.roundToInt()} / 血 ${p.hp.roundToInt()}",
                     fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 val an = engine.anchor()
-                Text("玩家锚 ×${String.format("%.2f", an.total)}（等级 ×${String.format("%.2f", an.levelBoost)} · 战力 ×${String.format("%.2f", an.gearAnchor)}）：升级让基础属性每级 +10%，怪物每级只 +24% 且封顶 10 倍；装备膨胀按战力锚放大；授权级别与换季威望不计入",
+                Text("玩家锚 ×${String.format("%.2f", an.total)}（等级 ×${String.format("%.2f", an.levelBoost)} · 战力 ×${String.format("%.2f", an.gearAnchor)}）：升级让基础属性每级 +35%，怪物每级只 +24% 且封顶 10 倍；装备膨胀按战力锚放大；授权级别与换季威望不计入",
                     fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Spacer(Modifier.height(6.dp))
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)

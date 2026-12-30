@@ -158,6 +158,17 @@ object MobTable {
 
     /** 终极关卡的怪：只在橙 SS / 金 SS 里抽，与户的缴费状态无关 */
     fun rollBoss(rnd: Random): MobRoll = pick(BOSS, rnd)
+
+    /** 「橙色·史诗++」这类怪物标签 → 强度序（级别倍率 × 变体倍率），越大越强；空串 / 认不出返回 -1 */
+    private val labelRanks: Map<String, Int> by lazy {
+        val m = HashMap<String, Int>()
+        for (t in MobTier.values()) for (v in MobVariant.values()) {
+            m["${t.label}·${t.short}${v.suffix}"] = (t.mult * v.mult * 100.0).roundToInt()
+        }
+        m
+    }
+
+    fun rankOf(label: String): Int = labelRanks[label] ?: -1
 }
 
 /** 装备槽：全身 18 格（含戒指 4 槽、饰品 2 槽） */
@@ -222,8 +233,8 @@ data class Gear(
     /** 强化到下一级的费用 */
     fun upgradeCost(): Double = 60.0 * Math.pow(1.62, level.toDouble())
 
-    /** 粗评分：用于背包满了自动分解最差的一件 */
-    fun score(): Double = atk * 3.0 + hp * 1.0 + def * 2.0 + crit * 30.0 + spd * 20.0
+    /** 粗评分：用于比较两件装备（自动换装 / 背包满了熔最差的一件）——按强化后的实际属性算，强化等级不会被低估 */
+    fun score(): Double = atkNow() * 3.0 + hpNow() * 1.0 + defNow() * 2.0 + critNow() * 30.0 + spdNow() * 20.0
 
     /** 这件装备主要强在哪一项（自动熔炼按属性筛选时用） */
     fun primaryAttr(): Attr {
@@ -263,8 +274,8 @@ object GearFactory {
         "加固", "精制", "老班长", "检修", "退休", "供暖所", "换热站", "抢修", "零下二十度", "热水"
     )
 
-    private fun pool(slot: Slot): List<String> = when (slot) {
-        Slot.MAIN, Slot.OFF -> if (Random.nextBoolean()) WEAPONS + KEY_ORIGINAL + KEY_SELF else KEY_ORIGINAL + KEY_SELF + WEAPONS
+    private fun pool(slot: Slot, rnd: Random): List<String> = when (slot) {
+        Slot.MAIN, Slot.OFF -> if (rnd.nextBoolean()) WEAPONS + KEY_ORIGINAL + KEY_SELF else KEY_ORIGINAL + KEY_SELF + WEAPONS
         Slot.GLOVES -> GLOVE
         Slot.WRIST -> WRIST
         Slot.VEST -> VEST
@@ -365,7 +376,7 @@ object GearFactory {
         val crit = w[3] * (22.0 + 10.0 * q.ordinal)
         val spd = w[4] * (46.0 + 18.0 * q.ordinal)
 
-        val base = pool(slot).random(rnd)
+        val base = pool(slot, rnd).random(rnd)
         val prefix = if (q == Quality.GREEN) "" else PREFIX.random(rnd)
         val setName = if (q == Quality.GREEN) {
             when (variant) {
@@ -421,6 +432,8 @@ data class Mob(
     val boss: Boolean = false
 ) {
     val label: String get() = "${tier.label}·${tier.short}${variant.suffix}"
+    /** 强度序：级别倍率 × 变体倍率（用于记录历史最高级别） */
+    val rank: Int get() = (tier.mult * variant.mult * 100.0).roundToInt()
     fun color(): Long = tier.color
 }
 
@@ -538,8 +551,8 @@ data class Panel(
 
 object Stats {
 
-    /** 每升一级，基础属性在原值上再加这么多（10%） */
-    const val LEVEL_GAIN_RATE = 0.10
+    /** 每升一级，基础属性在原值上再加这么多（35%） */
+    const val LEVEL_GAIN_RATE = 0.35
 
     /** Lv1 裸装基础属性：攻 16 / 血 156 / 防 3 */
     const val BASE_ATK_1 = 16.0
@@ -549,7 +562,7 @@ object Stats {
     /**
      * 等级带来的基础属性（未乘任何加成、未含装备）。
      *
-     * 规则：每升一级，在「现有基础属性」上再加 10%，即 base(L) = base(1) × 1.1^(L-1)。
+     * 规则：每升一级，在「现有基础属性」上再加 35%，即 base(L) = base(1) × 1.35^(L-1)。
      * 这是玩家真正的练级收益：装备、Key 倍率、换季威望都叠加在这之上，不参与这里的复利。
      */
     fun baseAtk(level: Int): Double = BASE_ATK_1 * Math.pow(1.0 + LEVEL_GAIN_RATE, (level - 1).coerceAtLeast(0).toDouble())
@@ -593,7 +606,7 @@ object Stats {
      * 玩家锚定：怪物强度跟着玩家变，等级锚封顶 10 倍、战力锚不封顶。
      *
      * - 等级锚 = 1 + 0.24 × (等级 - 1)，封顶 10.0（约 Lv38 到顶）。这是怪物随玩家等级的涨幅：
-     *   玩家基础属性每级 +10%（见 [baseAtk]），怪物只有 0.24/级且封顶 10 倍，所以练级是实打实的收益，
+     *   玩家基础属性每级 +35%（见 [baseAtk]），怪物只有 0.24/级且封顶 10 倍，所以练级是实打实的收益，
      *   升得越高越轻松；封顶之后高等级继续靠装备与换季变强，怪物不再跟着翻倍。
      * - 战力锚 = (E / E0)^0.25：E 是去掉授权倍率与换季威望后的面板战力，E0 是同级裸装基准
      *   （按新的基础属性曲线算，所以裸装角色恒为 1.0），只用来管「装备带来的膨胀」。

@@ -32,6 +32,8 @@ data class GameSave(
     var battles: Int = 0,
     /** 全局难度档（Difficulty.ordinal）：简单 → 地狱 */
     var difficulty: Int = 0,
+    /** 自动战斗开关：关掉＝整场暂停（跨进程重启也记住） */
+    var autoBattle: Boolean = true,
     /** 自动换图：小地图（楼）清空换下一栋；大地图（小区）清空按难度从低到高换下一小区 */
     var autoSwitch: Boolean = true,
     /** 全部大地图清空后自动升难度 */
@@ -69,12 +71,23 @@ data class GameSave(
     /** 已交季次数 */
     fun seasonsDone(): Int = (season - 1).coerceAtLeast(0)
 
+    /** 把内存里这份存档恢复成全新开局（清空存档时用，免得旧开关 / 旧战位 / 旧筛选又被写回存档） */
+    fun resetToDefaults() {
+        points = 0.0; level = 1; season = 1; prestiges = 0; killed = 0; lastSeen = 0L
+        equipped = HashMap(); bag = ArrayList(); cleared = HashMap()
+        life = 0; seasonClear = 0; bestLabel = ""; battles = 0; difficulty = 0
+        autoBattle = true; autoSwitch = true; autoDifficulty = true; autoSmelt = true
+        smeltQualities = HashSet(listOf("GRAY", "WHITE", "BLUE"))
+        smeltAttrs = HashSet(Attr.values().map { it.name })
+        bagUp = 0; lastComm = ""; lastBld = ""; keyLevelCode = ""
+    }
+
     fun toJson(): String = JSONObject().apply {
         put("points", points); put("level", level); put("season", season)
         put("prestiges", prestiges); put("killed", killed); put("lastSeen", lastSeen)
         put("life", life); put("sc", seasonClear)
         put("best", bestLabel); put("battles", battles)
-        put("diff", difficulty); put("autoSwitch", autoSwitch); put("autoDiff", autoDifficulty)
+        put("diff", difficulty); put("autoB", autoBattle); put("autoSwitch", autoSwitch); put("autoDiff", autoDifficulty)
         put("autoSmelt", autoSmelt); put("bagUp", bagUp)
         put("lc", lastComm); put("lb", lastBld)
         put("kl", keyLevelCode)
@@ -129,6 +142,7 @@ data class GameSave(
                     bestLabel = o.optString("best"),
                     battles = o.optInt("battles", 0),
                     difficulty = o.optInt("diff", 0),
+                    autoBattle = o.optBoolean("autoB", true),
                     autoSwitch = o.optBoolean("autoSwitch", true),
                     autoDifficulty = o.optBoolean("autoDiff", true),
                     autoSmelt = o.optBoolean("autoSmelt", true),
@@ -137,13 +151,14 @@ data class GameSave(
                     lastBld = o.optString("lb"),
                     keyLevelCode = o.optString("kl")
                 )
-                o.optString("smeltQ").takeIf { it.isNotBlank() }?.let { raw ->
+                // 旧存档没有这两个键 → 保留默认勾选；有键但值为空 = 用户把这一边全取消了，要如实读回空集合
+                if (o.has("smeltQ")) {
                     s.smeltQualities.clear()
-                    raw.split(",").filter { it.isNotBlank() }.forEach { s.smeltQualities.add(it.trim()) }
+                    o.optString("smeltQ").split(",").map { it.trim() }.filter { it.isNotEmpty() }.forEach { s.smeltQualities.add(it) }
                 }
-                o.optString("smeltA").takeIf { it.isNotBlank() }?.let { raw ->
+                if (o.has("smeltA")) {
                     s.smeltAttrs.clear()
-                    raw.split(",").filter { it.isNotBlank() }.forEach { s.smeltAttrs.add(it.trim()) }
+                    o.optString("smeltA").split(",").map { it.trim() }.filter { it.isNotEmpty() }.forEach { s.smeltAttrs.add(it) }
                 }
                 o.optJSONObject("equipped")?.let { eq ->
                     for (k in eq.keys()) {

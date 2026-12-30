@@ -41,7 +41,7 @@ data class CommStatRow(
     @ColumnInfo(name = "b") val b: Int = 0,
     /** 本季已缴费（用暖）户数：供暖大冒险的小区难度要按用暖率加权（面积金额都为 0 的不算用暖） */
     @ColumnInfo(name = "w") val w: Int = 0,
-    /** 禁止缴费户数：每户让该小区的怪物难度额外 +2.0× */
+    /** 禁止缴费户数：每户让该小区的怪物难度额外 +3.5× */
     @ColumnInfo(name = "b10") val b10: Int = 0,
     /** 这个小区里有没有「终极关卡」（有效面积 > 1000㎡ 的户）：1 有 / 0 没有 */
     @ColumnInfo(name = "bg") val bg: Int = 0

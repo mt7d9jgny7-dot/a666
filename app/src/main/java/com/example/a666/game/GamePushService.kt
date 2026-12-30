@@ -52,6 +52,9 @@ class GamePushService : Service() {
                     }
             }.getOrNull()
         }
+        // 进程被系统回收后 START_STICKY 把服务拉起来时，引擎单例和心跳可能还没建：
+        // 这里补拿一次单例，让自动战斗在用户没打开 App 的情况下也能接着跑（引擎已存在时是空操作）
+        runCatching { GameEngine.get(applicationContext) }
         return START_STICKY
     }
 

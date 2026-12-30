@@ -42,16 +42,16 @@ class PlayerAnchorTest {
     }
 
     @Test
-    fun baseStatsCompoundTenPercentPerLevel() {
-        // 每级在现有基础属性上加 10%，即 base(L) = base(1) × 1.1^(L-1)
+    fun baseStatsCompoundThirtyFivePercentPerLevel() {
+        // 每级在现有基础属性上加 35%，即 base(L) = base(1) × 1.35^(L-1)
         assertEquals(16.0, Stats.baseAtk(1), 1e-9)
         assertEquals(156.0, Stats.baseHp(1), 1e-9)
         assertEquals(3.0, Stats.baseDef(1), 1e-9)
-        assertEquals(17.6, Stats.baseAtk(2), 1e-9)
-        assertEquals(171.6, Stats.baseHp(2), 1e-9)
-        assertEquals(3.3, Stats.baseDef(2), 1e-9)
-        assertEquals(16.0 * Math.pow(1.1, 20.0), Stats.baseAtk(21), 1e-9)
-        assertEquals(16.0 * Math.pow(1.1, 99.0), Stats.baseAtk(100), 1e-6)
+        assertEquals(21.6, Stats.baseAtk(2), 1e-9)
+        assertEquals(210.6, Stats.baseHp(2), 1e-9)
+        assertEquals(4.05, Stats.baseDef(2), 1e-9)
+        assertEquals(16.0 * Math.pow(1.35, 20.0), Stats.baseAtk(21), 1e-9)
+        assertEquals(16.0 * Math.pow(1.35, 99.0), Stats.baseAtk(100), 1e3)
     }
 
     @Test
@@ -68,9 +68,10 @@ class PlayerAnchorTest {
         // 实测样本：Lv21 + 所有者 ×5，攻 160284 / 血 1222907 / 防 69355
         val p = Panel(160284.0, 1222907.0, 69355.0, 31.1, 1.17, 0.0)
         val a = Stats.anchor(p, level = 21, prestiges = 0, keyMult = 5.0)
-        // 同级裸装基准换成新基础属性（Lv21 攻 107.6 / 血 1049.5 / 防 20.2）→ 战力比 R ≈ 293 → R^0.25 ≈ 4.14
-        assertEquals(4.14, a.gearAnchor, 0.05)
-        assertEquals(5.8 * 4.14, a.total, 0.4)
+        // 同级裸装基准按每级 +35% 的基础属性曲线（Lv21 攻 6468 / 血 63067 / 防 1213）；
+        // 面板去掉所有者 ×5 后战力 101779.6 vs 基准 20900.9 → 战力比 R ≈ 4.87 → R^0.25 ≈ 1.49
+        assertEquals(1.49, a.gearAnchor, 0.03)
+        assertEquals(5.8 * 1.49, a.total, 0.3)
     }
 
     @Test
