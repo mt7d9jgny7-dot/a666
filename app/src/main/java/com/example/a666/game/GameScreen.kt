@@ -414,13 +414,18 @@ private fun CommunityList(engine: GameEngine, scope: kotlinx.coroutines.Coroutin
                         Text("难度 ${String.format("%.1f", c.coef)}×",
                             fontSize = 11.sp, color = MaterialTheme.colorScheme.outline)
                     }
-                    Text("${c.buildings} 栋楼 · ${c.households} 户 · 已清 $cleared 户",
+                    Text("${c.buildings} 栋楼 · ${c.households} 户 · 已清 $cleared 户 · 用暖 ${String.format("%.1f", c.warmRate * 100)}%",
                         fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text(
-                        "用暖率 ${String.format("%.1f", c.warmRate * 100)}% · 户数 ${String.format("%.1f", Combat.sizeCoef(c.households))}× × 用暖率 ${String.format("%.1f", Combat.warmCoef(c.warmRate))}×" +
-                            if (c.blocked > 0) " + 禁缴户 ${c.blocked} × ${String.format("%.1f", Combat.blockedCoef(c.blocked))}×" else "",
-                        fontSize = 10.sp, color = MaterialTheme.colorScheme.outline
-                    )
+                    Row(Modifier.fillMaxWidth()) {
+                        Text(
+                            "难度 ${String.format("%.1f", c.coef)}× = 户数 ${String.format("%.1f", Combat.sizeCoef(c.households))} × 用暖 ${String.format("%.1f", Combat.warmCoef(c.warmRate))}",
+                            fontSize = 10.sp, color = MaterialTheme.colorScheme.outline
+                        )
+                        if (c.blocked > 0) Text(
+                            " + 禁缴 ${String.format("%.1f", Combat.blockedCoef(c.blocked))}",
+                            fontSize = 10.sp, color = MaterialTheme.colorScheme.error
+                        )
+                    }
                     Spacer(Modifier.height(5.dp))
                     MiniBar(frac, MaterialTheme.colorScheme.primary)
                 }

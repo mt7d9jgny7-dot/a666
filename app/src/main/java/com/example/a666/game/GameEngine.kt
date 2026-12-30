@@ -394,7 +394,7 @@ class GameEngine private constructor(private val ctx: Context) {
     }
 
     private fun drop(m: Mob) {
-        val g = GearFactory.make(m.kind, m.tier, m.variant, m.scale, rnd)
+        val g = GearFactory.make(m.kind, m.tier, m.variant, m.scale, rnd, diff)
         addLog("掉落【${g.quality.label}】${g.name}")
         val old = save.equipped[g.slot.name]
         if (old == null || g.score() > old.score()) {

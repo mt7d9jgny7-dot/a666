@@ -43,6 +43,18 @@ enum class Difficulty(val label: String, val mult: Double) {
     NIGHTMARE("噩梦", 5.0),
     HELL("地狱", 10.0);
 
+    /**
+     * 装备属性随全局难度小幅抬升：简单 1.00 / 标准 1.16 / 一般 1.32 / 困难 1.48 / 噩梦 1.64 / 地狱 1.80。
+     * 只做温和加成，装备的主要量级仍由所在小区的难度决定。
+     */
+    val gearStat: Double get() = 1.0 + 0.16 * ordinal
+
+    /**
+     * 极品（史诗 / 传奇 / 套装）权重随全局难度小幅抬升：简单 0.85 → 地狱 1.35。
+     * 简单难度下明显更难出极品，地狱难度下略微回补。
+     */
+    val rareBoost: Double get() = 0.85 + 0.10 * ordinal
+
     fun next(): Difficulty? = values().getOrNull(ordinal + 1)
 
     companion object {
@@ -273,26 +285,35 @@ object GearFactory {
         Slot.TRINKET1, Slot.TRINKET2 -> doubleArrayOf(0.20, 0.45, 0.10, 0.030, 0.010)
     }
 
-    /** 品质权重随怪物级别抬档 */
-    fun qualityRoll(kind: MobKind, tier: MobTier, variant: MobVariant, rnd: Random): Quality {
+    /**
+     * 品质权重随怪物级别抬档；[rare] 是全局难度带来的极品权重系数（见 [Difficulty.rareBoost]）。
+     * 史诗 / 传奇 / 套装这类极品整体压低，避免前期就把面板堆爆。
+     */
+    fun qualityRoll(kind: MobKind, tier: MobTier, variant: MobVariant, rnd: Random, rare: Double = 1.0): Quality {
         val w = ArrayList<Pair<Quality, Double>>()
         fun add(q: Quality, v: Double) = w.add(q to v)
         when (tier) {
-            MobTier.GRAY -> { add(Quality.GRAY, 72.0); add(Quality.WHITE, 28.0) }
-            MobTier.WHITE -> { add(Quality.WHITE, 62.0); add(Quality.BLUE, 30.0); add(Quality.GRAY, 8.0) }
-            MobTier.BLUE -> { add(Quality.BLUE, 55.0); add(Quality.WHITE, 20.0); add(Quality.PURPLE, 25.0) }
-            MobTier.PURPLE -> { add(Quality.PURPLE, 52.0); add(Quality.BLUE, 22.0); add(Quality.ORANGE, 22.0); add(Quality.GREEN, 4.0) }
-            MobTier.ORANGE -> { add(Quality.ORANGE, 50.0); add(Quality.PURPLE, 20.0); add(Quality.GOLD, 22.0); add(Quality.GREEN, 8.0) }
-            MobTier.GOLD -> { add(Quality.GOLD, 45.0); add(Quality.ORANGE, 25.0); add(Quality.GREEN, 30.0) }
+            MobTier.GRAY -> { add(Quality.GRAY, 75.0); add(Quality.WHITE, 25.0) }
+            MobTier.WHITE -> { add(Quality.WHITE, 64.0); add(Quality.BLUE, 28.0); add(Quality.GRAY, 8.0) }
+            MobTier.BLUE -> { add(Quality.BLUE, 58.0); add(Quality.WHITE, 20.0); add(Quality.PURPLE, 22.0) }
+            MobTier.PURPLE -> { add(Quality.PURPLE, 55.0); add(Quality.BLUE, 24.0); add(Quality.ORANGE, 15.0); add(Quality.GREEN, 2.5) }
+            MobTier.ORANGE -> { add(Quality.ORANGE, 52.0); add(Quality.PURPLE, 24.0); add(Quality.GOLD, 14.0); add(Quality.GREEN, 4.0) }
+            MobTier.GOLD -> { add(Quality.GOLD, 40.0); add(Quality.ORANGE, 32.0); add(Quality.GREEN, 18.0) }
         }
-        // 变体越高越容易出套装绿
+        // 极品（史诗/传奇/套装）权重按全局难度小幅调整：难的时候略容易出，简单难度更稀有
+        val rareTargets = setOf(Quality.ORANGE, Quality.GOLD, Quality.GREEN)
+        for (i in w.indices) {
+            val (q, v) = w[i]
+            if (q in rareTargets) w[i] = q to v * rare
+        }
+        // 变体越高越容易出套装绿（倍率同样随难度走）
         val bump = when (variant) {
             MobVariant.NORMAL -> 0.0
-            MobVariant.PLUS -> 3.0
-            MobVariant.PLUS2 -> 8.0
-            MobVariant.BOSS -> 16.0
-            MobVariant.ANCIENT -> 30.0
-        }
+            MobVariant.PLUS -> 2.0
+            MobVariant.PLUS2 -> 5.0
+            MobVariant.BOSS -> 9.0
+            MobVariant.ANCIENT -> 16.0
+        } * rare
         val green = w.firstOrNull { it.first == Quality.GREEN }
         if (green != null) {
             val idx = w.indexOf(green)
@@ -306,24 +327,29 @@ object GearFactory {
         return w.last().first
     }
 
-    /** 生成一件装备；[scale] = 怪物强度（级别×变体×小区系数），决定属性量级 */
+    /**
+     * 生成一件装备；[scale] = 怪物强度（级别×变体×小区系数×全局难度），决定属性量级。
+     * 属性对 scale 做幂次压缩（0.70 次方），并把全局难度单列成温和系数 [Difficulty.gearStat]，
+     * 避免「高品级×高变体」把装备属性指数级拉爆。
+     */
     fun make(
         kind: MobKind,
         tier: MobTier,
         variant: MobVariant,
         scale: Double,
-        rnd: Random
+        rnd: Random,
+        diff: Difficulty = Difficulty.EASY
     ): Gear {
         val slot = Slot.values()[rnd.nextInt(Slot.values().size)]
-        val q = qualityRoll(kind, tier, variant, rnd)
+        val q = qualityRoll(kind, tier, variant, rnd, diff.rareBoost)
         val w = weights(slot)
 
-        // 基础强度：随怪物强度线性抬升，再乘品质倍率。
-        // 数值按「同一 scale 的怪物」为标尺给，保证装备与怪物同比例成长，不会越滚越离谱。
-        val str = (6.0 + 2.6 * scale) * q.mult / 2.5
+        // 基础强度：怪物强度的压缩幂次，再乘品质倍率与全局难度系数
+        val pow = Math.pow(scale.coerceAtLeast(1.0), 0.70)
+        val str = (5.0 + 2.2 * pow) * q.mult / 2.5 * diff.gearStat
         val atk = (str * w[0]).roundToInt()
-        val hp = (str * 3.0 * w[1]).roundToInt()
-        val def = (str * 0.55 * w[2]).roundToInt()
+        val hp = (str * 2.5 * w[1]).roundToInt()
+        val def = (str * 0.50 * w[2]).roundToInt()
         val crit = w[3] * (22.0 + 10.0 * q.ordinal)
         val spd = w[4] * (46.0 + 18.0 * q.ordinal)
 
@@ -417,21 +443,21 @@ object Combat {
         }
     }
 
-    /** 户数系数：户数越多越难（1.0 ~ 3.6） */
+    /** 户数系数：20 户及以下恒为 1.0，超过 20 户后每翻一倍 +0.395 */
     fun sizeCoef(households: Int): Double {
         val h = max(20, households)
-        return 1.0 + (log2(h.toDouble() / 120.0).coerceAtLeast(0.0)) * 0.45
+        return 1.0 + log2(h.toDouble() / 20.0).coerceAtLeast(0.0) * 0.395
     }
 
-    /** 用暖率系数：用暖率越低越难（100% → 1.0，每降 10% +1.0，60% → 5.0，0% → 11.0） */
-    fun warmCoef(warmRate: Double): Double = 1.0 + (1.0 - warmRate.coerceIn(0.0, 1.0)) * 10.0
+    /** 用暖率系数：100% → 1.0，用暖率每降 1 个百分点 +0.5（60% → 21.0，0% → 51.0） */
+    fun warmCoef(warmRate: Double): Double = 1.0 + (1.0 - warmRate.coerceIn(0.0, 1.0)) * 100.0 * 0.5
 
-    /** 禁止缴费户加权：每有 1 户禁缴户，小区难度再 +2.0× */
-    fun blockedCoef(blocked: Int): Double = blocked.coerceAtLeast(0) * 2.0
+    /** 禁止缴费户加权：每有 1 户禁缴户，小区难度再 +3.5× */
+    fun blockedCoef(blocked: Int): Double = blocked.coerceAtLeast(0) * 3.5
 
     /**
      * 小区难度 = 户数系数 × 用暖率系数 + 禁缴户加权。
-     * 例：2078 户（户数 2.9）× 用暖率 60%（5.0）+ 2 户禁缴（4.0）≈ 18.5×。
+     * 例：1117 户（户数 3.3）× 用暖率 34.9%（33.6）+ 9 户禁缴（31.5）≈ 142×。
      */
     fun communityCoef(households: Int, warmRate: Double = 1.0, blocked: Int = 0): Double =
         sizeCoef(households) * warmCoef(warmRate) + blockedCoef(blocked)
