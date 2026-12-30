@@ -129,6 +129,31 @@ class GameEngine private constructor(private val ctx: Context) {
     val levelMult: Double get() = activeLevel.statMultiplier()
     val levelLabel: String get() = activeLevel.label
 
+    // ─── 全局加速 ─────────────────────────────────────────────────────
+    /** 当前生效级别允许的最高加速倍率（基础 3× / 标准 5× / 专业 7× / 内测 9× / 开发者 11× / 所有者 13×） */
+    val maxSpeed: Int get() = activeLevel.maxSpeed()
+
+    /** 本级可选的倍率清单：界面只渲染这一段，更高档位不出现 */
+    val speedChoices: List<Int> get() = activeLevel.speeds()
+
+    /**
+     * 实际生效的加速倍率：存档值夹到本级上限。
+     * 换 Key 或所有者自调级别降到低档时，存档里超上限的旧值读出来就自动回落，不用等玩家手动改。
+     */
+    val speed: Int get() = activeLevel.clampSpeed(save.speed)
+
+    /**
+     * 设全局加速：1 = 原速。只压缩时间流速——战斗节奏、挂机收益、离线结算按同一倍率放大，
+     * 怪物攻/血、装备属性、掉落概率、难度系数一个都不动。
+     */
+    fun setSpeed(n: Int) {
+        val v = activeLevel.clampSpeed(n)
+        if (v == save.speed) return
+        save.speed = v
+        persist()
+        addLog(if (v == 1) "全局加速关闭，回到 1× 原速" else "全局加速 ×$v（只压缩时间，不额外加属性）")
+    }
+
     /** 所有者可切换的六档（基础 → 所有者），按倍率从小到大 */
     val keyLevelChoices: List<LicenseLevel> get() = LicenseLevel.entries
 
@@ -143,6 +168,8 @@ class GameEngine private constructor(private val ctx: Context) {
         val ratio = if (oldHp > 0.0) (playerHp / oldHp).coerceIn(0.0, 1.0) else 1.0
         // 选回「所有者」= 清掉自选，恢复跟随授权级别
         save.keyLevelCode = if (lv == LicenseLevel.OWNER) "" else lv.code
+        // 加速上限跟着「当前生效级别」走：自调到低档时，存档里超上限的倍率当场上限回落
+        save.speed = activeLevel.clampSpeed(save.speed)
         invalidatePanel()
         val newHp = panel().hp
         playerHp = (ratio * newHp).coerceIn(1.0, newHp)
@@ -210,16 +237,18 @@ class GameEngine private constructor(private val ctx: Context) {
                 // 战斗只按最多 10 秒推进，不假装一口气打了几百户
                 val dt = gap.coerceAtMost(10.0)
                 if (gap > 10.0) runCatching { catchUpIdle(gap - dt) }
-                runCatching { tick(dt); autoAdvance() }
+                // 全局加速：把这一帧的时间流速整体放大，攻击/怪物出手/冷却/挂机全部同速推进
+                val sp = speed
+                runCatching { tick(dt * sp); autoAdvance() }
                 if (now - lastSave > 15_000) { lastSave = now; runCatching { persist() } }
             }
         }
     }
 
-    /** 心跳缺席的那段时间：按离线挂机的六折收益补值班点，并记一条提示 */
+    /** 心跳缺席的那段时间：按离线挂机的六折收益补值班点，并记一条提示（加速也乘在这一段上） */
     private fun catchUpIdle(seconds: Double) {
         if (seconds <= 0.0) return
-        val gain = idleRate() * seconds * 0.6
+        val gain = idleRate() * seconds * 0.6 * speed
         if (gain <= 0.0) return
         save.points += gain
         offlineNote = "后台停了 ${fmt(seconds)} 秒，按挂机 +${fmt(gain)} 值班点补上"
@@ -470,10 +499,10 @@ class GameEngine private constructor(private val ctx: Context) {
         if (pendingRestart) { bump(); return }
         if (mob == null) { bump(); return }
 
-        // 一帧 dt 里可能有多刀 / 怪物多次出手（心跳被冻过后 dt 最大 10s）：
-        // 按「下一刀 / 下一掌」的事件时间逐段推进，帧再大也不会吞掉攻击次数
+        // 一帧 dt 里可能有多刀 / 怪物多次出手（心跳被冻过后 dt 最大 10s，开了加速再乘倍率）：
+        // 按「下一刀 / 下一掌」的事件时间逐段推进，帧再大也不会吞掉攻击次数；上限随倍率放宽
         var guard = 0
-        while (remain > 1e-9 && guard++ < 240) {
+        while (remain > 1e-9 && guard++ < 240 * speed) {
             val m = mob ?: break
             val step = min(remain, min(atkTimer.coerceAtLeast(0.0), mobTimer.coerceAtLeast(0.0)))
             if (step > 0.0) {
@@ -883,10 +912,12 @@ class GameEngine private constructor(private val ctx: Context) {
         val gap = now - last
         if (gap < 60_000L) return
         val hours = min(gap / 3_600_000.0, 8.0)
-        val gain = idleRate() * hours * 3600.0 * 0.6
+        // 离线结算也按满倍率放大（用户口径：离线也乘满 N，不做 min(N,5) 之类的折半）
+        val gain = idleRate() * hours * 3600.0 * 0.6 * speed
         if (gain <= 0.0) return
         save.points += gain
-        offlineNote = "离线 ${String.format("%.1f", hours)} 小时，换热站值守收益 +${fmt(gain)} 值班点"
+        val spTxt = if (speed > 1) "（×${speed} 加速）" else ""
+        offlineNote = "离线 ${String.format("%.1f", hours)} 小时$spTxt，换热站值守收益 +${fmt(gain)} 值班点"
     }
 
     fun addLog(line: String) {

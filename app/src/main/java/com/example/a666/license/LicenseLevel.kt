@@ -35,6 +35,19 @@ enum class LicenseLevel(val code: String, val label: String, val rank: Int) {
         OWNER -> 5.0
     }
 
+    /**
+     * 《供暖大冒险》全局加速的最高倍率：每升一级多放两档
+     * （基础 3× / 标准 5× / 专业 7× / 内测 9× / 开发者 11× / 所有者 13×）。
+     * 加速只压缩时间流速（战斗、挂机、离线结算同速放大），不放攻/血/防。
+     */
+    fun maxSpeed(): Int = 1 + 2 * (rank + 1)
+
+    /** 本级可选的加速倍率：1..maxSpeed；更高档位根本不出现在界面上 */
+    fun speeds(): List<Int> = (1..maxSpeed()).toList()
+
+    /** 把任意倍率夹进本级区间：换 Key / 自调级别降到低档时，存档里的旧值按这里回落 */
+    fun clampSpeed(n: Int): Int = n.coerceIn(1, maxSpeed())
+
     companion object {
         fun of(code: String?): LicenseLevel? =
             entries.firstOrNull { it.code == code }

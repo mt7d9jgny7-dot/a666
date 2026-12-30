@@ -46,6 +46,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -184,6 +185,7 @@ private fun StatusBar(engine: GameEngine) {
             }
             Text(
                 "全局难度 ${engine.diff.label} ×${String.format("%.1f", engine.diff.mult)}" +
+                    " · 加速 ${engine.speed}×" +
                     " · 自动换图${if (engine.save.autoSwitch) "开" else "关"}" +
                     " · 自动熔炼${if (engine.save.autoSmelt) "开" else "关"}" +
                     " · 自动升难度${if (engine.save.autoDifficulty) "开" else "关"}",
@@ -256,37 +258,59 @@ private fun MiniBar(fraction: Double, color: Color) {
 
 // ─── 小控件 ───────────────────────────────────────────────────────
 
-/** 可点的小胶囊：统一宽高（4 列等分、高 34dp），选中淡色底 + 同色描边；浅色品级（白/加强）文字改深色 */
+/**
+ * 可点的小胶囊：统一宽高（4 列等分、高 34dp）。
+ * 选中＝更实的底色 + 同色描边 + 加粗 + 前置「✓」，光靠颜色不灵也能看出勾没勾。
+ * 近白色的品级（加强 #E8EAED）选中时改用中性冷灰底 + 深灰描边，否则和未选态撞脸
+ * （淡色底叠白卡片约等于白，用户分不出「加强」到底选没选）。
+ */
 @Composable
 private fun Chip(text: String, on: Boolean, tint: Color? = null, onClick: () -> Unit) {
     val base = tint ?: MaterialTheme.colorScheme.primary
-    val label = if (on) (if (base.luminance() > 0.62f) MaterialTheme.colorScheme.onSurface else base)
-    else MaterialTheme.colorScheme.onSurfaceVariant
+    val pale = base.luminance() > 0.62f
+    val fill = when {
+        !on -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+        pale -> Color(0xFFD5DDE7)
+        else -> base.copy(alpha = 0.26f)
+    }
+    val stroke = when {
+        !on -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.70f)
+        pale -> Color(0xFF6C7A8A)
+        else -> base.copy(alpha = 0.85f)
+    }
+    val label = when {
+        !on -> MaterialTheme.colorScheme.onSurfaceVariant
+        pale -> Color(0xFF16202B)
+        else -> lerp(base, Color(0xFF0B1016), 0.35f)
+    }
     Box(
         Modifier
             .fillMaxWidth()
             .height(34.dp)
-            .background(
-                if (on) base.copy(alpha = 0.20f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.60f),
-                RoundedCornerShape(10.dp)
-            )
+            .background(fill, RoundedCornerShape(10.dp))
             .border(
-                width = 1.dp,
-                color = if (on) base.copy(alpha = 0.60f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.75f),
+                width = if (on) 1.5.dp else 1.dp,
+                color = stroke,
                 shape = RoundedCornerShape(10.dp)
             )
             .clickable { onClick() },
         contentAlignment = Alignment.Center
     ) {
-        Text(
-            text, fontSize = 12.sp,
-            color = label,
-            fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
-            maxLines = 1, softWrap = false,
-            overflow = TextOverflow.Ellipsis,
-            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
             modifier = Modifier.padding(horizontal = 4.dp)
-        )
+        ) {
+            if (on) Text("✓", fontSize = 10.sp, color = label, fontWeight = FontWeight.Bold)
+            Text(
+                text, fontSize = 12.sp,
+                color = label,
+                fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
+                maxLines = 1, softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center
+            )
+        }
     }
 }
 
@@ -790,6 +814,8 @@ private fun smeltSummary(save: GameSave): String {
 
 @Composable
 private fun GrowthTab(engine: GameEngine) {
+    var speedDialog by remember { mutableStateOf(false) }
+    if (speedDialog) SpeedDialog(engine) { speedDialog = false }
     Column(Modifier.verticalScroll(rememberScrollState())) {
         val p = engine.panel()
         val cost = Stats.levelCost(engine.save.level)
@@ -900,6 +926,24 @@ private fun GrowthTab(engine: GameEngine) {
             }
         }
         Spacer(Modifier.height(8.dp))
+        Card(shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth().clickable { speedDialog = true }) {
+            Column(Modifier.padding(12.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("全局加速", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            "当前 ${engine.speed}× · ${engine.levelLabel}级可用 " +
+                                engine.speedChoices.joinToString(" / ") { "${it}×" },
+                            fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Text("设置 ›", fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
+                }
+                Text("只压缩时间流速：战斗节奏、挂机收益、离线结算按同一倍率放大；不加攻/血/防，不改掉落与难度系数",
+                    fontSize = 10.sp, color = MaterialTheme.colorScheme.outline)
+            }
+        }
+        Spacer(Modifier.height(8.dp))
         Card(shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.padding(12.dp)) {
                 Text("说明", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
@@ -907,7 +951,8 @@ private fun GrowthTab(engine: GameEngine) {
                     "灰色/白色只有普通级；蓝色/紫色多一档「+」；橙色/金色有「+ / ++ / S / SS」四档，属性逐级翻倍。\n" +
                         "用暖户多为低级别；未用暖户从稀有起；上年用今年未用是高阶怪；禁止缴费户全是 SS，最难也最肥。\n" +
                         "自动熔炼按品级 + 主属性筛背包；自动换图先在小区内换楼，小区清空后按难度从低到高换下一个小区。\n" +
-                        "挂机收益随击败数增长，离线最多结算 8 小时、按 6 折。",
+                        "挂机收益随击败数增长，离线最多结算 8 小时、按 6 折。\n" +
+                        "全局加速只压缩时间流速（1× 到当前级别上限），挂机与离线结算同速放大，属性一点不加。",
                     fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Spacer(Modifier.height(6.dp))
@@ -915,5 +960,35 @@ private fun GrowthTab(engine: GameEngine) {
             }
         }
         Spacer(Modifier.height(12.dp))
+    }
+}
+
+/** 全局加速弹窗：只列「当前生效级别」可用的倍率（更高档位不出现），单选 */
+@Composable
+private fun SpeedDialog(engine: GameEngine, onClose: () -> Unit) {
+    Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Card(shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth(0.94f)) {
+            Column(Modifier.padding(16.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("全局加速", fontSize = 15.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                    TextButton(onClick = onClose) { Text("完成", fontSize = 12.sp) }
+                }
+                Text(
+                    "${engine.levelLabel}级可用 ${engine.speedChoices.size} 档（1× 到 ${engine.maxSpeed}×）；" +
+                        "只压缩时间流速，战斗节奏、挂机收益、离线结算同速放大，不加属性、不改掉落与难度",
+                    fontSize = 10.5.sp, color = MaterialTheme.colorScheme.outline
+                )
+                Spacer(Modifier.height(8.dp))
+                ChipGrid(engine.speedChoices.map { Triple("${it}×", it == engine.speed, null) }) { i ->
+                    engine.setSpeed(engine.speedChoices[i])
+                }
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    if (engine.speed == 1) "当前 1×：原速。倍率越高，同一段时间里推进的战斗与挂机越多，耗电也越高。"
+                    else "当前 ${engine.speed}×：1 分钟走 ${engine.speed} 分钟的进度；离线结算也按 ${engine.speed}× 放大（时长仍封顶 8 小时）。",
+                    fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
     }
 }

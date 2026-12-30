@@ -40,6 +40,8 @@ data class GameSave(
     var autoDifficulty: Boolean = true,
     /** 自动熔炼开关 */
     var autoSmelt: Boolean = true,
+    /** 全局加速倍率（1 = 原速）：只压缩时间流速，上限由当前生效的 Key 级别决定 */
+    var speed: Int = 1,
     /** 参与自动熔炼的品级（Quality.name） */
     var smeltQualities: MutableSet<String> = HashSet(listOf("GRAY", "WHITE", "BLUE")),
     /** 参与自动熔炼的属性（Attr.name） */
@@ -79,7 +81,7 @@ data class GameSave(
         autoBattle = true; autoSwitch = true; autoDifficulty = true; autoSmelt = true
         smeltQualities = HashSet(listOf("GRAY", "WHITE", "BLUE"))
         smeltAttrs = HashSet(Attr.values().map { it.name })
-        bagUp = 0; lastComm = ""; lastBld = ""; keyLevelCode = ""
+        bagUp = 0; lastComm = ""; lastBld = ""; keyLevelCode = ""; speed = 1
     }
 
     fun toJson(): String = JSONObject().apply {
@@ -88,7 +90,7 @@ data class GameSave(
         put("life", life); put("sc", seasonClear)
         put("best", bestLabel); put("battles", battles)
         put("diff", difficulty); put("autoB", autoBattle); put("autoSwitch", autoSwitch); put("autoDiff", autoDifficulty)
-        put("autoSmelt", autoSmelt); put("bagUp", bagUp)
+        put("autoSmelt", autoSmelt); put("bagUp", bagUp); put("speed", speed)
         put("lc", lastComm); put("lb", lastBld)
         put("kl", keyLevelCode)
         put("smeltQ", smeltQualities.joinToString(","))
@@ -146,6 +148,7 @@ data class GameSave(
                     autoSwitch = o.optBoolean("autoSwitch", true),
                     autoDifficulty = o.optBoolean("autoDiff", true),
                     autoSmelt = o.optBoolean("autoSmelt", true),
+                    speed = o.optInt("speed", 1),
                     bagUp = o.optInt("bagUp", 0),
                     lastComm = o.optString("lc"),
                     lastBld = o.optString("lb"),
