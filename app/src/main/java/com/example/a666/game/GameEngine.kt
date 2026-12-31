@@ -25,41 +25,52 @@ data class CommunityInfo(
     val warm: Int = 0,
     val blocked: Int = 0,
     /** 这个小区里有没有终极关卡（户面积 > 1000㎡）：有的话那个关卡排在该小区最后 */
-    val boss: Boolean = false
+    val boss: Boolean = false,
+    /** 内置新手村：不读用户库、固定排最上，不参与升档、不进自动换图轮转（区难度看 [BuildingInfo.zone]） */
+    val newbie: Boolean = false
 ) {
-    /** 用暖率 0~1；没有户数据时按 100% 处理，不额外加惩罚 */
-    val warmRate: Double get() = if (households > 0) (warm.toDouble() / households).coerceIn(0.0, 1.0) else 1.0
+    /** 用暖率 0~1；没有户数据时按 100% 处理，不额外加惩罚（新手村按 100%） */
+    val warmRate: Double get() = if (newbie) 1.0 else if (households > 0) (warm.toDouble() / households).coerceIn(0.0, 1.0) else 1.0
 
-    /** 小区难度：户数系数 × 用暖率系数，再加每户禁缴户 +3.5× */
-    val coef: Double get() = Combat.communityCoef(households, warmRate, blocked)
+    /** 小区难度：户数系数 × 用暖率系数，再加每户禁缴户 +3.5×（新手村按 ×1 起算，实际每区单独按 [BuildingInfo.zoneCoef]） */
+    val coef: Double get() = if (newbie) 1.0 else Combat.communityCoef(households, warmRate, blocked)
 
     /** 整个小区只有这一个关卡，而且它就是终极关卡 → 这个大地图排到所有大地图的最后面 */
     val bossOnly: Boolean get() = boss && households <= 1
 }
 
-/** 小地图一项：一栋楼（boss = 这栋楼里有终极关卡，排在小区里最后开打） */
-data class BuildingInfo(val name: String, val households: Int, val boss: Boolean = false)
+/** 小地图一项：一栋楼（boss = 这栋楼里有终极关卡，排在小区里最后开打；zone = 新手村区号 1..10，普通楼为 0） */
+data class BuildingInfo(val name: String, val households: Int, val boss: Boolean = false, val zone: Int = 0) {
+    /** 新手村每区的难度：1区 ×1 … 10区 ×10；普通楼 0 */
+    val zoneCoef: Double get() = if (zone > 0) NewbieVillage.zoneCoef(zone) else 0.0
+}
 
-/** 只读的数据源：地图与怪物全部从本机用户库现算，不写库 */
+/** 只读的数据源：地图与怪物全部从本机用户库现算，不写库；新手村是内置的，不依赖用户库 */
 class GameRepo(ctx: Context) {
     private val dao = AppDatabase.get(ctx).userInfoDao()
 
-    suspend fun communities(): List<CommunityInfo> =
-        dao.commStatsRaw()
+    suspend fun communities(): List<CommunityInfo> {
+        val real = dao.commStatsRaw()
             .map { CommunityInfo(Sec.dec(it.name), it.n, it.b, it.w, it.b10, it.bg != 0) }
             .filter { it.name.isNotBlank() }
             .sortedBy { it.name }
+        // 新手村固定存在（用户库为空也能开局）；万一用户库里有同名小区，以内置为准只留一份
+        return listOf(NewbieVillage.community()) + real.filter { it.name != NewbieVillage.NAME }
+    }
 
-    suspend fun buildings(community: String): List<BuildingInfo> =
-        dao.bldStatsRaw(Sec.loc(community))
+    suspend fun buildings(community: String): List<BuildingInfo> {
+        if (community == NewbieVillage.NAME) return NewbieVillage.buildings()
+        return dao.bldStatsRaw(Sec.loc(community))
             .map { BuildingInfo(Sec.dec(it.name), it.n, it.bg != 0) }
             .filter { it.name.isNotBlank() }
             // 有终极关卡的那栋楼排在最后：终极关卡就是该小区最后一关
             .sortedWith(compareBy({ if (it.boss) 1 else 0 }, { it.name }))
+    }
 
     /** 一栋楼里的全部户 → 关卡列表（按单元/楼层/房号排好，进度就是「打到第几户」） */
-    suspend fun rooms(community: String, building: String): List<Room> =
-        dao.getRooms(community, building).map { e ->
+    suspend fun rooms(community: String, building: String): List<Room> {
+        if (community == NewbieVillage.NAME) return NewbieVillage.rooms(building)
+        return dao.getRooms(community, building).map { e ->
             // 台账列没有值时退到「在线查询结果」列，两者都空才算没有计量数据
             val effHeat = if (e.heatArea > 0.0) e.heatArea else e.qHeatArea
             val effAmount = if (e.amount > 0.0) e.amount else e.qReceivable
@@ -84,6 +95,7 @@ class GameRepo(ctx: Context) {
         }
         // 终极关卡（面积 > 1000㎡）排在这一栋的最后（稳定排序，其余户仍按楼层/单元/房号）
         .sortedWith(compareBy { if (it.boss) 1 else 0 })
+    }
 }
 
 /**
@@ -271,7 +283,7 @@ class GameEngine private constructor(private val ctx: Context) {
         val c = save.lastComm
         val b = save.lastBld
         if (c.isBlank() || b.isBlank()) return
-        if (communities.isEmpty()) communities = runCatching { repo.communities() }.getOrDefault(emptyList())
+        if (communities.isEmpty()) communities = runCatching { repo.communities() }.getOrDefault(listOf(NewbieVillage.community()))
         val civ = communities.firstOrNull { it.name == c } ?: return
         loading = true; bump()
         try {
@@ -288,8 +300,8 @@ class GameEngine private constructor(private val ctx: Context) {
             bld = b
             households = info.households
             commRate = civ.warmRate
-            // 户数按小区算，与大地图卡片上显示的小区难度同口径
-            coef = Combat.communityCoef(civ.households, commRate, civ.blocked)
+            // 难度：新手村按区难度（1区 ×1 … 10区 ×10）；普通小区按户数按整个小区算，与大地图卡片同口径
+            coef = coefOf(civ, b, info.households)
             rooms = runCatching { repo.rooms(c, b) }.getOrDefault(emptyList())
             if (rooms.isEmpty()) return
             playerHp = panel().hp
@@ -298,7 +310,7 @@ class GameEngine private constructor(private val ctx: Context) {
             mobTimer = 1.5
             pendingRestart = false
             mapView = 2
-            addLog("回到 ${c} · ${b}，接着打第 ${clearedCount() + 1} 户。")
+            addLog("回到 ${c} · ${b}，接着打第 ${clearedCount() + 1} ${unitWord(c)}。")
             spawnNext()
         } finally {
             // 任何提前 return / 异常都要把 loading 放开，否则 autoAdvance 会永远停在第一行
@@ -357,7 +369,7 @@ class GameEngine private constructor(private val ctx: Context) {
 
     suspend fun loadCommunities() {
         loading = true; bump()
-        communities = runCatching { repo.communities() }.getOrDefault(emptyList())
+        communities = runCatching { repo.communities() }.getOrDefault(listOf(NewbieVillage.community()))
         loading = false; bump()
     }
 
@@ -380,16 +392,29 @@ class GameEngine private constructor(private val ctx: Context) {
         bump()
     }
 
+    /** 新手村的关卡叫「关」、普通小区的叫「户」（只用于文案） */
+    private fun unitWord(community: String): String = if (community == NewbieVillage.NAME) "关" else "户"
+
+    /**
+     * 当前战位的小区/区难度系数：
+     * 新手村按区难度（1区 ×1 … 10区 ×10，直接顶替小区系数）；
+     * 普通小区 = 户数系数 × 用暖率系数 + 每户禁缴户 +3.5×（户数按整个小区算，和大地图卡片同口径）。
+     */
+    private fun coefOf(civ: CommunityInfo?, building: String, total: Int): Double =
+        if (civ?.newbie == true) NewbieVillage.zoneCoef(NewbieVillage.zoneOf(building).coerceAtLeast(1))
+        else Combat.communityCoef(civ?.households ?: total, civ?.warmRate ?: 1.0, civ?.blocked ?: 0)
+
     suspend fun openBuilding(building: String, total: Int) {
         if (browseComm.isNotBlank()) comm = browseComm
-        if (communities.isEmpty()) communities = runCatching { repo.communities() }.getOrDefault(emptyList())
+        if (communities.isEmpty()) communities = runCatching { repo.communities() }.getOrDefault(listOf(NewbieVillage.community()))
         bld = building
         households = total
         val civ = communities.firstOrNull { it.name == comm }
         commRate = civ?.warmRate ?: 1.0
         // 小区难度 = 户数系数 × 用暖率系数 + 每户禁缴户 +3.5×（用暖率越低、禁缴户越多越难）。
         // 户数按「整个小区」算，和大地图卡片上显示的难度同一个口径（以前误用了楼栋户数，显示的难度≠实战强度）
-        coef = Combat.communityCoef(civ?.households ?: total, commRate, civ?.blocked ?: 0)
+        // 新手村例外：直接按区难度 ×区号（1区 ×1 … 10区 ×10）
+        coef = coefOf(civ, building, total)
         loading = true; bump()
         rooms = runCatching { repo.rooms(comm, building) }.getOrDefault(emptyList())
         loading = false
@@ -401,7 +426,7 @@ class GameEngine private constructor(private val ctx: Context) {
         mapView = 2
         save.lastComm = comm
         save.lastBld = building
-        addLog("进入 ${comm} · ${building}，共 ${rooms.size} 户。")
+        addLog("进入 ${comm} · ${building}，共 ${rooms.size} ${unitWord(comm)}。")
         spawnNext()
         bump()
     }
@@ -426,7 +451,7 @@ class GameEngine private constructor(private val ctx: Context) {
             mob = null
             mobHp = 0.0
             mobHpCap = 0.0
-            addLog("本楼已全部清空。")
+            addLog(if (comm == NewbieVillage.NAME) "本区已全部清空。" else "本楼已全部清空。")
             return
         }
         enterRoom(room)
@@ -470,7 +495,7 @@ class GameEngine private constructor(private val ctx: Context) {
         val view = mapView
         openBuilding(first.name, first.households)
         mapView = view
-        addLog("$c 从头重打：本轮已清归零，从 ${first.name} 第 1 户开始。")
+        addLog("$c 从头重打：本轮已清归零，从 ${first.name} 第 1 ${unitWord(c)}开始。")
         bump(); persist()
     }
 
@@ -532,7 +557,8 @@ class GameEngine private constructor(private val ctx: Context) {
                     // 失败：这个小区本轮白打，冷却 1 秒后回到第一个小地图（第一栋）的第一关卡重新开始
                     cooldown = 1.0
                     pendingRestart = true
-                    addLog("被 ${m.label} ${m.kind.iface} 打倒，${comm} 本轮进度作废，1 秒后从第一栋的第一户重新开始。")
+                    val from = if (comm == NewbieVillage.NAME) "1区 第 1 关" else "第一栋的第一户"
+                    addLog("被 ${m.label} ${m.kind.iface} 打倒，${comm} 本轮进度作废，1 秒后从${from}重新开始。")
                     break
                 }
             }
@@ -682,12 +708,13 @@ class GameEngine private constructor(private val ctx: Context) {
         bump(); persist()
     }
 
-    /** 所有大地图（小区）是否都已清空 */
+    /** 所有普通大地图（小区）是否都已清空；内置的新手村不算进（纯新手练级区，不影响升档） */
     fun allMapsCleared(): Boolean {
-        if (communities.isEmpty()) return false
+        val maps = communities.filter { !it.newbie }
+        if (maps.isEmpty()) return false
         var need = 0
         var done = 0
-        for (c in communities) {
+        for (c in maps) {
             need += c.households
             done += communityCleared(c)
         }
@@ -723,14 +750,20 @@ class GameEngine private constructor(private val ctx: Context) {
 
     /**
      * 大地图排序（界面与自动换图共用）：
-     * 普通小区按难度从低到高；「有且仅有一个关卡、且它就是终极关卡」的小区排到所有大地图的最后面。
+     * 新手村固定第一位（新手入口）；普通小区按难度从低到高；
+     * 「有且仅有一个关卡、且它就是终极关卡」的小区排到所有大地图的最后面。
      */
     fun sortedCommunities(): List<CommunityInfo> =
-        communities.sortedWith(compareBy({ if (it.bossOnly) 1 else 0 }, { it.coef }, { it.name }))
+        communities.sortedWith(compareBy(
+            { if (it.newbie) 0 else if (it.bossOnly) 2 else 1 },
+            { it.coef },
+            { it.name }
+        ))
 
+    /** 自动换图的下一站：只在普通小区里找（新手村不进自动轮转） */
     private fun nextCommunity(): CommunityInfo? =
         sortedCommunities()
-            .filter { communityCleared(it) < it.households }
+            .filter { !it.newbie && communityCleared(it) < it.households }
             .firstOrNull()
 
     private suspend fun openFirstBuilding() {
@@ -787,7 +820,8 @@ class GameEngine private constructor(private val ctx: Context) {
             mapView = view
             return
         }
-        if (!allMapsCleared()) addLog("没有可自动切换的小区了，先回大地图看看。")
+        if (comm == NewbieVillage.NAME) addLog("新手村 10 区已全部清空。")
+        else if (!allMapsCleared()) addLog("没有可自动切换的小区了，先回大地图看看。")
     }
 
     // ─── 操作 ──────────────────────────────────────────────────────

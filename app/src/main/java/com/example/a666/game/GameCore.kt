@@ -81,12 +81,13 @@ enum class MobVariant(val suffix: String, val mult: Double) {
     ANCIENT("SS", 16.0)
 }
 
-/** 怪物类别：直接对应户的缴费状态 */
+/** 怪物类别：直接对应户的缴费状态；[NEWBIE] 是新手村内置关卡的专属类别 */
 enum class MobKind(val label: String, val iface: String) {
     USED("用暖户", "暖流"),
     UNUSED("未用暖户", "寒魇"),
     LAST_UNUSED("上年用今年未用", "断缴怨灵"),
-    BLOCKED("禁止缴费户", "封禁者")
+    BLOCKED("禁止缴费户", "封禁者"),
+    NEWBIE("新手村", "试炼怪")
 }
 
 /** 一个候选（级别 + 变体 + 权重） */
@@ -139,11 +140,37 @@ object MobTable {
         d(MobTier.GOLD, MobVariant.ANCIENT, 45.0)
     )
 
+    /**
+     * 新手村：6 个级别全部随机出现（每关进关现抽），与缴费状态无关。
+     * 级别占比：灰 25 / 白 20 / 蓝 17 / 紫 15 / 橙 12 / 金 11；
+     * 同级变体：蓝紫 普通 60% / + 40%；橙金 普通 50% / + 25% / ++ 15% / S 7% / SS 3%
+     * （即每关约 0.33% 金 SS、0.36% 橙 SS）。
+     */
+    val NEWBIE = listOf(
+        d(MobTier.GRAY, MobVariant.NORMAL, 25.0),
+        d(MobTier.WHITE, MobVariant.NORMAL, 20.0),
+        d(MobTier.BLUE, MobVariant.NORMAL, 10.2),
+        d(MobTier.BLUE, MobVariant.PLUS, 6.8),
+        d(MobTier.PURPLE, MobVariant.NORMAL, 9.0),
+        d(MobTier.PURPLE, MobVariant.PLUS, 6.0),
+        d(MobTier.ORANGE, MobVariant.NORMAL, 6.0),
+        d(MobTier.ORANGE, MobVariant.PLUS, 3.0),
+        d(MobTier.ORANGE, MobVariant.PLUS2, 1.8),
+        d(MobTier.ORANGE, MobVariant.BOSS, 0.84),
+        d(MobTier.ORANGE, MobVariant.ANCIENT, 0.36),
+        d(MobTier.GOLD, MobVariant.NORMAL, 5.5),
+        d(MobTier.GOLD, MobVariant.PLUS, 2.75),
+        d(MobTier.GOLD, MobVariant.PLUS2, 1.65),
+        d(MobTier.GOLD, MobVariant.BOSS, 0.77),
+        d(MobTier.GOLD, MobVariant.ANCIENT, 0.33)
+    )
+
     fun rolls(kind: MobKind): List<MobRoll> = when (kind) {
         MobKind.USED -> USED
         MobKind.UNUSED -> UNUSED
         MobKind.LAST_UNUSED -> LAST_UNUSED
         MobKind.BLOCKED -> BLOCKED
+        MobKind.NEWBIE -> NEWBIE
     }
 
     /** 按权重抽一条（终极关卡与普通户共用同一套抽法） */
@@ -642,6 +669,51 @@ object Combat {
         } + roll.variant.ordinal * 0.03
         return Mob(room.kind, roll.tier, roll.variant, hp, atk, reward, chance.coerceAtMost(0.75), scale, anchor, boss)
     }
+}
+
+/**
+ * 新手村：内置的新手大地图，不读用户库、固定存在（用户库为空也能开局）。
+ *
+ * - 10 个小地图：1区 … 10区，区难度 ×1 … ×10（直接顶替小区难度系数）；
+ * - 每区 1000 关：第 1 关 … 第 1000 关，每关固定 70㎡ 标准户、不设终极关卡；
+ * - 每关进关时按 [MobTable.NEWBIE] 现抽，灰 ~ 金 6 个级别随机出现；
+ * - 不参与「全部大地图清空 → 自动升难度」，也不会被自动换图切进去（纯新手练级区）。
+ */
+object NewbieVillage {
+    const val NAME = "新手村"
+    const val ZONES = 10
+    const val ROOMS = 1000
+    const val AREA = 70.0
+
+    fun zoneName(index: Int): String = "${index}区"
+
+    /** 区难度：1区 ×1 → 10区 ×10 */
+    fun zoneCoef(zone: Int): Double = zone.coerceIn(1, ZONES).toDouble()
+
+    /** 「3区」→ 3；认不出返回 0 */
+    fun zoneOf(building: String): Int =
+        building.trim().removeSuffix("区").toIntOrNull()?.takeIf { it in 1..ZONES } ?: 0
+
+    /** 小地图列表：1区 … 10区，每区 1000 关（[BuildingInfo.zone] = 1..10） */
+    fun buildings(): List<BuildingInfo> =
+        (1..ZONES).map { BuildingInfo(zoneName(it), ROOMS, zone = it) }
+
+    /** 某区的 1000 个关卡：第 1 关 … 第 1000 关，每关 70㎡ 标准户 */
+    fun rooms(building: String): List<Room> {
+        val zone = zoneOf(building).coerceAtLeast(1)
+        return (1..ROOMS).map { n ->
+            Room(
+                roomKey = "$NAME|$zone|$n",
+                unit = "", floor = "", roomNo = n.toString(),
+                area = AREA, kind = MobKind.NEWBIE,
+                addr = "第 $n 关"
+            )
+        }
+    }
+
+    /** 新手村的大地图条目：10 区 / 10000 关 */
+    fun community(): CommunityInfo =
+        CommunityInfo(name = NAME, households = ZONES * ROOMS, buildings = ZONES, newbie = true)
 }
 
 /**

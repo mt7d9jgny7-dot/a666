@@ -401,7 +401,7 @@ private fun CommunityList(engine: GameEngine, scope: kotlinx.coroutines.Coroutin
     }
     Row(Modifier.fillMaxWidth().padding(bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(
-            "大地图 · ${engine.communities.size} 个小区 / ${engine.communities.sumOf { it.buildings }} 栋楼 / ${engine.communities.sumOf { it.households }} 户 · 按难度从低到高排列",
+            "大地图 · ${engine.communities.size} 个（含新手村）/ ${engine.communities.sumOf { it.buildings }} 栋楼 / ${engine.communities.sumOf { it.households }} 户 · 新手村固定最上，其余按难度从低到高",
             fontSize = 11.sp, color = MaterialTheme.colorScheme.outline, modifier = Modifier.weight(1f)
         )
     }
@@ -413,26 +413,41 @@ private fun CommunityList(engine: GameEngine, scope: kotlinx.coroutines.Coroutin
             Card(shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()
                 .clickable { scope.launch { engine.loadBuildings(c.name) } }) {
                 Column(Modifier.padding(10.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(c.name, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
-                            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                        Text("难度 ${String.format("%.1f", c.coef)}×",
-                            fontSize = 11.sp, color = MaterialTheme.colorScheme.outline)
+                    if (c.newbie) {
+                        // 新手村：内置的练级区，不走「户数×用暖率」难度公式，每区单独 ×1~×10
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(c.name, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                            Text("难度 ×1 → ×10", fontSize = 11.sp, color = MaterialTheme.colorScheme.outline)
+                        }
+                        Text("${c.buildings} 区 · 每区 ${NewbieVillage.ROOMS} 关 · 已清 $cleared / ${c.households} 关",
+                            fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("每区独立难度 ×1~×10 · 灰~金 6 级别随机 · 70㎡ 标准户 · 不计入升档",
+                            fontSize = 10.sp, color = MaterialTheme.colorScheme.outline)
+                        Spacer(Modifier.height(5.dp))
+                        MiniBar(frac, MaterialTheme.colorScheme.primary)
+                    } else {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(c.name, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                            Text("难度 ${String.format("%.1f", c.coef)}×",
+                                fontSize = 11.sp, color = MaterialTheme.colorScheme.outline)
+                        }
+                        Text("${c.buildings} 栋楼 · ${c.households} 户 · 已清 $cleared 户 · 用暖 ${String.format("%.1f", c.warmRate * 100)}%",
+                            fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Row(Modifier.fillMaxWidth()) {
+                            Text(
+                                "难度 ${String.format("%.1f", c.coef)}× = 户数 ${String.format("%.1f", Combat.sizeCoef(c.households))} × 用暖 ${String.format("%.1f", Combat.warmCoef(c.warmRate))}",
+                                fontSize = 10.sp, color = MaterialTheme.colorScheme.outline
+                            )
+                            if (c.blocked > 0) Text(
+                                " + 禁缴 ${String.format("%.1f", Combat.blockedCoef(c.blocked))}",
+                                fontSize = 10.sp, color = MaterialTheme.colorScheme.error
+                            )
+                        }
+                        Spacer(Modifier.height(5.dp))
+                        MiniBar(frac, MaterialTheme.colorScheme.primary)
                     }
-                    Text("${c.buildings} 栋楼 · ${c.households} 户 · 已清 $cleared 户 · 用暖 ${String.format("%.1f", c.warmRate * 100)}%",
-                        fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Row(Modifier.fillMaxWidth()) {
-                        Text(
-                            "难度 ${String.format("%.1f", c.coef)}× = 户数 ${String.format("%.1f", Combat.sizeCoef(c.households))} × 用暖 ${String.format("%.1f", Combat.warmCoef(c.warmRate))}",
-                            fontSize = 10.sp, color = MaterialTheme.colorScheme.outline
-                        )
-                        if (c.blocked > 0) Text(
-                            " + 禁缴 ${String.format("%.1f", Combat.blockedCoef(c.blocked))}",
-                            fontSize = 10.sp, color = MaterialTheme.colorScheme.error
-                        )
-                    }
-                    Spacer(Modifier.height(5.dp))
-                    MiniBar(frac, MaterialTheme.colorScheme.primary)
                 }
             }
         }
@@ -446,7 +461,10 @@ private fun BuildingList(engine: GameEngine, scope: kotlinx.coroutines.Coroutine
         Text(if (engine.browseComm.isBlank()) engine.comm else engine.browseComm,
             fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
             modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Text("${engine.buildings.size} 栋", fontSize = 11.sp, color = MaterialTheme.colorScheme.outline)
+        Text(
+            if (engine.browseComm == NewbieVillage.NAME) "${engine.buildings.size} 区" else "${engine.buildings.size} 栋",
+            fontSize = 11.sp, color = MaterialTheme.colorScheme.outline
+        )
     }
     LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         items(engine.buildings, key = { it.name }) { b ->
@@ -458,6 +476,10 @@ private fun BuildingList(engine: GameEngine, scope: kotlinx.coroutines.Coroutine
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(b.name, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
                             modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (b.zone > 0) {
+                            Text("难度 ×${b.zone}", fontSize = 11.sp, color = MaterialTheme.colorScheme.outline)
+                            Spacer(Modifier.width(8.dp))
+                        }
                         Text(if (cleared >= b.households) "已清空" else "$cleared/${b.households}",
                             fontSize = 11.sp,
                             color = if (cleared >= b.households) MaterialTheme.colorScheme.primary
@@ -474,7 +496,7 @@ private fun BuildingList(engine: GameEngine, scope: kotlinx.coroutines.Coroutine
 @Composable
 private fun RoomList(engine: GameEngine) {
     Row(Modifier.fillMaxWidth().padding(bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        TextButton(onClick = { engine.leaveBuilding() }) { Text("← 楼栋") }
+        TextButton(onClick = { engine.leaveBuilding() }) { Text(if (engine.comm == NewbieVillage.NAME) "← 区" else "← 楼栋") }
         Text("${engine.comm} · ${engine.bld}", fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
             modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
         Text("${engine.clearedCount()}/${engine.rooms.size} · ${engine.diff.label} ×${String.format("%.1f", engine.diff.mult)}",
@@ -508,9 +530,13 @@ private fun RoomList(engine: GameEngine) {
                                 )
                             }
                         }
+                        val isNewbie = engine.comm == NewbieVillage.NAME
                         Text(
                             "${r.kind.label} · ${if (r.area > 0.0) String.format("%.0f", r.area) + "㎡" else "面积/金额为 0，按欠费计"}" +
-                                " · 难度 ${engine.diff.label}×${String.format("%.1f", engine.diff.mult)}",
+                                if (isNewbie)
+                                    " · 区难度 ×${String.format("%.1f", engine.coef)} · 全局 ${engine.diff.label}×${String.format("%.1f", engine.diff.mult)}"
+                                else
+                                    " · 难度 ${engine.diff.label}×${String.format("%.1f", engine.diff.mult)}",
                             fontSize = 10.5.sp, color = MaterialTheme.colorScheme.outline
                         )
                     }
@@ -966,10 +992,10 @@ private fun GrowthTab(engine: GameEngine) {
                         (engine.diff.next()?.let { " → 下一档 ${it.label} ×${String.format("%.1f", it.mult)}" } ?: "（已到顶）"),
                     fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                val done = engine.communities.sumOf { engine.communityCleared(it) }
-                val need = engine.communities.sumOf { it.households }
+                val done = engine.communities.filter { !it.newbie }.sumOf { engine.communityCleared(it) }
+                val need = engine.communities.filter { !it.newbie }.sumOf { it.households }
                 Text(
-                    if (need > 0) "本轮清空进度 $done / $need 户（全部清空才会升档；升档后所有关卡从第 1 户重清）" else "还没读到小区数据",
+                    if (need > 0) "本轮清空进度 $done / $need 户（全部清空才会升档；升档后所有关卡从第 1 户重清；新手村不计入）" else "还没读到小区数据",
                     fontSize = 11.sp, color = MaterialTheme.colorScheme.outline
                 )
                 Spacer(Modifier.height(4.dp))
@@ -981,7 +1007,7 @@ private fun GrowthTab(engine: GameEngine) {
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
                 SwitchRow(
                     "自动换图",
-                    "大楼清空自动换下一栋；小区清空按难度从低到高换下一个小区，并直接开打",
+                    "大楼清空自动换下一栋；小区清空按难度从低到高换下一个小区，并直接开打（新手村不进自动轮转）",
                     engine.save.autoSwitch
                 ) { engine.setAutoSwitch(it) }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
@@ -1026,6 +1052,7 @@ private fun GrowthTab(engine: GameEngine) {
                         "词缀：装备名＝前缀·基础名·后缀（套装件是【级别·主题】前缀·基础名·后缀，照样带词缀）。前缀 50 条只出攻/血/防，后缀 60 条只出暴击/攻速/吸血，吸血后缀只在袜子、鞋、裤子、护腕、4 枚戒指、2 个饰品这 10 个槽位出。\n" +
                         "词缀强度按品级递增：普通 2% / 加强 2.6% / 精英 3.4% / 稀有 4.4% / 史诗 6% / 传奇 8% / 套装 10%；每条词权重 0.6（弱）到 1.6（极品）。攻/血/防/暴击/攻速＝本件强化后数值 ×（1 + 品级系数 × 权重），吸血＝品级系数 × 10 × 权重 个百分点（例：套装件「回血」权重 1.2 → 吸血 +1.2%）。\n" +
                         "自动熔炼按品级 + 主属性筛背包（带吸血后缀的装备主属性直接算吸血）；自动换装按换上后的整块面板算战力（含套装凑齐/拆散与词缀），更高才换，换装按血量百分比折算；自动换图先在小区内换楼，小区清空后按难度从低到高换下一个小区。\n" +
+                        "新手村：内置的新手大地图（不读用户库），固定排大地图最上。10 个区（1区~10区，区难度 ×1~×10），每区 1000 关（第 1 关~第 1000 关）、每关 70㎡ 标准户、不设终极关卡；每关进关现抽，级别占比 灰25/白20/蓝17/紫15/橙12/金11，同级变体 蓝紫 普通60%/+40%、橙金 普通50%/+25%/++15%/S7%/SS3%。难度＝级别×变体×区难度×全局难度；输一场整个新手村清 0 回 1区第 1 关；通关计入累计/本季通关与击败数；不计入升档、不进自动换图轮转（清完 10 区后若开着自动换图会接着去下一个普通小区）。\n" +
                         "挂机收益随击败数增长，离线最多结算 8 小时、按 6 折。\n" +
                         "全局加速只压缩时间流速（1× 到当前级别上限），挂机与离线结算同速放大，属性一点不加。",
                     fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
