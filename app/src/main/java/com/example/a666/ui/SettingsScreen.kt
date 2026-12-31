@@ -106,6 +106,24 @@ fun SettingsScreen(
             // 背景图：留在设置页原位置，不属于配色设置
             BackgroundSettingsSection(prefs)
 
+            // Token 库（专业及以上）：从主页工具区移入设置页
+            if (AccessPolicy.allows(level, LicenseFeature.TOKEN_VAULT)) {
+                HorizontalDivider()
+                PlatformAccountEntry(
+                    title = "Token 库",
+                    summary = "手工录入 Token，加密保存"
+                ) { nav.navigate("token_vault") }
+            }
+
+            // 后台保活向导（内测及以上）：从主页移入设置页（OA 页里还有第二个入口）
+            if (AccessPolicy.allows(level, LicenseFeature.BG_GUIDE)) {
+                HorizontalDivider()
+                PlatformAccountEntry(
+                    title = "后台保活向导",
+                    summary = "系统开关自检 · 定时核对补跑 · 高权限/高代价保活"
+                ) { nav.navigate("bg_guide") }
+            }
+
             // 首次使用向导：只在「还没走完」或「当初是右上跳过走的」时显示。
             // 正常走完一次后，本页不再挂这个入口，避免配好的用户每次都看到。
             if (!OnboardPrefs.done(context) || OnboardPrefs.skipped(context)) {

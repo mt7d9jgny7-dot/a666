@@ -44,13 +44,15 @@ import com.example.a666.ui.ha.hapticPress
  * 结构（自上而下）：
  *  1. 热源卡：9 项全网 / 热源指标，只在首页可见时每 5 秒刷新；
  *  2. 查询：违规查询 / 大楼查看（基础）；室温查询 / 全网小区（标准及以上）；
- *  3. 工具：数据导入（基础）；在线查询（基础）；Token 库（专业及以上）；
- *  4. 实验室 / 开发者模式（按级别）；
- *  5. 设置 / 关于。
+ *  3. 工具：数据导入（基础）；在线查询（基础）；
+ *  4. 小游戏：供暖大冒险（基础及以上）；
+ *  5. 实验室 / 开发者模式（按级别）；
+ *  6. 设置 / 关于。
  *
  * 1.9.10：用户扫描入口与「主数据库」状态条随扫描库一起下线，工具区首行改为「数据导入」。
  * 1.9.41：热源卡改成叠在入口列表之上的一层，内容从卡片底下滚过去、由卡片自己的圆角裁边，
  *         不再是「卡片占位上沿、视口直角裁切」的接缝。
+ * 2.0.29：Token 库、后台保活向导移至设置页；工具分类下方新增「小游戏」分类，供暖大冒险移入该分类。
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -206,11 +208,11 @@ private fun MainMenuColumn(
         SectionLabel("工具")
         RowEntry("导入中心", "采暖用户信息表 / 往年欠费表 · 导入记录") { nav.navigate("data_import") }
         RowEntry("在线查询", "批量查询缴费，可后台运行") { nav.navigate("online_query") }
-        if (AccessPolicy.allows(level, LicenseFeature.TOKEN_VAULT)) {
-            RowEntry("Token 库", "手工录入 Token，加密保存") { nav.navigate("token_vault") }
-        }
-        // 供暖大冒险：主页入口，基础级即可见（小区大地图 / 大楼小地图 / 一户一关）
+        // Token 库已移至「设置」页（专业及以上可见）
+
+        // 小游戏：位于工具分类下方，基础级即可见（小区大地图 / 大楼小地图 / 一户一关）
         if (AccessPolicy.allows(level, LicenseFeature.GAME_ENTRY)) {
+            SectionLabel("小游戏")
             RowEntry("供暖大冒险", "纯文字冒险 · 小区大地图 / 大楼小地图 / 一户一关 · 离线挂机") { nav.navigate("dev_game") }
         }
 
@@ -223,10 +225,7 @@ private fun MainMenuColumn(
             RowEntry("实验室", labSub) { nav.navigate("lab") }
         }
 
-        // 后台保活向导：内测及以上，放在实验室下方（OA 页里还有第二个入口）
-        if (AccessPolicy.allows(level, LicenseFeature.BG_GUIDE)) {
-            RowEntry("后台保活向导", "系统开关自检 · 定时核对补跑 · 高权限/高代价保活") { nav.navigate("bg_guide") }
-        }
+        // 后台保活向导已移至「设置」页（内测及以上，OA 页里还有第二个入口）
 
         // 开发者模式入口：开发者 / 所有者 + 开关打开才出现
         val devEnabled by com.example.a666.dev.DevState.enabled.collectAsState()
