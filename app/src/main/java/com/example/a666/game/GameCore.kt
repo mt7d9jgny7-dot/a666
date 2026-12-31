@@ -213,7 +213,7 @@ enum class Quality(val label: String, val color: Long, val mult: Double) {
 /**
  * 装备词缀系统（2.0.23 起）。
  *
- * - 命名：`前缀·基础名·后缀`，套装件是 `【史诗套装】前缀·基础名·后缀`（套装件也吃前后缀）；
+ * - 命名：`前缀·基础名·后缀`，套装件是 `【史诗·烈焰】前缀·基础名·后缀`（套装件也吃前后缀）；
  * - 词面池见 [GearNamePools]：前缀 50 条只出攻/血/防，后缀 60 条只出暴击/攻速/吸血；
  * - 强度系数 aq：普通 2% / 加强 2.6% / 精英 3.4% / 稀有 4.4% / 史诗 6% / 传奇 8% / 套装 10%；
  * - 相对类（攻/血/防/暴击/攻速）：本件装备强化后的值 × (1 + aq × kw)，前后缀落在同一属性上就各算一份；
@@ -295,7 +295,7 @@ object Affixes {
         return parts.joinToString(" · ")
     }
 
-    /** 显示名：`前缀·基础名·后缀`；套装件再套 `【史诗套装】` */
+    /** 显示名：`前缀·基础名·后缀`；套装件再套 `【级别·主题】` */
     fun displayName(set: String?, prefix: String, base: String, suffix: String): String {
         var s = base
         if (prefix.isNotBlank()) s = if (s.isBlank()) prefix else "$prefix·$s"
@@ -303,7 +303,7 @@ object Affixes {
         return if (set != null) "【$set】$s" else s
     }
 
-    /** 旧档显示名里拆基础名：`【史诗套装】基础名` 或 `前缀·基础名` */
+    /** 旧档显示名里拆基础名：`【级别·主题】基础名` 或 `前缀·基础名` */
     fun legacyBaseName(oldName: String): String {
         var n = oldName.trim()
         if (n.startsWith("【")) {
@@ -478,16 +478,18 @@ object GearFactory {
         val crit = w[3] * (22.0 + 10.0 * q.ordinal)
         val spd = w[4] * (46.0 + 18.0 * q.ordinal)
 
-        // 命名：前缀·基础名·后缀（套装件也带前后缀，前面再套【xx套装】）
+        // 命名：前缀·基础名·后缀（套装件也带前后缀，前面再套【级别·主题】）
         val base = basePool(slot).random(rnd)
         val prefix = Affixes.pickPrefix(rnd).word
         val suffix = Affixes.pickSuffix(slot, rnd).word
+        // 套装：级别由怪定，主题在 5 套里等概率（同级别 5 套互不混搭）
         val setName = if (q == Quality.GREEN) {
-            when (variant) {
-                MobVariant.BOSS -> "传奇套装"
-                MobVariant.ANCIENT -> "远古套装"
-                else -> "史诗套装"
+            val tierName = when (variant) {
+                MobVariant.BOSS -> "传奇"
+                MobVariant.ANCIENT -> "远古"
+                else -> "史诗"
             }
+            Sets.roll(tierName, rnd)
         } else null
         val displayName = Affixes.displayName(setName, prefix, base, suffix)
         return Gear(
@@ -642,6 +644,52 @@ object Combat {
     }
 }
 
+/**
+ * 套装：同一级别 5 套，各有侧重，互相之间不能凑件（计数按完整套名，见 [Stats.setCounts]）。
+ *
+ * - 级别按掉落怪定：普通 / + / ++ → 史诗，S（首领）→ 传奇，SS（远古）→ 远古；
+ * - 主题在 5 套里等概率随机：烈焰（攻）/ 磐石（血）/ 鹰眼（暴击）/ 疾风（攻速）/ 血月（吸血）；
+ * - 完整套名 = `级别·主题`，如 `史诗·烈焰`、`远古·血月`，显示成 `【史诗·烈焰】前缀·基础名·后缀`。
+ */
+object Sets {
+    val TIERS = listOf("史诗", "传奇", "远古")
+    val THEMES = listOf("烈焰", "磐石", "鹰眼", "疾风", "血月")
+
+    /** 主题主打属性（界面文案用） */
+    val FOCUS = linkedMapOf("烈焰" to "攻", "磐石" to "血", "鹰眼" to "暴击", "疾风" to "攻速", "血月" to "吸血")
+
+    fun name(tier: String, theme: String): String = "$tier·$theme"
+
+    /** 15 套全集：按「级别 → 主题」顺序 */
+    val ALL: List<String> = TIERS.flatMap { t -> THEMES.map { th -> name(t, th) } }
+
+    /** 套名的级别前缀；不认识的套名返回 null */
+    fun tierOf(setName: String?): String? =
+        TIERS.firstOrNull { setName == it || (setName != null && setName.startsWith("$it·")) }
+
+    /** 套名的主题；不认识的套名返回 null */
+    fun themeOf(setName: String?): String? =
+        THEMES.firstOrNull { setName != null && setName.endsWith("·$it") }
+
+    /** 旧档三套名 → 新套名：老套装件不掉档，统一迁到「烈焰」 */
+    fun migrate(old: String?): String? = when (old) {
+        "史诗套装" -> name("史诗", "烈焰")
+        "传奇套装" -> name("传奇", "烈焰")
+        "远古套装" -> name("远古", "烈焰")
+        else -> old
+    }
+
+    /** 排序键：级别序 × 10 + 主题序；不认识的套名排最后 */
+    fun orderOf(setName: String): Int {
+        val t = tierOf(setName)?.let { TIERS.indexOf(it) } ?: -1
+        val h = themeOf(setName)?.let { THEMES.indexOf(it) } ?: -1
+        return if (t < 0 || h < 0) Int.MAX_VALUE else t * 10 + h
+    }
+
+    /** 掉落：级别由怪定，主题在 5 套里等概率 */
+    fun roll(tier: String, rnd: Random): String = name(tier, THEMES[rnd.nextInt(THEMES.size)])
+}
+
 /** 一套套装已生效的档位加成汇总：攻/血是乘算比例，暴击是百分点，攻速是百分点，吸血是比例 */
 data class SetBonus(
     val atk: Double = 0.0,
@@ -720,31 +768,93 @@ object Stats {
 
     fun baseDef(level: Int): Double = BASE_DEF_1 * levelMult(level)
 
-    /** 套装档位：2/4/6/8/10 件各解锁一条，达到就永久生效，后面的档位累加全拿 */
-    val SET_THRESHOLDS = listOf(2, 4, 6, 8, 10)
+    /** 套装档位：2/3/4/5/6 件各解锁一条，达到就永久生效，后面的档位累加全拿 */
+    val SET_THRESHOLDS = listOf(2, 3, 4, 5, 6)
 
     /**
-     * 三套套装每档的基数增量：史诗是基数（+0），传奇每档 +5，远古每档 +10。
+     * 每档的基数增量：史诗是基数（+0），传奇每档 +5，远古每档 +10。
      * 增量同时加到五档数值上：攻/血是百分点、暴击是点、攻速是百分点、吸血是百分点。
      */
-    fun setTierBump(setName: String?): Double = when (setName) {
-        "传奇套装" -> 5.0
-        "远古套装" -> 10.0
+    fun setTierBump(setName: String?): Double = when (Sets.tierOf(setName)) {
+        "传奇" -> 5.0
+        "远古" -> 10.0
         else -> 0.0
     }
 
-    /** 单档效果：史诗 2 件攻 +10%、4 件血 +12%、6 件暴击 +6、8 件攻速 +5%、10 件吸血 +5%（传奇 +5、远古 +10） */
-    fun setTierBonus(setName: String?, need: Int): SetBonus {
-        if (setName == null) return SetBonus()
-        val bump = setTierBump(setName)
-        return when (need) {
-            2 -> SetBonus(atk = (10.0 + bump) / 100.0)
-            4 -> SetBonus(hp = (12.0 + bump) / 100.0)
-            6 -> SetBonus(crit = 6.0 + bump)
-            8 -> SetBonus(spd = 5.0 + bump)
-            10 -> SetBonus(lifesteal = (5.0 + bump) / 100.0)
-            else -> SetBonus()
+    /** 单档的原始点数（史诗基数，不含传奇/远古加点）：攻/血/攻速/吸血是百分点，暴击是点 */
+    private data class TierRaw(
+        val atk: Double = 0.0,
+        val hp: Double = 0.0,
+        val crit: Double = 0.0,
+        val spd: Double = 0.0,
+        val leech: Double = 0.0
+    ) {
+        val isZero: Boolean get() = atk == 0.0 && hp == 0.0 && crit == 0.0 && spd == 0.0 && leech == 0.0
+    }
+
+    /**
+     * 五套的侧重：主打属性占 2 件档、按原基数翻倍；3~6 件档按「攻→血→暴击→攻速→吸血」顺序补其余四条、
+     * 各按原基数的一半。原基数 = 攻 10% / 血 12% / 暴击 6 / 攻速 5% / 吸血 5%。
+     */
+    private fun epicTier(theme: String, need: Int): TierRaw = when (theme) {
+        "烈焰" -> when (need) {   // 攻：20% / 血 6% / 暴击 3 / 攻速 2.5% / 吸血 2.5%
+            2 -> TierRaw(atk = 20.0)
+            3 -> TierRaw(hp = 6.0)
+            4 -> TierRaw(crit = 3.0)
+            5 -> TierRaw(spd = 2.5)
+            6 -> TierRaw(leech = 2.5)
+            else -> TierRaw()
         }
+        "磐石" -> when (need) {   // 血：24% / 攻 5% / 暴击 3 / 攻速 2.5% / 吸血 2.5%
+            2 -> TierRaw(hp = 24.0)
+            3 -> TierRaw(atk = 5.0)
+            4 -> TierRaw(crit = 3.0)
+            5 -> TierRaw(spd = 2.5)
+            6 -> TierRaw(leech = 2.5)
+            else -> TierRaw()
+        }
+        "鹰眼" -> when (need) {   // 暴击：12 / 攻 5% / 血 6% / 攻速 2.5% / 吸血 2.5%
+            2 -> TierRaw(crit = 12.0)
+            3 -> TierRaw(atk = 5.0)
+            4 -> TierRaw(hp = 6.0)
+            5 -> TierRaw(spd = 2.5)
+            6 -> TierRaw(leech = 2.5)
+            else -> TierRaw()
+        }
+        "疾风" -> when (need) {   // 攻速：10% / 攻 5% / 血 6% / 暴击 3 / 吸血 2.5%
+            2 -> TierRaw(spd = 10.0)
+            3 -> TierRaw(atk = 5.0)
+            4 -> TierRaw(hp = 6.0)
+            5 -> TierRaw(crit = 3.0)
+            6 -> TierRaw(leech = 2.5)
+            else -> TierRaw()
+        }
+        "血月" -> when (need) {   // 吸血：10% / 攻 5% / 血 6% / 暴击 3 / 攻速 2.5%
+            2 -> TierRaw(leech = 10.0)
+            3 -> TierRaw(atk = 5.0)
+            4 -> TierRaw(hp = 6.0)
+            5 -> TierRaw(crit = 3.0)
+            6 -> TierRaw(spd = 2.5)
+            else -> TierRaw()
+        }
+        else -> TierRaw()
+    }
+
+    /** 单档效果：按套名的主题取侧重，数值再叠传奇 +5 / 远古 +10（只加在这一档真正给的那条属性上） */
+    fun setTierBonus(setName: String?, need: Int): SetBonus {
+        val theme = Sets.themeOf(setName) ?: return SetBonus()
+        val r = epicTier(theme, need)
+        if (r.isZero) return SetBonus()
+        val bump = setTierBump(setName)
+        // 加点只落在本档给的那条属性上：其余项保持 0，否则五档累加会把每档都灌一遍
+        fun v(raw: Double) = if (raw == 0.0) 0.0 else raw + bump
+        return SetBonus(
+            atk = v(r.atk) / 100.0,
+            hp = v(r.hp) / 100.0,
+            crit = v(r.crit),
+            spd = v(r.spd),
+            lifesteal = v(r.leech) / 100.0
+        )
     }
 
     /** 某套穿 [count] 件的已生效加成：所有「门槛 ≤ count」的档位累加 */
@@ -780,11 +890,11 @@ object Stats {
         val sets = HashMap<String, Int>()
         for (g in gear) {
             atk += g.atkNow(); hp += g.hpNow(); def += g.defNow(); crit += g.critNow(); spd += g.spdNow()
-            // 吸血：后缀词缀（百分点）与套装 10 件档（比例）同一条加法汇总，统一换成小数比例
+            // 吸血：后缀词缀（百分点）与套装吸血档（比例）同一条加法汇总，统一换成小数比例
             gearLifesteal += g.lifestealNow() / 100.0
             g.set?.let { sets[it] = (sets[it] ?: 0) + 1 }
         }
-        // 套装档位：2 攻 / 4 血 / 6 暴击 / 8 攻速 / 10 吸血，数值按套装的档位（史诗基数，传奇 +5，远古 +10）
+        // 套装档位：2 件档主打、3~6 件补其余四条，数值按套装的级别（史诗基数，传奇 +5，远古 +10）
         var setAtk = 0.0; var setHp = 0.0; var setCrit = 0.0; var setSpd = 0.0; var setLifesteal = 0.0
         for ((name, n) in sets) {
             val b = setBonusOf(name, n)

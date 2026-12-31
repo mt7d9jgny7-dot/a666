@@ -220,7 +220,8 @@ private fun gearToJson(g: Gear): JSONObject = JSONObject().apply {
 private fun gearFromJson(o: JSONObject): Gear? = runCatching {
     val slot = Slot.valueOf(o.getString("s"))
     val quality = Quality.valueOf(o.getString("q"))
-    val set = o.optString("set").ifBlank { null }
+    // 2.0.24 起同级别拆成 5 套：旧的三套名（史诗/传奇/远古套装）迁到同名级别下的「烈焰」，已穿件数不掉档
+    val set = Sets.migrate(o.optString("set").ifBlank { null })
     val id = o.optString("i")
     val oldName = o.optString("n")
     // 2.0.22 及更早的存档没有 pf/sf：从旧显示名拆基础名，再按 id 确定性重掷一组前后缀

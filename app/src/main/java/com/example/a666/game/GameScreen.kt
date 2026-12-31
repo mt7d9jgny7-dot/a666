@@ -771,17 +771,20 @@ private fun GearTab(engine: GameEngine) {
     }
 }
 
-/** 装备页「套装」卡：每套的件数、已生效加成、下一档还差几件（身上没有套装件时整张卡不显示） */
+/**
+ * 装备页「套装」卡：每套的件数、已生效加成、下一档还差几件（身上没有套装件时整张卡不显示）。
+ * 同级别有 5 套（烈焰/磐石/鹰眼/疾风/血月），互不混搭，所以只在「凑到 2 件以上」的套上占一行，
+ * 单件不成套的合并成一行提示。
+ */
 @Composable
 private fun SetBonusCard(engine: GameEngine) {
     val counts = Stats.setCounts(engine.save.equipped.values)
     if (counts.isEmpty()) return
-    val order = listOf("史诗套装", "传奇套装", "远古套装")
-    val rows = order.mapNotNull { n -> counts[n]?.let { n to it } } +
-        counts.filterKeys { it !in order }.map { it.key to it.value }
+    val rows = counts.filterValues { it >= 2 }.entries.sortedBy { Sets.orderOf(it.key) }
+    val lonely = counts.filterValues { it < 2 }.entries.sortedBy { Sets.orderOf(it.key) }
     Card(shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
-            Text("套装（同名才计数）", fontSize = 11.sp, color = MaterialTheme.colorScheme.outline)
+            Text("套装（同名同套才计数，同级 5 套互不混搭）", fontSize = 11.sp, color = MaterialTheme.colorScheme.outline)
             for ((name, n) in rows) {
                 Spacer(Modifier.height(4.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -799,6 +802,13 @@ private fun SetBonusCard(engine: GameEngine) {
                     Text("已生效：${setBonusText(active)}", fontSize = 10.5.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
+            }
+            if (lonely.isNotEmpty()) {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "另有 ${lonely.size} 套各 1 件（不成套）：" + lonely.joinToString("、") { it.key },
+                    fontSize = 10.5.sp, color = MaterialTheme.colorScheme.outline
+                )
             }
         }
     }
@@ -1012,8 +1022,8 @@ private fun GrowthTab(engine: GameEngine) {
                 Text(
                     "灰色/白色只有普通级；蓝色/紫色多一档「+」；橙色/金色有「+ / ++ / S / SS」四档，属性逐级翻倍。\n" +
                         "用暖户多为低级别；未用暖户从稀有起；上年用今年未用是高阶怪；禁止缴费户全是 SS，最难也最肥。\n" +
-                        "套装（绿色）：按掉落怪分史诗/传奇/远古三套，同名才计数；2 件攻 +10%、4 件血 +12%、6 件暴击 +6、8 件攻速 +5%、10 件吸血 5%（史诗基数，传奇每档 +5、远古每档 +10）。\n" +
-                        "词缀：装备名＝前缀·基础名·后缀（套装件是【xx套装】前缀·基础名·后缀，照样带词缀）。前缀 50 条只出攻/血/防，后缀 60 条只出暴击/攻速/吸血，吸血后缀只在袜子、鞋、裤子、护腕、4 枚戒指、2 个饰品这 10 个槽位出。\n" +
+                        "套装（绿色）：同级别 5 套（烈焰·攻 / 磐石·血 / 鹰眼·暴击 / 疾风·攻速 / 血月·吸血），侧重不同、互相不能混搭，同名同套才计数。档位 2/3/4/5/6 件：主打属性放 2 件档、按原基数翻倍，3~6 件档按「攻→血→暴击→攻速→吸血」补其余四条、各给一半。史诗基数是攻 10% / 血 12% / 暴击 6 / 攻速 5% / 吸血 5%，传奇每档 +5、远古每档 +10（例：史诗·烈焰 6 件＝攻 +20%、血 +6%、暴击 +3、攻速 +2.5%、吸血 +2.5%）。\n" +
+                        "词缀：装备名＝前缀·基础名·后缀（套装件是【级别·主题】前缀·基础名·后缀，照样带词缀）。前缀 50 条只出攻/血/防，后缀 60 条只出暴击/攻速/吸血，吸血后缀只在袜子、鞋、裤子、护腕、4 枚戒指、2 个饰品这 10 个槽位出。\n" +
                         "词缀强度按品级递增：普通 2% / 加强 2.6% / 精英 3.4% / 稀有 4.4% / 史诗 6% / 传奇 8% / 套装 10%；每条词权重 0.6（弱）到 1.6（极品）。攻/血/防/暴击/攻速＝本件强化后数值 ×（1 + 品级系数 × 权重），吸血＝品级系数 × 10 × 权重 个百分点（例：套装件「回血」权重 1.2 → 吸血 +1.2%）。\n" +
                         "自动熔炼按品级 + 主属性筛背包（带吸血后缀的装备主属性直接算吸血）；自动换装按换上后的整块面板算战力（含套装凑齐/拆散与词缀），更高才换，换装按血量百分比折算；自动换图先在小区内换楼，小区清空后按难度从低到高换下一个小区。\n" +
                         "挂机收益随击败数增长，离线最多结算 8 小时、按 6 折。\n" +

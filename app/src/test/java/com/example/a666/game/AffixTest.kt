@@ -276,10 +276,10 @@ class AffixTest {
         val (pf, sf) = Affixes.rerollForId("g-legacy-0002", Slot.SOCKS)
         val base = Affixes.legacyBaseName("老班长·恒源祥羊毛袜")
         assertEquals("恒源祥羊毛袜", base)
-        assertEquals("【史诗套装】$pf·恒源祥羊毛袜·$sf", Affixes.displayName("史诗套装", pf, base, sf))
+        assertEquals("【史诗·烈焰】$pf·恒源祥羊毛袜·$sf", Affixes.displayName("史诗·烈焰", pf, base, sf))
         assertEquals("$pf·恒源祥羊毛袜·$sf", Affixes.displayName(null, pf, base, sf))
         // 没词缀时名字与旧格式一致
-        assertEquals("【史诗套装】管钳", Affixes.displayName("史诗套装", "", "管钳", ""))
+        assertEquals("【史诗·烈焰】管钳", Affixes.displayName("史诗·烈焰", "", "管钳", ""))
         assertEquals("加固·管钳", Affixes.displayName(null, "加固", "管钳", ""))
     }
 
@@ -291,12 +291,12 @@ class AffixTest {
             Gear(
                 id = "p$i", slot = s, quality = Quality.GREEN, name = "x",
                 atk = 10, hp = 10, def = 0, crit = 0.0, spd = 0.0,
-                set = "史诗套装", prefix = "加固", suffix = "回血", baseName = "管钳"
+                set = "史诗·烈焰", prefix = "加固", suffix = "回血", baseName = "管钳"
             )
         }
         val p = Stats.panel(1, pieces, 0)
-        // 10 件套吸血 5% + 10 件各 1.2pp（= 0.012）
-        assertEquals(0.05 + 10 * 0.012, p.lifesteal, 1e-9)
+        // 史诗·烈焰 6 件档吸血 2.5% + 10 件各 1.2pp（= 0.012）
+        assertEquals(0.025 + 10 * 0.012, p.lifesteal, 1e-9)
 
         // 同面板下，带吸血词缀的战力更高（自动换装会算进去）
         val noLeech = pieces.map { it.copy(suffix = "准星") }
