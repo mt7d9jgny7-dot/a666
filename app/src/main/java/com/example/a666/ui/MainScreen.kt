@@ -44,15 +44,16 @@ import com.example.a666.ui.ha.hapticPress
  * 结构（自上而下）：
  *  1. 热源卡：9 项全网 / 热源指标，只在首页可见时每 5 秒刷新；
  *  2. 查询：违规查询 / 大楼查看（基础）；室温查询 / 全网小区（标准及以上）；
- *  3. 工具：数据导入（基础）；在线查询（基础）；
+ *  3. 工具：数据导入（基础）；在线查询（基础）；实验室（内测及以上）；
  *  4. 小游戏：供暖大冒险（基础及以上）；
- *  5. 实验室 / 开发者模式（按级别）；
+ *  5. 开发者模式（按级别）；
  *  6. 设置 / 关于。
  *
  * 1.9.10：用户扫描入口与「主数据库」状态条随扫描库一起下线，工具区首行改为「数据导入」。
  * 1.9.41：热源卡改成叠在入口列表之上的一层，内容从卡片底下滚过去、由卡片自己的圆角裁边，
  *         不再是「卡片占位上沿、视口直角裁切」的接缝。
  * 2.0.29：Token 库、后台保活向导移至设置页；工具分类下方新增「小游戏」分类，供暖大冒险移入该分类。
+ * 2.0.30：实验室归入工具分类（在线查询下方）。
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -208,21 +209,20 @@ private fun MainMenuColumn(
         SectionLabel("工具")
         RowEntry("导入中心", "采暖用户信息表 / 往年欠费表 · 导入记录") { nav.navigate("data_import") }
         RowEntry("在线查询", "批量查询缴费，可后台运行") { nav.navigate("online_query") }
-        // Token 库已移至「设置」页（专业及以上可见）
-
-        // 小游戏：位于工具分类下方，基础级即可见（小区大地图 / 大楼小地图 / 一户一关）
-        if (AccessPolicy.allows(level, LicenseFeature.GAME_ENTRY)) {
-            SectionLabel("小游戏")
-            RowEntry("供暖大冒险", "纯文字冒险 · 小区大地图 / 大楼小地图 / 一户一关 · 离线挂机") { nav.navigate("dev_game") }
-        }
-
-        // 实验室：内测及以上可见；数据库 / 脚本 / 位置模拟 / OA 都从这里进
+        // 实验室：内测及以上可见，归在工具分类内（数据库 / 脚本 / 位置模拟 / OA 都从这里进）
         if (AccessPolicy.allows(level, LicenseFeature.LAB_ENTRY)) {
             val labSub = buildString {
                 append("数据库查看 / 自动化脚本 / 位置模拟")
                 if (AccessPolicy.allows(level, LicenseFeature.LAB_OA)) append(" / OA 打卡")
             }
             RowEntry("实验室", labSub) { nav.navigate("lab") }
+        }
+        // Token 库已移至「设置」页（专业及以上可见）
+
+        // 小游戏：位于工具分类下方，基础级即可见（小区大地图 / 大楼小地图 / 一户一关）
+        if (AccessPolicy.allows(level, LicenseFeature.GAME_ENTRY)) {
+            SectionLabel("小游戏")
+            RowEntry("供暖大冒险", "纯文字冒险 · 小区大地图 / 大楼小地图 / 一户一关 · 离线挂机") { nav.navigate("dev_game") }
         }
 
         // 后台保活向导已移至「设置」页（内测及以上，OA 页里还有第二个入口）
