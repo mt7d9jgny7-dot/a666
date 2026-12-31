@@ -321,8 +321,10 @@ class GameEngine private constructor(private val ctx: Context) {
 
     // ─── 面板 / 进度 ───────────────────────────────────────────────
 
-    fun panel(): Panel = panelCache ?: Stats.panel(save.level, save.equipped.values.toList(), save.prestiges, levelMult)
-        .also { panelCache = it }
+    fun panel(): Panel = panelCache ?: Stats.panel(
+        save.level, save.equipped.values.toList(), save.prestiges, levelMult,
+        Skills.atkMult(Skills.levelOf(save.skills, Skills.ATK))
+    ).also { panelCache = it }
 
     /** 当前玩家锚（等级锚 × 战力锚），界面上展示用 */
     fun anchor(): Stats.Anchor = anchorCache ?: Stats.anchor(panel(), save.level, save.prestiges, levelMult)
@@ -550,7 +552,9 @@ class GameEngine private constructor(private val ctx: Context) {
                 mobTimer = 1.7
                 // 防御减伤封顶 45%：装备防御再高也不会把怪物打成挠痒痒
                 val cut = (p.def * 0.35 / m.atk).coerceIn(0.0, 0.45)
-                val raw = max(1.0, m.atk * (1.0 - cut))
+                // 护体神盾：承伤再 ×(1 − 5% × 等级)，10 级 50% 封顶；最低伤害 1 仍保底
+                val shield = Skills.shieldRate(Skills.levelOf(save.skills, Skills.SHIELD))
+                val raw = max(1.0, m.atk * (1.0 - cut) * (1.0 - shield))
                 playerHp -= raw
                 if (playerHp <= 0.0) {
                     playerHp = p.hp
@@ -576,10 +580,19 @@ class GameEngine private constructor(private val ctx: Context) {
 
     private fun strike(p: Panel, m: Mob) {
         val crit = rnd.nextDouble() * 100.0 < p.crit
-        val dmg = p.atk * (if (crit) 1.7 else 1.0)
+        // 攻杀剑术：最终伤害 ×(1 + 10% × 等级)，在暴击之后乘
+        val dmg = p.atk * (if (crit) 1.7 else 1.0) * Skills.finalMult(Skills.levelOf(save.skills, Skills.FINAL))
         val real = min(dmg, mobHp.coerceAtLeast(0.0))   // 吸血只按实际打掉的血算，溢出刀不虚增
         mobHp -= dmg
-        if (p.lifesteal > 0.0 && playerHp > 0.0) playerHp = min(p.hp, playerHp + real * p.lifesteal)
+        var dealt = real
+        // 追心刺：每次出手再打一击 = 主伤害 × 25% × 等级（跟随主伤害的暴击结果，不单独判暴击；能补刀）
+        val extra = dmg * Skills.pursuitRate(Skills.levelOf(save.skills, Skills.PURSUIT))
+        if (extra > 0.0 && mobHp > 0.0) {
+            val realExtra = min(extra, mobHp)
+            mobHp -= extra
+            dealt += realExtra
+        }
+        if (p.lifesteal > 0.0 && playerHp > 0.0) playerHp = min(p.hp, playerHp + dealt * p.lifesteal)
         if (mobHp <= 0.0) win(m)
     }
 
@@ -632,7 +645,10 @@ class GameEngine private constructor(private val ctx: Context) {
     /** 把候选装备临时套进已装备后算出的面板（不改存档，只用于自动换装对比） */
     private fun panelIfEquipped(g: Gear): Panel {
         val list = save.equipped.values.filter { it.slot != g.slot } + g
-        return Stats.panel(save.level, list, save.prestiges, levelMult)
+        return Stats.panel(
+            save.level, list, save.prestiges, levelMult,
+            Skills.atkMult(Skills.levelOf(save.skills, Skills.ATK))
+        )
     }
 
     private fun pushBag(g: Gear) {
@@ -843,6 +859,30 @@ class GameEngine private constructor(private val ctx: Context) {
         invalidatePanel()
         playerHp = panel().hp
         addLog("值班等级提升到 Lv${save.level}。")
+        // 每升 2 级 +1 技能点；到 5 / 10 / 15 / 20 级解锁对应技能（技能点 = floor(等级/2) 现算，不另存）
+        val lv = save.level
+        if (lv % Skills.POINT_EVERY == 0) addLog("升到 Lv$lv：获得 1 技能点（可用 ${Skills.available(lv, save.skills)} 点）。")
+        for (d in Skills.LIST) if (d.unlockLevel == lv) addLog("解锁技能：${d.name}（成长页 · 技能 里学习）。")
+        bump(); persist()
+        return true
+    }
+
+    // ─── 技能 ──────────────────────────────────────────────────────
+
+    /** 当前可用技能点（总点数按等级现算：每升 2 级 +1，已用 = 各技能等级之和） */
+    fun skillPoints(): Int = Skills.available(save.level, save.skills)
+
+    /**
+     * 学习 / 升级技能：花 1 技能点 +1 级。
+     * 需要已到解锁等级（5 / 10 / 15 / 20）、还有可用技能点、且没到上限（护体神盾 10 级 = 50% 封顶）。
+     */
+    fun upgradeSkill(def: SkillDef): Boolean {
+        if (!Skills.canUpgrade(def, save.level, save.skills)) return false
+        val next = Skills.levelOf(save.skills, def.name) + 1
+        save.skills[def.name] = next
+        // 基础剑术加的是面板攻（会带一点战力锚）→ 作废面板/锚缓存；其它三个在战斗结算里现读
+        if (def.name == Skills.ATK) invalidatePanel()
+        addLog("${def.name} 升到 Lv$next：${Skills.effectText(def.name, next)}。")
         bump(); persist()
         return true
     }
@@ -924,11 +964,12 @@ class GameEngine private constructor(private val ctx: Context) {
         save.cleared.clear()
         save.equipped.clear()
         save.bag.clear()
+        save.skills.clear()            // 技能跟等级一起清零重练（等级回 Lv1，技能点自然归 0）
         save.killed = 0
         save.lastComm = ""
         save.lastBld = ""
         clearFightState()
-        addLog("交季完成：进入第 ${save.season} 季，威望 +${gain}，全局属性 +${gain * 15}%；全局难度重置为「简单」，地图与装备重新开始。")
+        addLog("交季完成：进入第 ${save.season} 季，威望 +${gain}，全局属性 +${gain * 15}%；全局难度重置为「简单」，地图、装备与技能重新开始。")
         bump(); persist()
         return true
     }

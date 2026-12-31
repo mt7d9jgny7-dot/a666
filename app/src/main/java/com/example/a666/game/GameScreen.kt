@@ -907,12 +907,88 @@ private fun smeltSummary(save: GameSave): String {
     val a = Attr.values().filter { it.name in save.smeltAttrs }.map { it.label }
     return "品级 ${if (q.isEmpty()) "未选" else q.joinToString("、")} · 属性 ${if (a.isEmpty()) "未选" else a.joinToString("、")}"}
 
+/** 技能弹窗：四个被动技能，1 技能点升 1 级；未解锁 / 点数不够 / 已封顶的按钮置灰 */
+@Composable
+private fun SkillDialog(engine: GameEngine, onClose: () -> Unit) {
+    Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Card(shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth(0.94f)) {
+            Column(Modifier.padding(16.dp).heightIn(max = 560.dp).verticalScroll(rememberScrollState())) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("技能", fontSize = 15.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                    TextButton(onClick = onClose) { Text("完成", fontSize = 12.sp) }
+                }
+                Text(
+                    "可用技能点 ${engine.skillPoints()} / 共 ${Skills.totalPoints(engine.save.level)} 点（每升 2 级 +1；1 点升 1 级，手动点）",
+                    fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+                    modifier = Modifier.padding(vertical = 6.dp))
+                for (d in Skills.LIST) {
+                    val lv = Skills.levelOf(engine.save.skills, d.name)
+                    val unlocked = Skills.unlocked(d, engine.save.level)
+                    val maxed = Skills.maxed(d, lv)
+                    val can = Skills.canUpgrade(d, engine.save.level, engine.save.skills)
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 4.dp)) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                if (lv > 0) "${d.name}  Lv$lv" else d.name,
+                                fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
+                                color = if (unlocked) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.outline
+                            )
+                            Text(
+                                when {
+                                    lv > 0 -> Skills.effectText(d.name, lv)
+                                    unlocked -> "未学习 · 学 1 级：${Skills.effectText(d.name, 1)}"
+                                    else -> "Lv${d.unlockLevel} 解锁 · 1 级：${Skills.effectText(d.name, 1)}"
+                                },
+                                fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            if (lv > 0 && !maxed) {
+                                Text("下一级：${Skills.effectText(d.name, lv + 1)}",
+                                    fontSize = 10.sp, color = MaterialTheme.colorScheme.outline)
+                            } else if (maxed) {
+                                Text("已满级（50% 封顶）", fontSize = 10.sp, color = MaterialTheme.colorScheme.outline)
+                            }
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        TextButton(
+                            onClick = { engine.upgradeSkill(d) },
+                            enabled = can,
+                            modifier = Modifier.heightIn(min = 40.dp)
+                        ) {
+                            Text(
+                                when {
+                                    maxed -> "已满级"
+                                    !unlocked -> "Lv${d.unlockLevel} 解锁"
+                                    lv == 0 -> "学习 · 1 点"
+                                    else -> "升级 · 1 点"
+                                },
+                                fontSize = 12.sp
+                            )
+                        }
+                    }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+                }
+                Text(
+                    "基础剑术：面板攻 ×(1 + 10% × 等级)，计入面板攻与战力锚；攻杀剑术：主伤害 ×(1 + 10% × 等级)（暴击之后乘）；" +
+                        "追心刺：每次出手再打一击 = 主伤害 × 25% × 等级（跟随暴击、计入吸血、能补刀）；" +
+                        "护体神盾：承伤 ×(1 − 5% × 等级)，10 级 50% 封顶。前三个不设等级上限，只受技能点约束；交季 / 清空存档时技能清零重练。",
+                    fontSize = 10.sp, color = MaterialTheme.colorScheme.outline,
+                    modifier = Modifier.padding(top = 6.dp)
+                )
+            }
+        }
+    }
+}
+
 // ─── 成长 ─────────────────────────────────────────────────────────
 
 @Composable
 private fun GrowthTab(engine: GameEngine) {
     var speedDialog by remember { mutableStateOf(false) }
     if (speedDialog) SpeedDialog(engine) { speedDialog = false }
+    var skillDialog by remember { mutableStateOf(false) }
+    if (skillDialog) SkillDialog(engine) { skillDialog = false }
     Column(Modifier.verticalScroll(rememberScrollState())) {
         val p = engine.panel()
         val cost = Stats.levelCost(engine.save.level)
@@ -934,6 +1010,29 @@ private fun GrowthTab(engine: GameEngine) {
                 TextButton(onClick = { engine.levelUp() }, modifier = Modifier.heightIn(min = 44.dp)) {
                     Text("升级（${GameEngine.fmt(cost)} 值班点）", fontSize = 12.sp)
                 }
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Card(shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth().clickable { skillDialog = true }) {
+            Column(Modifier.padding(12.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("技能", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            "可用技能点 ${engine.skillPoints()} / 共 ${Skills.totalPoints(engine.save.level)} 点（每升 2 级 +1，1 点升 1 级）",
+                            fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Text("查看 ›", fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
+                }
+                Text(
+                    Skills.LIST.joinToString(" · ") { d ->
+                        val l = Skills.levelOf(engine.save.skills, d.name)
+                        if (l > 0) "${d.name} Lv$l" else "${d.name}（Lv${d.unlockLevel} 解锁）"
+                    },
+                    fontSize = 10.5.sp, color = MaterialTheme.colorScheme.outline,
+                    modifier = Modifier.padding(top = 4.dp)
+                )
             }
         }
         Spacer(Modifier.height(8.dp))
@@ -1053,6 +1152,7 @@ private fun GrowthTab(engine: GameEngine) {
                         "词缀强度按品级递增：普通 2% / 加强 2.6% / 精英 3.4% / 稀有 4.4% / 史诗 6% / 传奇 8% / 套装 10%；每条词权重 0.6（弱）到 1.6（极品）。攻/血/防/暴击/攻速＝本件强化后数值 ×（1 + 品级系数 × 权重），吸血＝品级系数 × 10 × 权重 个百分点（例：套装件「回血」权重 1.2 → 吸血 +1.2%）。\n" +
                         "自动熔炼按品级 + 主属性筛背包（带吸血后缀的装备主属性直接算吸血）；自动换装按换上后的整块面板算战力（含套装凑齐/拆散与词缀），更高才换，换装按血量百分比折算；自动换图先在小区内换楼，小区清空后按难度从低到高换下一个小区。\n" +
                         "新手村：内置的新手大地图（不读用户库），固定排大地图最上。10 个区（1区~10区，区难度 ×1~×10），每区 1000 关（第 1 关~第 1000 关）、每关 70㎡ 标准户、不设终极关卡；每关进关现抽，级别占比 灰25/白20/蓝17/紫15/橙12/金11，同级变体 蓝紫 普通60%/+40%、橙金 普通50%/+25%/++15%/S7%/SS3%。难度＝级别×变体×区难度×全局难度；输一场整个新手村清 0 回 1区第 1 关；通关计入累计/本季通关与击败数；不计入升档、不进自动换图轮转（清完 10 区后若开着自动换图会接着去下一个普通小区）。\n" +
+                        "技能：每升 2 级得 1 技能点（总点数 = 等级÷2 向下取整，老档按当前等级直接给）；1 点升 1 级，在成长页「技能」弹窗里手动学，不自动学。基础剑术（Lv5）每级面板攻 +10%；攻杀剑术（Lv10）每级最终伤害 +10%（暴击之后乘）；追心刺（Lv15）每次出手再追加主伤害 25% 的二次伤害（跟随暴击、计入吸血、能补刀）；护体神盾（Lv20）每级减伤 5%、10 级 50% 封顶；前三个不设等级上限、只受技能点约束。基础剑术计入面板攻，会按 (E/E0)^0.15 带一点战力锚；交季 / 清空存档时技能清零重练。\n" +
                         "挂机收益随击败数增长，离线最多结算 8 小时、按 6 折。\n" +
                         "全局加速只压缩时间流速（1× 到当前级别上限），挂机与离线结算同速放大，属性一点不加。",
                     fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant

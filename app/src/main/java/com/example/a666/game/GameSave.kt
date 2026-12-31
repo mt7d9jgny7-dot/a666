@@ -52,7 +52,9 @@ data class GameSave(
     var lastComm: String = "",
     var lastBld: String = "",
     /** 所有者自选的角色加成级别（LicenseLevel.code；空 = 跟随授权级别，等于「所有者」） */
-    var keyLevelCode: String = ""
+    var keyLevelCode: String = "",
+    /** 技能等级：技能名 → 已学等级（每级花 1 技能点；交季 / 清档清零，技能点按等级现算不存） */
+    var skills: MutableMap<String, Int> = HashMap()
 ) {
     /** 背包容量：60 格起步，每扩容一次 +10，最多 400 格 */
     val bagCap: Int get() = (BAG_BASE + BAG_STEP * bagUp).coerceAtMost(BAG_MAX)
@@ -82,6 +84,7 @@ data class GameSave(
         smeltQualities = HashSet(listOf("GRAY", "WHITE", "BLUE"))
         smeltAttrs = HashSet(Attr.values().map { it.name })
         bagUp = 0; lastComm = ""; lastBld = ""; keyLevelCode = ""; speed = 1
+        skills = HashMap()
     }
 
     fun toJson(): String = JSONObject().apply {
@@ -102,6 +105,9 @@ data class GameSave(
         put("bag", JSONArray().apply { for (g in bag) put(gearToJson(g)) })
         put("cleared", JSONObject().apply {
             for ((k, v) in cleared) put(k, v)
+        })
+        put("skills", JSONObject().apply {
+            for ((k, v) in skills) put(k, v)
         })
     }.toString()
     companion object {
@@ -185,6 +191,13 @@ data class GameSave(
                 }
                 o.optJSONObject("cleared")?.let { c ->
                     for (k in c.keys()) s.cleared[k] = c.optInt(k)
+                }
+                // 2.0.27 技能：旧存档没有 skills 键 → 空表，技能点按当前等级现算（floor(level/2)）
+                o.optJSONObject("skills")?.let { sk ->
+                    for (k in sk.keys()) {
+                        val v = sk.optInt(k, 0)
+                        if (v > 0) s.skills[k] = v
+                    }
                 }
                 // 老存档没有 life / sc：用当前这一轮的地图进度补一个下限，别把累计数清成 0
                 if (!o.has("life")) s.life = s.cleared.values.sum()

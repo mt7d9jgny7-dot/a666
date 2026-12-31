@@ -786,6 +786,87 @@ data class Panel(
     val lifesteal: Double = 0.0
 )
 
+/** 技能定义：被动技能，成长页手动学/升级，1 技能点 = 1 级；maxLevel = null 表示不设硬上限 */
+data class SkillDef(val name: String, val unlockLevel: Int, val maxLevel: Int? = null)
+
+/**
+ * 技能：每升 2 级给 1 个技能点（总点数 = floor(等级 / 2)），1 点升 1 级，手动在成长页点，不自动学。
+ *
+ * - 基础剑术（Lv5 解锁）：面板攻 ×(1 + 10% × 等级)，计入面板与战力锚；
+ * - 攻杀剑术（Lv10 解锁）：主伤害 ×(1 + 10% × 等级)；
+ * - 追心刺（Lv15 解锁）：每次出手再打一击 = 主伤害 × 25% × 等级（跟随暴击、计入吸血）；
+ * - 护体神盾（Lv20 解锁）：承伤 ×(1 − 5% × 等级)，10 级 50% 封顶。
+ * 前三个不设等级上限（只受技能点约束）；交季 / 清档时技能清零重练。
+ */
+object Skills {
+    const val POINT_EVERY = 2
+
+    const val ATK = "基础剑术"
+    const val FINAL = "攻杀剑术"
+    const val PURSUIT = "追心刺"
+    const val SHIELD = "护体神盾"
+
+    const val ATK_STEP = 0.10
+    const val FINAL_STEP = 0.10
+    const val PURSUIT_STEP = 0.25
+    const val SHIELD_STEP = 0.05
+    const val SHIELD_CAP = 0.50
+    const val SHIELD_MAX_LEVEL = 10
+
+    /** 四个技能（弹窗里的展示顺序） */
+    val LIST = listOf(
+        SkillDef(ATK, 5),
+        SkillDef(FINAL, 10),
+        SkillDef(PURSUIT, 15),
+        SkillDef(SHIELD, 20, SHIELD_MAX_LEVEL)
+    )
+
+    /** 总技能点：每升 2 级 +1（Lv1 = 0、Lv2 = 1、Lv3 = 1、Lv4 = 2 …） */
+    fun totalPoints(level: Int): Int = level.coerceAtLeast(0) / POINT_EVERY
+
+    /** 已用点数 = 各技能等级之和 */
+    fun spent(skills: Map<String, Int>): Int = skills.values.sum()
+
+    /** 可用点数 */
+    fun available(level: Int, skills: Map<String, Int>): Int = (totalPoints(level) - spent(skills)).coerceAtLeast(0)
+
+    fun levelOf(skills: Map<String, Int>, name: String): Int = (skills[name] ?: 0).coerceAtLeast(0)
+
+    fun unlocked(def: SkillDef, level: Int): Boolean = level >= def.unlockLevel
+
+    fun maxed(def: SkillDef, lv: Int): Boolean = def.maxLevel != null && lv >= def.maxLevel
+
+    /** 能不能升一级：已解锁 + 没到上限 + 有可用技能点 */
+    fun canUpgrade(def: SkillDef, level: Int, skills: Map<String, Int>): Boolean =
+        unlocked(def, level) && !maxed(def, levelOf(skills, def.name)) && available(level, skills) > 0
+
+    /** 基础剑术：面板攻倍率 = 1 + 10% × 等级 */
+    fun atkMult(lv: Int): Double = 1.0 + ATK_STEP * lv.coerceAtLeast(0)
+
+    /** 攻杀剑术：最终伤害倍率 = 1 + 10% × 等级 */
+    fun finalMult(lv: Int): Double = 1.0 + FINAL_STEP * lv.coerceAtLeast(0)
+
+    /** 追心刺：追击伤害比例 = 主伤害 × 0.25 × 等级 */
+    fun pursuitRate(lv: Int): Double = PURSUIT_STEP * lv.coerceAtLeast(0)
+
+    /** 护体神盾：减伤比例 = min(50%, 5% × 等级) */
+    fun shieldRate(lv: Int): Double = (SHIELD_STEP * lv.coerceAtLeast(0)).coerceAtMost(SHIELD_CAP)
+
+    private fun pct(step: Double, lv: Int): Int = Math.round(step * lv * 100.0).toInt()
+
+    /** 当前等级的效果文案（等级 0 返回空串） */
+    fun effectText(name: String, lv: Int): String {
+        if (lv <= 0) return ""
+        return when (name) {
+            ATK -> "攻击 +${pct(ATK_STEP, lv)}%"
+            FINAL -> "最终伤害 +${pct(FINAL_STEP, lv)}%"
+            PURSUIT -> "追加 ${pct(PURSUIT_STEP, lv)}% 二次伤害"
+            SHIELD -> "减伤 ${pct(SHIELD_STEP, lv)}%"
+            else -> ""
+        }
+    }
+}
+
 object Stats {
 
     /** Lv1 裸装基础属性：攻 16 / 血 156 / 防 3 */
@@ -955,8 +1036,9 @@ object Stats {
 
     /**
      * @param keyMult 授权 Key 级别带来的属性倍率（基础 1.0 / 标准 1.2 / 专业 1.5 / 内测 2.0 / 开发者 3.0 / 所有者 5.0）
+     * @param skillAtkMult 基础剑术带来的面板攻倍率（1 + 10% × 技能等级；默认 1.0 = 没学）
      */
-    fun panel(level: Int, gear: List<Gear>, prestiges: Int, keyMult: Double = 1.0): Panel {
+    fun panel(level: Int, gear: List<Gear>, prestiges: Int, keyMult: Double = 1.0, skillAtkMult: Double = 1.0): Panel {
         var atk = 0.0; var hp = 0.0; var def = 0.0; var crit = 0.0; var spd = 0.0
         var gearLifesteal = 0.0
         val sets = HashMap<String, Int>()
@@ -976,7 +1058,7 @@ object Stats {
         val baseAtk = baseAtk(level)
         val baseHp = baseHp(level)
         val baseDef = baseDef(level)
-        val totalAtk = (baseAtk + atk) * pMult * (1.0 + setAtk) * keyMult
+        val totalAtk = (baseAtk + atk) * pMult * (1.0 + setAtk) * keyMult * skillAtkMult
         val totalHp = (baseHp + hp) * pMult * (1.0 + setHp) * keyMult
         val totalDef = (baseDef + def) * pMult * keyMult
         val totalCrit = (5.0 + crit + setCrit).coerceAtMost(75.0)
