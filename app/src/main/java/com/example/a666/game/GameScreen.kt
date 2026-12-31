@@ -940,7 +940,7 @@ private fun GrowthTab(engine: GameEngine) {
                 Text("装备 ${engine.save.equipped.size}/18 · 背包 ${engine.save.bag.size}/${engine.save.bagCap} · 当前面板 攻 ${p.atk.roundToInt()} / 血 ${p.hp.roundToInt()}",
                     fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 val an = engine.anchor()
-                Text("玩家锚 ×${String.format("%.2f", an.total)}（等级 ×${String.format("%.2f", an.levelBoost)} · 战力 ×${String.format("%.2f", an.gearAnchor)}）：升级让基础属性每级 +40% 起、每 5 级递减 20% 最低 1%；怪物等级锚每级 ×1.35 起、每 5 级递减 21% 最低 ×1.008 且不封顶；装备膨胀按战力锚放大；授权级别与换季威望不计入",
+                Text("玩家锚 ×${String.format("%.2f", an.total)}（等级 ×${String.format("%.2f", an.levelBoost)} · 战力 ×${String.format("%.2f", an.gearAnchor)}）：升级让基础属性每级 +40% 起、每 5 级递减 20% 最低 1%；怪物等级锚每级 ×1.35 起、每 5 级递减 21% 最低 ×1.008 且不封顶；装备膨胀按战力锚 (E/E0)^0.15 放大；授权级别与换季威望不计入",
                     fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Spacer(Modifier.height(6.dp))
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)

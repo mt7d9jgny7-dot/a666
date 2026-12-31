@@ -921,8 +921,9 @@ object Stats {
      * - 等级锚 = ∏(i=2..L) levelAnchorFactor(i)：每级 ×1.35 起、每 5 级衰减 21%（×0.79）、
      *   最低 ×1.008，不设上限（见 [levelAnchor]）。玩家基础属性每级 +40% 起、每 5 级 ×0.8、最低 1%
      *   （见 [baseAtk]），一直比等级锚快一点，所以练级始终是正收益，只是领先幅度逐级收窄。
-     * - 战力锚 = (E / E0)^0.25：E 是去掉授权倍率与换季威望后的面板战力，E0 是同级裸装基准
+     * - 战力锚 = (E / E0)^0.15：E 是去掉授权倍率与换季威望后的面板战力，E0 是同级裸装基准
      *   （按基础属性曲线算，所以裸装角色恒为 1.0），只用来管「装备带来的膨胀」。
+     *   指数由 0.25 降到 0.15（×0.6，即装备膨胀系数降 40%）。
      * - 两者相乘即总锚，只作用于怪物血量(×总锚)/攻击(×总锚^0.67)/奖励(×总锚^0.65)。
      */
     data class Anchor(val levelBoost: Double, val gearAnchor: Double) {
@@ -941,7 +942,7 @@ object Stats {
         val e = powerOf(panel.atk / divide, panel.hp / divide, panel.def / divide)
         val base = powerBase(level)
         val ratio = (e / base).coerceAtLeast(1.0)
-        val gearAnchor = Math.pow(ratio, 0.25)
+        val gearAnchor = Math.pow(ratio, 0.15)
         return Anchor(levelBoost, gearAnchor)
     }
 

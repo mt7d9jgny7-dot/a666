@@ -93,10 +93,10 @@ class PlayerAnchorTest {
         val p = Panel(160284.0, 1222907.0, 69355.0, 31.1, 1.17, 0.0)
         val a = Stats.anchor(p, level = 21, prestiges = 0, keyMult = 5.0)
         // 同级裸装基准：Lv21 基础倍率 ≈ 142.17（攻 2274.7 / 血 22178 / 防 426.5）→ 裸装战力 7350.0；
-        // 面板去掉所有者 ×5 后战力 101779.6 → 战力比 R ≈ 13.85 → R^0.25 ≈ 1.929；等级锚 Lv21 ≈ 76.14
-        assertEquals(1.929, a.gearAnchor, 0.01)
+        // 面板去掉所有者 ×5 后战力 101779.6 → 战力比 R ≈ 13.85 → R^0.15 ≈ 1.483（指数 0.25 时为 1.929）；等级锚 Lv21 ≈ 76.14
+        assertEquals(1.483, a.gearAnchor, 0.01)
         assertEquals(76.144, a.levelBoost, 1e-3)
-        assertEquals(76.144 * 1.929, a.total, 0.3)
+        assertEquals(76.144 * 1.483, a.total, 0.3)
     }
 
     @Test
