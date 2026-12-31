@@ -66,8 +66,11 @@ enum class Difficulty(val label: String, val mult: Double) {
 
 /** 装备的主属性类型（自动熔炼按它筛选） */
 enum class Attr(val label: String) {
-    ATK("攻"), HP("血"), DEF("防"), CRIT("暴击"), SPD("攻速")
+    ATK("攻"), HP("血"), DEF("防"), CRIT("暴击"), SPD("攻速"), LEECH("吸血")
 }
+
+/** 一条装备词缀：词面固定绑定属性与权重 kw（0.6 弱 → 1.6 极品），玩家能记住哪条词值钱 */
+data class Affix(val word: String, val attr: Attr, val kw: Double)
 
 /** 变体等级：普通 1×、加强 2×、加强2 4×、首领 8×、远古 16×（逐级 2 倍） */
 enum class MobVariant(val suffix: String, val mult: Double) {
@@ -207,6 +210,118 @@ enum class Quality(val label: String, val color: Long, val mult: Double) {
     GREEN("套装", 0xFF57C57A, 12.0)
 }
 
+/**
+ * 装备词缀系统（2.0.23 起）。
+ *
+ * - 命名：`前缀·基础名·后缀`，套装件是 `【史诗套装】前缀·基础名·后缀`（套装件也吃前后缀）；
+ * - 词面池见 [GearNamePools]：前缀 50 条只出攻/血/防，后缀 60 条只出暴击/攻速/吸血；
+ * - 强度系数 aq：普通 2% / 加强 2.6% / 精英 3.4% / 稀有 4.4% / 史诗 6% / 传奇 8% / 套装 10%；
+ * - 相对类（攻/血/防/暴击/攻速）：本件装备强化后的值 × (1 + aq × kw)，前后缀落在同一属性上就各算一份；
+ * - 吸血是绝对百分点：aq × 10 × kw（套装件 aq=10% 配 kw=1.0 → +1.0 个百分点），只在 10 个槽位出。
+ */
+object Affixes {
+    val PREFIXES: List<Affix> get() = GearNamePools.PREFIX
+    val SUFFIXES: List<Affix> get() = GearNamePools.SUFFIX
+
+    private val prefixMap: Map<String, Affix> by lazy { GearNamePools.PREFIX.associateBy { it.word } }
+    private val suffixMap: Map<String, Affix> by lazy { GearNamePools.SUFFIX.associateBy { it.word } }
+
+    fun prefixOf(word: String): Affix? = prefixMap[word]
+    fun suffixOf(word: String): Affix? = suffixMap[word]
+
+    /** 吸血后缀只在袜子 / 鞋 / 裤子 / 护腕 / 4 枚戒指 / 2 个饰品 —— 共 10 个槽位出 */
+    fun allowsLifesteal(slot: Slot): Boolean = when (slot) {
+        Slot.SOCKS, Slot.SHOES, Slot.PANTS, Slot.WRIST,
+        Slot.RING1, Slot.RING2, Slot.RING3, Slot.RING4,
+        Slot.TRINKET1, Slot.TRINKET2 -> true
+        else -> false
+    }
+
+    /** 品级强度系数 aq：普通 2% / 加强 2.6% / 精英 3.4% / 稀有 4.4% / 史诗 6% / 传奇 8% / 套装 10% */
+    fun aq(q: Quality): Double = when (q) {
+        Quality.GRAY -> 0.020
+        Quality.WHITE -> 0.026
+        Quality.BLUE -> 0.034
+        Quality.PURPLE -> 0.044
+        Quality.ORANGE -> 0.060
+        Quality.GOLD -> 0.080
+        Quality.GREEN -> 0.100
+    }
+
+    /** 该槽位能抽到的后缀池：不能出吸血的槽位把吸血词滤掉（剩暴击 20 + 攻速 20） */
+    fun suffixPool(slot: Slot): List<Affix> =
+        if (allowsLifesteal(slot)) SUFFIXES else SUFFIXES.filter { it.attr != Attr.LEECH }
+
+    fun pickPrefix(rnd: Random): Affix = PREFIXES[rnd.nextInt(PREFIXES.size)]
+
+    fun pickSuffix(slot: Slot, rnd: Random): Affix {
+        val pool = suffixPool(slot)
+        return pool[rnd.nextInt(pool.size)]
+    }
+
+    /** 装备在 [attr] 这一项上吃到的词缀乘算；没词缀 / 词缀不在这项 → 1.0 */
+    fun mult(prefix: String, suffix: String, q: Quality, attr: Attr): Double {
+        val base = aq(q)
+        var m = 1.0
+        prefixOf(prefix)?.let { if (it.attr == attr) m += base * it.kw }
+        suffixOf(suffix)?.let { if (it.attr == attr) m += base * it.kw }
+        return m
+    }
+
+    /** 后缀带来的吸血（百分点，0.8 = +0.8%）：aq × 10 × kw；不是吸血后缀就是 0 */
+    fun lifestealPct(suffix: String, q: Quality): Double {
+        val s = suffixOf(suffix) ?: return 0.0
+        return if (s.attr == Attr.LEECH) aq(q) * 10.0 * s.kw else 0.0
+    }
+
+    /** 这条词缀在 [q] 品级下实际加的幅度（已乘 aq，单位同 aq：比例） */
+    fun value(a: Affix, q: Quality): Double = aq(q) * a.kw
+
+    /** 单词缀文案：`零下二十度（攻 +8%）`；吸血用一位小数 `回血（吸血 +0.7%）` */
+    fun describe(a: Affix, q: Quality): String {
+        val v = value(a, q)
+        val num = if (a.attr == Attr.LEECH) {
+            val tenth = (v * 100.0).roundToInt()
+            "${tenth / 10}.${tenth % 10}"
+        } else (v * 100.0).roundToInt().toString()
+        return "${a.word}（${a.attr.label} +$num%）"
+    }
+
+    /** 一件装备的词缀行：`零下二十度（攻 +8%） · 加班版（暴击 +6%）`；没词缀返回空串 */
+    fun line(prefix: String, suffix: String, q: Quality): String {
+        val parts = ArrayList<String>(2)
+        prefixOf(prefix)?.let { parts += describe(it, q) }
+        suffixOf(suffix)?.let { parts += describe(it, q) }
+        return parts.joinToString(" · ")
+    }
+
+    /** 显示名：`前缀·基础名·后缀`；套装件再套 `【史诗套装】` */
+    fun displayName(set: String?, prefix: String, base: String, suffix: String): String {
+        var s = base
+        if (prefix.isNotBlank()) s = if (s.isBlank()) prefix else "$prefix·$s"
+        if (suffix.isNotBlank()) s = if (s.isBlank()) suffix else "$s·$suffix"
+        return if (set != null) "【$set】$s" else s
+    }
+
+    /** 旧档显示名里拆基础名：`【史诗套装】基础名` 或 `前缀·基础名` */
+    fun legacyBaseName(oldName: String): String {
+        var n = oldName.trim()
+        if (n.startsWith("【")) {
+            val i = n.indexOf("】")
+            if (i >= 0) n = n.substring(i + 1)
+        } else if (n.contains("·")) {
+            n = n.substringAfter("·")
+        }
+        return n
+    }
+
+    /** 旧档按 id 确定性重掷前后缀：同一个 id 永远得到同一组词（迁移只发生一次，之后按新字段读） */
+    fun rerollForId(id: String, slot: Slot): Pair<String, String> {
+        val rnd = Random(id.hashCode() * 31 + 0x5EED)
+        return pickPrefix(rnd).word to pickSuffix(slot, rnd).word
+    }
+}
+
 /** 一件装备 */
 data class Gear(
     val id: String,
@@ -219,26 +334,40 @@ data class Gear(
     val crit: Double,
     val spd: Double,
     var level: Int = 0,
-    val set: String? = null
+    val set: String? = null,
+    /** 前缀词面（见 [GearNamePools.PREFIX]）；空串 = 没词缀（旧档未迁移 / 测试构造） */
+    val prefix: String = "",
+    /** 后缀词面（见 [GearNamePools.SUFFIX]）；空串 = 没词缀 */
+    val suffix: String = "",
+    /** 基础名（不含前后缀、不含【套装】） */
+    val baseName: String = ""
 ) {
-    /** 强化后的实际属性（每 +1 提升 3% 基础，最多 15 级 → 1.45 倍） */
-    fun atkNow(): Int = scaled(atk)
-    fun hpNow(): Int = scaled(hp)
-    fun defNow(): Int = scaled(def)
-    fun critNow(): Double = crit * (1.0 + 0.03 * level)
-    fun spdNow(): Double = spd * (1.0 + 0.03 * level)
+    /** 强化后的实际属性（每 +1 提升 3% 基础，最多 15 级 → 1.45 倍；含词缀乘算） */
+    fun atkNow(): Int = (scaled(atk) * affixMult(Attr.ATK)).roundToInt()
+    fun hpNow(): Int = (scaled(hp) * affixMult(Attr.HP)).roundToInt()
+    fun defNow(): Int = (scaled(def) * affixMult(Attr.DEF)).roundToInt()
+    fun critNow(): Double = crit * (1.0 + 0.03 * level) * affixMult(Attr.CRIT)
+    fun spdNow(): Double = spd * (1.0 + 0.03 * level) * affixMult(Attr.SPD)
+
+    /** 词缀带来的吸血（百分点，0.8 = +0.8%），只可能来自吸血后缀 */
+    fun lifestealNow(): Double = Affixes.lifestealPct(suffix, quality)
+
+    /** 这件装备在 [attr] 上吃到的词缀乘算（没词缀时恒为 1.0） */
+    private fun affixMult(attr: Attr): Double =
+        if (prefix.isEmpty() && suffix.isEmpty()) 1.0 else Affixes.mult(prefix, suffix, quality, attr)
 
     private fun scaled(base: Int): Int = (base * (1.0 + 0.03 * level)).roundToInt()
 
     /** 强化到下一级的费用 */
     fun upgradeCost(): Double = 60.0 * Math.pow(1.62, level.toDouble())
 
-    /** 粗评分：用于比较两件装备（自动换装 / 背包满了熔最差的一件）——按强化后的实际属性算，强化等级不会被低估 */
-    fun score(): Double = atkNow() * 3.0 + hpNow() * 1.0 + defNow() * 2.0 + critNow() * 30.0 + spdNow() * 20.0
+    /** 粗评分：用于比较两件装备（自动换装 / 背包满了熔最差的一件）——按强化后的实际属性（含词缀）算 */
+    fun score(): Double = atkNow() * 3.0 + hpNow() * 1.0 + defNow() * 2.0 + critNow() * 30.0 + spdNow() * 20.0 + lifestealNow() * 30.0
 
-    /** 这件装备主要强在哪一项（自动熔炼按属性筛选时用） */
+    /** 这件装备主要强在哪一项（自动熔炼按属性筛选时用）：带吸血后缀直接归「吸血」，否则按实际值取最大 */
     fun primaryAttr(): Attr {
-        val scores = doubleArrayOf(atk * 3.0, hp * 1.0, def * 2.0, crit * 30.0, spd * 20.0)
+        if (Affixes.suffixOf(suffix)?.attr == Attr.LEECH) return Attr.LEECH
+        val scores = doubleArrayOf(atkNow() * 3.0, hpNow() * 1.0, defNow() * 2.0, critNow() * 30.0, spdNow() * 20.0)
         var best = 0
         for (i in 1 until scores.size) if (scores[i] > scores[best]) best = i
         return Attr.values()[best]
@@ -246,48 +375,21 @@ data class Gear(
 }
 
 object GearFactory {
-    private val WEAPONS = listOf(
-        "管钳", "活动扳手", "管子割刀", "热熔机", "压力钳", "打压泵", "除污器", "水表扳手", "铁锤", "疏通簧"
-    )
-    private val KEY_ORIGINAL = listOf(
-        "原装一字锁闭阀钥匙", "原装十字锁闭阀钥匙", "原装A型锁闭阀钥匙", "原装B型锁闭阀钥匙",
-        "原装C型锁闭阀钥匙", "原装D型锁闭阀钥匙", "原装智能卡锁闭阀钥匙"
-    )
-    private val KEY_SELF = listOf(
-        "自配一字锁闭阀钥匙", "自配十字锁闭阀钥匙", "自配A型锁闭阀钥匙", "自配B型锁闭阀钥匙",
-        "自配C型锁闭阀钥匙", "自配D型锁闭阀钥匙", "自配智能卡锁闭阀钥匙"
-    )
-    private val GLOVE = listOf("三针劳保手套", "绝缘橡胶手套", "牛皮焊接手套", "迪卡侬防寒手套", "北面抓绒手套", "安踏运动手套")
-    private val WRIST = listOf("李宁护腕", "迪卡侬护腕", "北面加压护腕", "骆驼保暖护腕", "安踏弹力护腕")
-    private val VEST = listOf("优衣库羽绒背心", "骆驼抓绒背心", "北面轻量背心", "雅戈尔羊毛背心", "恒源祥保暖背心")
-    private val SHIRT = listOf("海澜之家保暖衬衣", "优衣库法兰绒衬衣", "七匹狼纯棉衬衣", "雅戈尔免烫衬衣", "森马加绒衬衣")
-    private val COAT = listOf("波司登羽绒服", "北面冲锋衣", "骆驼工装外套", "海澜之家羊毛大衣", "优衣库轻型羽绒外套")
-    private val WAIST = listOf("恒源祥羊绒马甲", "雅戈尔西装马甲", "骆驼多袋马甲", "南极人保暖马甲")
-    private val PANTS = listOf("优衣库加绒裤", "七匹狼休闲裤", "北面软壳冲锋裤", "海澜之家西裤", "骆驼工装裤")
-    private val SOCKS = listOf("恒源祥羊毛袜", "迪卡侬运动袜", "南极人加厚棉袜", "优衣库HEATTECH袜")
-    private val SHOES = listOf("骆驼工装靴", "迪卡侬徒步鞋", "安踏保暖跑鞋", "李宁户外鞋", "北面登山鞋")
-    private val NECKLACE = listOf("周大福金项链", "老凤祥银项链", "潮宏基锁骨链", "中国黄金福字链", "潘多拉串珠项链")
-    private val RING = listOf("周大福足金戒指", "老凤祥素圈戒指", "中国黄金转运珠戒指", "潮宏基碎钻戒指", "潘多拉珐琅戒指")
-    private val TRINKET = listOf("卡西欧电子表", "天梭机械表", "浪琴腕表", "飞亚达石英表", "华为手环", "小米智能表")
-
-    private val PREFIX = listOf(
-        "加固", "精制", "老班长", "检修", "退休", "供暖所", "换热站", "抢修", "零下二十度", "热水"
-    )
-
-    private fun pool(slot: Slot, rnd: Random): List<String> = when (slot) {
-        Slot.MAIN, Slot.OFF -> if (rnd.nextBoolean()) WEAPONS + KEY_ORIGINAL + KEY_SELF else KEY_ORIGINAL + KEY_SELF + WEAPONS
-        Slot.GLOVES -> GLOVE
-        Slot.WRIST -> WRIST
-        Slot.VEST -> VEST
-        Slot.SHIRT -> SHIRT
-        Slot.COAT -> COAT
-        Slot.WAIST -> WAIST
-        Slot.PANTS -> PANTS
-        Slot.SOCKS -> SOCKS
-        Slot.SHOES -> SHOES
-        Slot.NECKLACE -> NECKLACE
-        Slot.RING1, Slot.RING2, Slot.RING3, Slot.RING4 -> RING
-        Slot.TRINKET1, Slot.TRINKET2 -> TRINKET
+    /** 基础名池（2.0.23 起按槽位分开，词面与条数见 [GearNamePools]：武器 120，其余 12 池各 80） */
+    fun basePool(slot: Slot): List<String> = when (slot) {
+        Slot.MAIN, Slot.OFF -> GearNamePools.WEAPONS
+        Slot.GLOVES -> GearNamePools.GLOVE
+        Slot.WRIST -> GearNamePools.WRIST
+        Slot.VEST -> GearNamePools.VEST
+        Slot.SHIRT -> GearNamePools.SHIRT
+        Slot.COAT -> GearNamePools.COAT
+        Slot.WAIST -> GearNamePools.WAIST
+        Slot.PANTS -> GearNamePools.PANTS
+        Slot.SOCKS -> GearNamePools.SOCKS
+        Slot.SHOES -> GearNamePools.SHOES
+        Slot.NECKLACE -> GearNamePools.NECKLACE
+        Slot.RING1, Slot.RING2, Slot.RING3, Slot.RING4 -> GearNamePools.RING
+        Slot.TRINKET1, Slot.TRINKET2 -> GearNamePools.TRINKET
     }
 
     /** 槽位权重：决定这件装备偏向攻击 / 生命 / 防御 / 暴击 */
@@ -376,8 +478,10 @@ object GearFactory {
         val crit = w[3] * (22.0 + 10.0 * q.ordinal)
         val spd = w[4] * (46.0 + 18.0 * q.ordinal)
 
-        val base = pool(slot, rnd).random(rnd)
-        val prefix = if (q == Quality.GREEN) "" else PREFIX.random(rnd)
+        // 命名：前缀·基础名·后缀（套装件也带前后缀，前面再套【xx套装】）
+        val base = basePool(slot).random(rnd)
+        val prefix = Affixes.pickPrefix(rnd).word
+        val suffix = Affixes.pickSuffix(slot, rnd).word
         val setName = if (q == Quality.GREEN) {
             when (variant) {
                 MobVariant.BOSS -> "传奇套装"
@@ -385,11 +489,7 @@ object GearFactory {
                 else -> "史诗套装"
             }
         } else null
-
-        val displayName = when {
-            q == Quality.GREEN -> "【$setName】$base"
-            else -> "$prefix·$base"
-        }
+        val displayName = Affixes.displayName(setName, prefix, base, suffix)
         return Gear(
             id = "g" + System.nanoTime().toString(36) + rnd.nextInt(9999),
             slot = slot,
@@ -397,7 +497,10 @@ object GearFactory {
             name = displayName,
             atk = atk, hp = hp, def = def,
             crit = crit, spd = spd,
-            set = setName
+            set = setName,
+            prefix = prefix,
+            suffix = suffix,
+            baseName = base
         )
     }
 }
@@ -673,9 +776,12 @@ object Stats {
      */
     fun panel(level: Int, gear: List<Gear>, prestiges: Int, keyMult: Double = 1.0): Panel {
         var atk = 0.0; var hp = 0.0; var def = 0.0; var crit = 0.0; var spd = 0.0
+        var gearLifesteal = 0.0
         val sets = HashMap<String, Int>()
         for (g in gear) {
             atk += g.atkNow(); hp += g.hpNow(); def += g.defNow(); crit += g.critNow(); spd += g.spdNow()
+            // 吸血：后缀词缀（百分点）与套装 10 件档（比例）同一条加法汇总，统一换成小数比例
+            gearLifesteal += g.lifestealNow() / 100.0
             g.set?.let { sets[it] = (sets[it] ?: 0) + 1 }
         }
         // 套装档位：2 攻 / 4 血 / 6 暴击 / 8 攻速 / 10 吸血，数值按套装的档位（史诗基数，传奇 +5，远古 +10）
@@ -694,7 +800,7 @@ object Stats {
         val totalCrit = (5.0 + crit + setCrit).coerceAtMost(75.0)
         // 攻速：装备的「速 +x%」和套装的攻速档同一条加法汇总，仍受 3.00/s 封顶
         val totalSpd = (1.0 + (spd + setSpd) / 100.0).coerceAtMost(3.0)
-        return Panel(totalAtk, totalHp, totalDef, totalCrit, totalSpd, setAtk + setHp, setSpd, setLifesteal)
+        return Panel(totalAtk, totalHp, totalDef, totalCrit, totalSpd, setAtk + setHp, setSpd, setLifesteal + gearLifesteal)
     }
 
     fun levelCost(level: Int): Double = 80.0 * Math.pow(1.32, level.toDouble())

@@ -659,9 +659,14 @@ private fun GearTab(engine: GameEngine) {
                                 fontSize = 12.5.sp,
                                 fontWeight = if (g == null) FontWeight.Normal else FontWeight.SemiBold,
                                 color = if (g == null) MaterialTheme.colorScheme.outline else Color(g.quality.color.toInt()),
-                                modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                modifier = Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis)
                         }
                         if (g != null) {
+                            val affix = Affixes.line(g.prefix, g.suffix, g.quality)
+                            if (affix.isNotBlank()) {
+                                Text("词缀：$affix", fontSize = 10.sp, color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.padding(top = 2.dp))
+                            }
                             Text(
                                 "攻 +${g.atkNow()} · 血 +${g.hpNow()} · 防 +${g.defNow()} · 暴 +${String.format("%.1f", g.critNow())}% · 速 +${String.format("%.1f", g.spdNow())}%  ${if (g.level > 0) "+${g.level}" else ""}",
                                 fontSize = 10.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -736,8 +741,13 @@ private fun GearTab(engine: GameEngine) {
                                 modifier = Modifier.width(70.dp))
                             Text(g.name, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold,
                                 color = Color(g.quality.color.toInt()),
-                                modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                modifier = Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis)
                             Text("【${g.quality.label}】", fontSize = 10.5.sp, color = Color(g.quality.color.toInt()))
+                        }
+                        val bagAffix = Affixes.line(g.prefix, g.suffix, g.quality)
+                        if (bagAffix.isNotBlank()) {
+                            Text("词缀：$bagAffix", fontSize = 10.sp, color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.padding(top = 2.dp))
                         }
                         Text(
                             "攻 +${g.atkNow()} · 血 +${g.hpNow()} · 防 +${g.defNow()} · 暴 +${String.format("%.1f", g.critNow())}%",
@@ -832,7 +842,8 @@ private fun SmeltDialog(engine: GameEngine, onClose: () -> Unit) {
                 Text("按属性参与（按装备最强的那一项判定）", fontSize = 11.sp,
                     color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(top = 10.dp, bottom = 6.dp))
                 ChipGrid(
-                    Attr.values().map { Triple(it.label, it.name in engine.save.smeltAttrs, null) }
+                    Attr.values().map { Triple(it.label, it.name in engine.save.smeltAttrs, null) },
+                    columns = 3
                 ) { i -> engine.toggleSmeltAttr(Attr.values()[i]) }
                 Text(
                     if (engine.save.smeltAttrs.isEmpty())
@@ -1002,7 +1013,9 @@ private fun GrowthTab(engine: GameEngine) {
                     "灰色/白色只有普通级；蓝色/紫色多一档「+」；橙色/金色有「+ / ++ / S / SS」四档，属性逐级翻倍。\n" +
                         "用暖户多为低级别；未用暖户从稀有起；上年用今年未用是高阶怪；禁止缴费户全是 SS，最难也最肥。\n" +
                         "套装（绿色）：按掉落怪分史诗/传奇/远古三套，同名才计数；2 件攻 +10%、4 件血 +12%、6 件暴击 +6、8 件攻速 +5%、10 件吸血 5%（史诗基数，传奇每档 +5、远古每档 +10）。\n" +
-                        "自动熔炼按品级 + 主属性筛背包；自动换装按换上后的整块面板算战力（含套装凑齐/拆散），更高才换，换装按血量百分比折算；自动换图先在小区内换楼，小区清空后按难度从低到高换下一个小区。\n" +
+                        "词缀：装备名＝前缀·基础名·后缀（套装件是【xx套装】前缀·基础名·后缀，照样带词缀）。前缀 50 条只出攻/血/防，后缀 60 条只出暴击/攻速/吸血，吸血后缀只在袜子、鞋、裤子、护腕、4 枚戒指、2 个饰品这 10 个槽位出。\n" +
+                        "词缀强度按品级递增：普通 2% / 加强 2.6% / 精英 3.4% / 稀有 4.4% / 史诗 6% / 传奇 8% / 套装 10%；每条词权重 0.6（弱）到 1.6（极品）。攻/血/防/暴击/攻速＝本件强化后数值 ×（1 + 品级系数 × 权重），吸血＝品级系数 × 10 × 权重 个百分点（例：套装件「回血」权重 1.2 → 吸血 +1.2%）。\n" +
+                        "自动熔炼按品级 + 主属性筛背包（带吸血后缀的装备主属性直接算吸血）；自动换装按换上后的整块面板算战力（含套装凑齐/拆散与词缀），更高才换，换装按血量百分比折算；自动换图先在小区内换楼，小区清空后按难度从低到高换下一个小区。\n" +
                         "挂机收益随击败数增长，离线最多结算 8 小时、按 6 折。\n" +
                         "全局加速只压缩时间流速（1× 到当前级别上限），挂机与离线结算同速放大，属性一点不加。",
                     fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant

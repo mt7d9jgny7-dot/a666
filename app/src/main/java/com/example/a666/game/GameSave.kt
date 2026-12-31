@@ -93,6 +93,7 @@ data class GameSave(
         put("autoSmelt", autoSmelt); put("bagUp", bagUp); put("speed", speed)
         put("lc", lastComm); put("lb", lastBld)
         put("kl", keyLevelCode)
+        put("sv", SAVE_VERSION)
         put("smeltQ", smeltQualities.joinToString(","))
         put("smeltA", smeltAttrs.joinToString(","))
         put("equipped", JSONObject().apply {
@@ -106,6 +107,11 @@ data class GameSave(
     companion object {
         private const val PREF_BASE = "a666_game_v1"
         private const val KEY = "save"
+
+        /**
+         * 存档版本：1 = 2.0.22 及更早（无词缀）；2 = 2.0.23 起（词缀字段 + 自动熔炼「吸血」属性）。
+         */
+        const val SAVE_VERSION = 2
 
         /** 背包基础格数 / 每次扩容格数 / 上限 / 首次扩容价 */
         const val BAG_BASE = 60
@@ -163,6 +169,8 @@ data class GameSave(
                     s.smeltAttrs.clear()
                     o.optString("smeltA").split(",").map { it.trim() }.filter { it.isNotEmpty() }.forEach { s.smeltAttrs.add(it) }
                 }
+                // 2.0.23 新加「吸血」熔炼属性：旧存档（sv=1）里不会有它，补勾上；新版存档按用户自己的勾选读
+                if (o.optInt("sv", 1) < SAVE_VERSION && o.has("smeltA")) s.smeltAttrs.add(Attr.LEECH.name)
                 o.optJSONObject("equipped")?.let { eq ->
                     for (k in eq.keys()) {
                         val g = eq.optJSONObject(k)?.let { gearFromJson(it) }
@@ -205,16 +213,39 @@ private fun gearToJson(g: Gear): JSONObject = JSONObject().apply {
     put("i", g.id); put("s", g.slot.name); put("q", g.quality.name); put("n", g.name)
     put("a", g.atk); put("h", g.hp); put("d", g.def); put("c", g.crit); put("p", g.spd)
     put("l", g.level); g.set?.let { put("set", it) }
+    // 2.0.23 词缀：基础名 + 前后缀词面；读档按这三项重算显示名，n 只做兜底
+    put("bn", g.baseName); put("pf", g.prefix); put("sf", g.suffix)
 }
 
 private fun gearFromJson(o: JSONObject): Gear? = runCatching {
+    val slot = Slot.valueOf(o.getString("s"))
+    val quality = Quality.valueOf(o.getString("q"))
+    val set = o.optString("set").ifBlank { null }
+    val id = o.optString("i")
+    val oldName = o.optString("n")
+    // 2.0.22 及更早的存档没有 pf/sf：从旧显示名拆基础名，再按 id 确定性重掷一组前后缀
+    val legacy = !o.has("pf") && !o.has("sf")
+    val base: String
+    val prefix: String
+    val suffix: String
+    if (legacy) {
+        base = Affixes.legacyBaseName(oldName)
+        val rolled = Affixes.rerollForId(id, slot)
+        prefix = rolled.first
+        suffix = rolled.second
+    } else {
+        base = o.optString("bn").ifBlank { Affixes.legacyBaseName(oldName) }
+        prefix = o.optString("pf")
+        suffix = o.optString("sf")
+    }
     Gear(
-        id = o.optString("i"),
-        slot = Slot.valueOf(o.getString("s")),
-        quality = Quality.valueOf(o.getString("q")),
-        name = o.optString("n"),
+        id = id,
+        slot = slot,
+        quality = quality,
+        name = Affixes.displayName(set, prefix, base, suffix),
         atk = o.optInt("a"), hp = o.optInt("h"), def = o.optInt("d"),
         crit = o.optDouble("c"), spd = o.optDouble("p"),
-        level = o.optInt("l"), set = o.optString("set").ifBlank { null }
+        level = o.optInt("l"), set = set,
+        prefix = prefix, suffix = suffix, baseName = base
     )
 }.getOrNull()
