@@ -800,7 +800,8 @@ private fun setBonusText(b: SetBonus): String {
     if (b.atk > 0.0) parts += "攻 +${(b.atk * 100).roundToInt()}%"
     if (b.hp > 0.0) parts += "血 +${(b.hp * 100).roundToInt()}%"
     if (b.crit > 0.0) parts += "暴击 +${b.crit.roundToInt()}"
-    if (b.spd > 0.0) parts += "攻速 +${(b.spd * 100).roundToInt()}%"
+    // 攻速档本身存的就是百分点（5.0 = +5%），不要再乘 100
+    if (b.spd > 0.0) parts += "攻速 +${b.spd.roundToInt()}%"
     if (b.lifesteal > 0.0) parts += "吸血 ${(b.lifesteal * 100).roundToInt()}%"
     return parts.joinToString(" · ")
 }
