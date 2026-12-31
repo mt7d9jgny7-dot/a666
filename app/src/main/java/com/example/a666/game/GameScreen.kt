@@ -283,6 +283,8 @@ private fun Chip(text: String, on: Boolean, tint: Color? = null, onClick: () -> 
         pale -> Color(0xFF16202B)
         else -> lerp(base, Color(0xFF0B1016), 0.35f)
     }
+    // 长标签（如「开发者×3.0」）降一档字号，避免加「✓」后被挤成省略号
+    val tight = text.length >= 6
     Box(
         Modifier
             .fillMaxWidth()
@@ -301,9 +303,9 @@ private fun Chip(text: String, on: Boolean, tint: Color? = null, onClick: () -> 
             horizontalArrangement = Arrangement.spacedBy(2.dp),
             modifier = Modifier.padding(horizontal = 4.dp)
         ) {
-            if (on) Text("✓", fontSize = 10.sp, color = label, fontWeight = FontWeight.Bold)
+            if (on) Text("✓", fontSize = if (tight) 9.sp else 10.sp, color = label, fontWeight = FontWeight.Bold)
             Text(
-                text, fontSize = 12.sp,
+                text, fontSize = if (tight) 10.5.sp else 12.sp,
                 color = label,
                 fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
                 maxLines = 1, softWrap = false,
@@ -314,13 +316,14 @@ private fun Chip(text: String, on: Boolean, tint: Color? = null, onClick: () -> 
     }
 }
 
-/** 胶囊网格：固定 4 列，空位用 Spacer 占宽，保证所有胶囊一样大 */
+/** 胶囊网格：默认固定 4 列，空位用 Spacer 占宽，保证同一网格里所有胶囊一样大；长标签的行可传 3 列 */
 @Composable
 private fun ChipGrid(
     labels: List<Triple<String, Boolean, Color?>>,
+    columns: Int = 4,
     onClick: (Int) -> Unit
 ) {
-    val cols = 4
+    val cols = columns.coerceAtLeast(1)
     labels.chunked(cols).forEachIndexed { rowIdx, chunk ->
         if (rowIdx > 0) Spacer(Modifier.height(8.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
@@ -851,7 +854,8 @@ private fun GrowthTab(engine: GameEngine) {
                     ChipGrid(
                         choices.map {
                             Triple("${it.label}×${String.format("%.1f", it.statMultiplier())}", it == engine.activeLevel, null)
-                        }
+                        },
+                        columns = 3
                     ) { i -> engine.setKeyLevel(choices[i]) }
                 }
             }
