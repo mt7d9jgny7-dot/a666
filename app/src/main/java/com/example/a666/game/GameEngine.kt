@@ -551,7 +551,9 @@ class GameEngine private constructor(private val ctx: Context) {
     private fun strike(p: Panel, m: Mob) {
         val crit = rnd.nextDouble() * 100.0 < p.crit
         val dmg = p.atk * (if (crit) 1.7 else 1.0)
+        val real = min(dmg, mobHp.coerceAtLeast(0.0))   // 吸血只按实际打掉的血算，溢出刀不虚增
         mobHp -= dmg
+        if (p.lifesteal > 0.0 && playerHp > 0.0) playerHp = min(p.hp, playerHp + real * p.lifesteal)
         if (mobHp <= 0.0) win(m)
     }
 
@@ -578,10 +580,17 @@ class GameEngine private constructor(private val ctx: Context) {
         val g = GearFactory.make(m.kind, m.tier, m.variant, m.scale, rnd, diff)
         addLog("掉落【${g.quality.label}】${g.name}")
         val old = save.equipped[g.slot.name]
-        if (old == null || g.score() > old.score()) {
+        // 自动换装：把候选临时套进已装备，按整块面板（含套装凑齐/拆散）算综合战力，换后更高才换
+        val better = old == null || Stats.combatPower(panelIfEquipped(g)) > Stats.combatPower(panel())
+        if (better) {
+            val oldHp = panel().hp
+            val ratio = if (oldHp > 0.0) (playerHp / oldHp).coerceIn(0.0, 1.0) else 1.0
             if (old != null) pushBag(old)
             save.equipped[g.slot.name] = g
             invalidatePanel()
+            // 换装不回满血：按换装前的血量比例换算到新上限（和 equip() 同口径）
+            val newHp = panel().hp
+            if (playerHp > 0.0) playerHp = (ratio * newHp).coerceIn(1.0, newHp)
             if (old != null) addLog("  换下 ${old.name}，已放进背包。")
         } else {
             pushBag(g)
@@ -592,6 +601,12 @@ class GameEngine private constructor(private val ctx: Context) {
             save.points += worst.score() * 0.04
             addLog("背包超重，自动熔掉 ${worst.name}。")
         }
+    }
+
+    /** 把候选装备临时套进已装备后算出的面板（不改存档，只用于自动换装对比） */
+    private fun panelIfEquipped(g: Gear): Panel {
+        val list = save.equipped.values.filter { it.slot != g.slot } + g
+        return Stats.panel(save.level, list, save.prestiges, levelMult)
     }
 
     private fun pushBag(g: Gear) {

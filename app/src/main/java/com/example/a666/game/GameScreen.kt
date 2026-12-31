@@ -166,7 +166,8 @@ private fun StatusBar(engine: GameEngine) {
             }
             Spacer(Modifier.height(4.dp))
             Text(
-                "攻 ${p.atk.roundToInt()}  ·  血 ${p.hp.roundToInt()}  ·  防 ${p.def.roundToInt()}  ·  暴击 ${String.format("%.1f", p.crit)}%  ·  攻速 ${String.format("%.2f", p.spd)}/s",
+                "攻 ${p.atk.roundToInt()}  ·  血 ${p.hp.roundToInt()}  ·  防 ${p.def.roundToInt()}  ·  暴击 ${String.format("%.1f", p.crit)}%  ·  攻速 ${String.format("%.2f", p.spd)}/s" +
+                    if (p.lifesteal > 0.0) "  ·  吸血 ${(p.lifesteal * 100).roundToInt()}%" else "",
                 fontSize = 11.5.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -646,6 +647,7 @@ private fun GearTab(engine: GameEngine) {
 
     if (!bagMode) {
         LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            item { SetBonusCard(engine) }
             items(Slot.values().toList(), key = { it.name }) { slot ->
                 val g = engine.save.equipped[slot.name]
                 Card(shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth()) {
@@ -757,6 +759,50 @@ private fun GearTab(engine: GameEngine) {
             }
         }
     }
+}
+
+/** 装备页「套装」卡：每套的件数、已生效加成、下一档还差几件（身上没有套装件时整张卡不显示） */
+@Composable
+private fun SetBonusCard(engine: GameEngine) {
+    val counts = Stats.setCounts(engine.save.equipped.values)
+    if (counts.isEmpty()) return
+    val order = listOf("史诗套装", "传奇套装", "远古套装")
+    val rows = order.mapNotNull { n -> counts[n]?.let { n to it } } +
+        counts.filterKeys { it !in order }.map { it.key to it.value }
+    Card(shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+            Text("套装（同名才计数）", fontSize = 11.sp, color = MaterialTheme.colorScheme.outline)
+            for ((name, n) in rows) {
+                Spacer(Modifier.height(4.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(name, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF57C57A))
+                    Text(" · $n 件", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.weight(1f))
+                    val next = Stats.SET_THRESHOLDS.firstOrNull { it > n }
+                    Text(
+                        if (next == null) "已满档" else "下一档 $next 件：${setBonusText(Stats.setTierBonus(name, next))}",
+                        fontSize = 10.5.sp, color = MaterialTheme.colorScheme.outline
+                    )
+                }
+                val active = Stats.setBonusOf(name, n)
+                if (!active.isZero) {
+                    Text("已生效：${setBonusText(active)}", fontSize = 10.5.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
+    }
+}
+
+/** 把套装加成写成一行短文案（数值为 0 的项不写） */
+private fun setBonusText(b: SetBonus): String {
+    val parts = ArrayList<String>()
+    if (b.atk > 0.0) parts += "攻 +${(b.atk * 100).roundToInt()}%"
+    if (b.hp > 0.0) parts += "血 +${(b.hp * 100).roundToInt()}%"
+    if (b.crit > 0.0) parts += "暴击 +${b.crit.roundToInt()}"
+    if (b.spd > 0.0) parts += "攻速 +${(b.spd * 100).roundToInt()}%"
+    if (b.lifesteal > 0.0) parts += "吸血 ${(b.lifesteal * 100).roundToInt()}%"
+    return parts.joinToString(" · ")
 }
 
 /** 自动熔炼设置弹窗：开关 + 品级/属性胶囊网格，胶囊统一尺寸 */
@@ -954,7 +1000,8 @@ private fun GrowthTab(engine: GameEngine) {
                 Text(
                     "灰色/白色只有普通级；蓝色/紫色多一档「+」；橙色/金色有「+ / ++ / S / SS」四档，属性逐级翻倍。\n" +
                         "用暖户多为低级别；未用暖户从稀有起；上年用今年未用是高阶怪；禁止缴费户全是 SS，最难也最肥。\n" +
-                        "自动熔炼按品级 + 主属性筛背包；自动换图先在小区内换楼，小区清空后按难度从低到高换下一个小区。\n" +
+                        "套装（绿色）：按掉落怪分史诗/传奇/远古三套，同名才计数；2 件攻 +10%、4 件血 +12%、6 件暴击 +6、8 件攻速 +5%、10 件吸血 5%（史诗基数，传奇每档 +5、远古每档 +10）。\n" +
+                        "自动熔炼按品级 + 主属性筛背包；自动换装按换上后的整块面板算战力（含套装凑齐/拆散），更高才换，换装按血量百分比折算；自动换图先在小区内换楼，小区清空后按难度从低到高换下一个小区。\n" +
                         "挂机收益随击败数增长，离线最多结算 8 小时、按 6 折。\n" +
                         "全局加速只压缩时间流速（1× 到当前级别上限），挂机与离线结算同速放大，属性一点不加。",
                     fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant

@@ -539,6 +539,18 @@ object Combat {
     }
 }
 
+/** 一套套装已生效的档位加成汇总：攻/血是乘算比例，暴击是百分点，攻速是百分点，吸血是比例 */
+data class SetBonus(
+    val atk: Double = 0.0,
+    val hp: Double = 0.0,
+    val crit: Double = 0.0,
+    val spd: Double = 0.0,
+    val lifesteal: Double = 0.0
+) {
+    operator fun plus(o: SetBonus) = SetBonus(atk + o.atk, hp + o.hp, crit + o.crit, spd + o.spd, lifesteal + o.lifesteal)
+    val isZero: Boolean get() = atk == 0.0 && hp == 0.0 && crit == 0.0 && spd == 0.0 && lifesteal == 0.0
+}
+
 /** 玩家面板 */
 data class Panel(
     val atk: Double,
@@ -546,7 +558,9 @@ data class Panel(
     val def: Double,
     val crit: Double,
     val spd: Double,
-    val setBonus: Double
+    val setBonus: Double,
+    val setSpd: Double = 0.0,
+    val lifesteal: Double = 0.0
 )
 
 object Stats {
@@ -603,6 +617,57 @@ object Stats {
 
     fun baseDef(level: Int): Double = BASE_DEF_1 * levelMult(level)
 
+    /** 套装档位：2/4/6/8/10 件各解锁一条，达到就永久生效，后面的档位累加全拿 */
+    val SET_THRESHOLDS = listOf(2, 4, 6, 8, 10)
+
+    /**
+     * 三套套装每档的基数增量：史诗是基数（+0），传奇每档 +5，远古每档 +10。
+     * 增量同时加到五档数值上：攻/血是百分点、暴击是点、攻速是百分点、吸血是百分点。
+     */
+    fun setTierBump(setName: String?): Double = when (setName) {
+        "传奇套装" -> 5.0
+        "远古套装" -> 10.0
+        else -> 0.0
+    }
+
+    /** 单档效果：史诗 2 件攻 +10%、4 件血 +12%、6 件暴击 +6、8 件攻速 +5%、10 件吸血 +5%（传奇 +5、远古 +10） */
+    fun setTierBonus(setName: String?, need: Int): SetBonus {
+        if (setName == null) return SetBonus()
+        val bump = setTierBump(setName)
+        return when (need) {
+            2 -> SetBonus(atk = (10.0 + bump) / 100.0)
+            4 -> SetBonus(hp = (12.0 + bump) / 100.0)
+            6 -> SetBonus(crit = 6.0 + bump)
+            8 -> SetBonus(spd = 5.0 + bump)
+            10 -> SetBonus(lifesteal = (5.0 + bump) / 100.0)
+            else -> SetBonus()
+        }
+    }
+
+    /** 某套穿 [count] 件的已生效加成：所有「门槛 ≤ count」的档位累加 */
+    fun setBonusOf(setName: String?, count: Int): SetBonus {
+        var b = SetBonus()
+        for (need in SET_THRESHOLDS) if (count >= need) b += setTierBonus(setName, need)
+        return b
+    }
+
+    /** 已装备里每套的件数（只认带套名的件，同名同套才计数） */
+    fun setCounts(equipped: Collection<Gear>): Map<String, Int> {
+        val m = LinkedHashMap<String, Int>()
+        for (g in equipped) {
+            val s = g.set ?: continue
+            m[s] = (m[s] ?: 0) + 1
+        }
+        return m
+    }
+
+    /**
+     * 自动换装用的综合战力：把「攻」换成期望秒伤（暴击 1.7 倍的期望 × 攻速 × 吸血），
+     * 血/防沿用战力指数的权重（1 : 0.20 : 1.5）。按整块面板算，套装凑齐/拆散自然计入。
+     */
+    fun combatPower(p: Panel): Double =
+        powerOf(p.atk * (1.0 + 0.7 * p.crit / 100.0) * p.spd * (1.0 + p.lifesteal), p.hp, p.def)
+
     /**
      * @param keyMult 授权 Key 级别带来的属性倍率（基础 1.0 / 标准 1.2 / 专业 1.5 / 内测 2.0 / 开发者 3.0 / 所有者 5.0）
      */
@@ -613,12 +678,11 @@ object Stats {
             atk += g.atkNow(); hp += g.hpNow(); def += g.defNow(); crit += g.critNow(); spd += g.spdNow()
             g.set?.let { sets[it] = (sets[it] ?: 0) + 1 }
         }
-        // 套装：2 件 +10% 攻，4 件 +12% 血，6 件 +6% 暴击
-        var setAtk = 0.0; var setHp = 0.0; var setCrit = 0.0
-        for ((_, n) in sets) {
-            if (n >= 2) setAtk += 0.10
-            if (n >= 4) setHp += 0.12
-            if (n >= 6) setCrit += 6.0
+        // 套装档位：2 攻 / 4 血 / 6 暴击 / 8 攻速 / 10 吸血，数值按套装的档位（史诗基数，传奇 +5，远古 +10）
+        var setAtk = 0.0; var setHp = 0.0; var setCrit = 0.0; var setSpd = 0.0; var setLifesteal = 0.0
+        for ((name, n) in sets) {
+            val b = setBonusOf(name, n)
+            setAtk += b.atk; setHp += b.hp; setCrit += b.crit; setSpd += b.spd; setLifesteal += b.lifesteal
         }
         val pMult = 1.0 + 0.15 * prestiges
         val baseAtk = baseAtk(level)
@@ -628,8 +692,9 @@ object Stats {
         val totalHp = (baseHp + hp) * pMult * (1.0 + setHp) * keyMult
         val totalDef = (baseDef + def) * pMult * keyMult
         val totalCrit = (5.0 + crit + setCrit).coerceAtMost(75.0)
-        val totalSpd = (1.0 + spd / 100.0).coerceAtMost(3.0)
-        return Panel(totalAtk, totalHp, totalDef, totalCrit, totalSpd, setAtk + setHp)
+        // 攻速：装备的「速 +x%」和套装的攻速档同一条加法汇总，仍受 3.00/s 封顶
+        val totalSpd = (1.0 + (spd + setSpd) / 100.0).coerceAtMost(3.0)
+        return Panel(totalAtk, totalHp, totalDef, totalCrit, totalSpd, setAtk + setHp, setSpd, setLifesteal)
     }
 
     fun levelCost(level: Int): Double = 80.0 * Math.pow(1.32, level.toDouble())
