@@ -128,6 +128,48 @@ data class OaOutingTemplate(
 private fun parseHm(text: String): LocalTime? =
     runCatching { LocalTime.parse(text) }.getOrNull()
 
+/**
+ * 「明日填报计划」的判定与文案（「今日计划」卡最下方那一行）。
+ *
+ * 判定口径与排闹钟、执行端完全同源：总开关开 && 模板已启用 && [OaOutingTemplate.on]（含节假日 / 调休补班），
+ * 不会出现「页面说明天有、闹钟不排」。
+ */
+object OaOutingTomorrow {
+    private const val WEEK = "一二三四五六日"
+
+    /** 该日期不执行本模板的原因；会执行返回 null。顺序：模板未启用 → 法定节假日 → 周末 → 星期未勾选。 */
+    fun skipReason(t: OaOutingTemplate, date: LocalDate): String? = when {
+        !t.active -> "当前模板未启用"
+        OaHoliday.isHoliday(date) -> "法定节假日"
+        !OaHoliday.isMakeupWorkday(date) && date.dayOfWeek.value > 5 -> "周末"
+        !t.on(date) -> "模板未勾选周${WEEK[date.dayOfWeek.value - 1]}"
+        else -> null
+    }
+
+    fun dateText(date: LocalDate): String =
+        "${OaTime.dateKey(date)} 周${WEEK[date.dayOfWeek.value - 1]}"
+
+    /**
+     * 有：`明日填报计划（2026-12-31 周四）：有 · 第1段 06:10–06:30 · 预计 06:22:41`
+     * 无：`明日填报计划（2027-01-01 周五）：无 · 法定节假日`
+     * [planned] 与闹钟共用 [OaOutingPlanStore.plannedFillAt] 落盘的同一份随机时刻。
+     */
+    fun line(
+        t: OaOutingTemplate,
+        date: LocalDate,
+        enabled: Boolean,
+        planned: List<Pair<OaOutingTemplate.Period, Long>>
+    ): String {
+        val head = "明日填报计划（${dateText(date)}）："
+        val reason = if (!enabled) "自动报外出单未开启" else skipReason(t, date)
+        if (reason != null) return head + "无 · $reason"
+        val segs = planned.joinToString(" · ") { (p, at) ->
+            "第${p.index + 1}段 ${p.fillStart}–${p.fillEnd} · 预计 ${OaTime.format(at)}"
+        }
+        return head + "有 · " + segs
+    }
+}
+
 /** 「7分52秒」这类人话时长，用在「超窗多少」的痕迹里 */
 private fun spanText(ms: Long): String {
     val total = (ms / 1000L).coerceAtLeast(0L)

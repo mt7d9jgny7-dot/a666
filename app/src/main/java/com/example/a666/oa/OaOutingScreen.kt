@@ -21,6 +21,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.Card
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -253,7 +254,9 @@ private data class OutingPlanRow(
 private data class OutingPlanSnapshot(
     val day: OaOutingRunStore.DayState,
     val rows: List<OutingPlanRow>,
-    val skipReason: String?
+    val skipReason: String?,
+    val tomorrowText: String,
+    val tomorrowHasPlan: Boolean
 )
 
 @Composable
@@ -315,6 +318,8 @@ private fun TodayPlanCard(template: OaOutingTemplate, enabled: Boolean, tick: In
 
     // 计划/执行状态只在模板或计时跳动时读一次，避免每次重组都读盘、抽随机时间。
     val snapshot = remember(template, dateKey, tick, enabled, stateBump) {
+        val tomorrow = today.plusDays(1)
+        val tomorrowHasPlan = enabled && OaOutingTomorrow.skipReason(template, tomorrow) == null
         OutingPlanSnapshot(
             day = OaOutingRunStore.dayState(ctx, dateKey),
             rows = template.periods().map { p ->
@@ -326,7 +331,15 @@ private fun TodayPlanCard(template: OaOutingTemplate, enabled: Boolean, tick: In
                     } else 0L
                 )
             },
-            skipReason = OaHoliday.skipReason(today)
+            skipReason = OaHoliday.skipReason(today),
+            // 明日计划：预计填报时间与明天闹钟共用同一份落盘随机值
+            tomorrowText = OaOutingTomorrow.line(
+                template, tomorrow, enabled,
+                if (tomorrowHasPlan) template.periods().map { p ->
+                    p to OaOutingPlanStore.plannedFillAt(ctx, template, p, tomorrow)
+                } else emptyList()
+            ),
+            tomorrowHasPlan = tomorrowHasPlan
         )
     }
     val day = snapshot.day
@@ -528,6 +541,17 @@ private fun TodayPlanCard(template: OaOutingTemplate, enabled: Boolean, tick: In
                     }
                 }
             }
+
+            // 卡最下方：明日有无填报计划（淡色分隔线隔开）
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+            Text(
+                snapshot.tomorrowText,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+                lineHeight = 17.sp,
+                color = if (snapshot.tomorrowHasPlan) MaterialTheme.colorScheme.primary
+                else MaterialTheme.colorScheme.outline
+            )
         }
     }
 }
