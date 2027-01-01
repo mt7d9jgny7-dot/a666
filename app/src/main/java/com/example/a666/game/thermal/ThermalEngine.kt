@@ -969,13 +969,13 @@ class ThermalEngine(
             state.coldSnapDrop = 5.0
             log("寒潮来袭：H 市气温骤降 5℃，持续约 5 天，需热负荷大幅上升。")
         }
-        // 新供暖季缴费期开始 11/1（11/1–1/31 按缴费节奏回款，11/1–11/14 为供暖前集中预收）
-        if (d.month == 11 && d.day == 1) {
+        // 新供暖季缴费期开始 10/1（10/1–1/15 按缴费节奏回款，10/1–11/10 为供暖前集中预收）
+        if (d.month == 10 && d.day == 1) {
             state.seasonIncome = 0.0; state.seasonHeatCost = 0.0; state.seasonUtility = 0.0; state.seasonLabor = 0.0
             state.seasonOutsource = 0.0; state.seasonRepair = 0.0; state.seasonDepreciation = 0.0; state.seasonTax = 0.0
             state.seasonInterest = 0.0; state.seasonOther = 0.0; state.seasonHeatGJ = 0.0
             for (s in state.communityStates.values) s.collectedThisSeason = 0.0
-            log("新供暖季缴费期开始（11/1–1/31）：供暖前半月集中预收，供暖开始后三周集中缴费，12 月起减缓、1 月零星缴纳；每日与每小时均有随机波动，白天占 88%、上半夜 11%、后半夜 1%。")
+            log("新供暖季缴费期开始（10/1–1/15）：10/1–11/10 集中预收约 40%，11/11–12/1 集中缴费约 55%，12/2–12/20 减缓约 4%、12/21–1/15 零星约 1%；每日与每小时均有随机波动，白天占 88%、上半夜 11%、后半夜 1%。")
         }
         // 供暖季开始 11/15
         if (d.month == 11 && d.day == 15) {
@@ -1046,8 +1046,8 @@ class ThermalEngine(
     }
 
     /**
-     * 热费按时点缴纳：11/1–1/31 按 [PAYMENT_DAILY_WEIGHTS] 节奏确认收入。
-     * 每日户数带 ±15% 随机起伏（阶段内归一，四阶段占比 34%/60%/4.8%/1.2% 不变）；
+     * 热费按时点缴纳：10/1–1/15 按 [PAYMENT_DAILY_WEIGHTS] 节奏确认收入。
+     * 每日户数带 ±15% 随机起伏（阶段内归一，四阶段占比 40%/55%/4%/1% 不变）；
      * 每天内按 白天 88% / 上半夜 11% / 后半夜 1% 分布，各小时 ±30% 随机（组内归一）。
      * 非供暖日不扣供热达标系数，供暖季内按可供/需热比例折算；每季累计不超过应收×实际回款比例。
      */
@@ -1112,7 +1112,7 @@ class ThermalEngine(
             val lossFactor = (1.0 + def.energyClass.baseLoss * (1.0 - leakReduce) - heatSave).coerceAtLeast(1.01)
             val purchasedFull = planHeat * lossFactor
             val deliveredGJ = planHeat * suppliedFraction
-            // 热费收入不再按供暖小时均匀确认，统一走 simulatePaymentCollection 的缴纳节奏（11/1–1/31）
+            // 热费收入不再按供暖小时均匀确认，统一走 simulatePaymentCollection 的缴纳节奏（10/1–1/15）
             // 已接管小区水电成本
             if (s.isTaken) {
                 val waterPerGJ = 0.02 + def.energyClass.baseLoss * 0.25

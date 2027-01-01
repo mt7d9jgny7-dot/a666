@@ -60,10 +60,9 @@ fun phaseOf(month: Int, day: Int): SeasonPhase {
     val doy = dayOfYearOf(month, day) - 1
     return when {
         isHeatingDoy(doy) -> SeasonPhase.HEATING
-        month == 10 && day >= 8 -> SeasonPhase.CHARGE
+        month == 10 -> SeasonPhase.CHARGE
         month == 11 && day <= 14 -> SeasonPhase.CHARGE
-        month >= 9 && (month > 9 || day >= 1) && (month == 9) -> SeasonPhase.PREPARE
-        month == 10 && day < 8 -> SeasonPhase.PREPARE
+        month == 9 -> SeasonPhase.PREPARE
         month >= 3 && month <= 4 -> SeasonPhase.POST
         else -> SeasonPhase.OFFSEASON
     }
@@ -80,26 +79,24 @@ fun dateOf(gameHour: Long): GameDate {
 }
 
 /**
- * 热费缴纳节奏：11/1–1/31 共 92 天，权重合计 1。
- * 11/1–11/14 供暖前半月集中预收（34.0%，逐日抬升）；
- * 11/15–12/5 供暖开始后前三周集中缴费（60.0%）；
- * 12/6–12/31 明显减缓（4.8%，逐日回落）；
- * 1/1–1/31 零星缴费至截止（1.2%，逐日回落）。
- * 注：1 月由约 10.8% 下调至 1.2%、12 月由 14.2% 下调至 4.8%，两次让出的份额均平均加到
- * 预收期与集中缴费期（两阶段各累计 +9.5%）。
+ * 热费缴纳节奏：10/1–1/15 共 107 天，权重合计 1。
+ * 10/1–11/10 供暖前集中预收（40.0%，逐日抬升）；
+ * 11/11–12/1 供暖初期集中缴费（55.0%）；
+ * 12/2–12/20 明显减缓（4.0%，逐日回落）；
+ * 12/21–1/15 零星缴费至截止（1.0%，逐日回落）。
  */
-const val PAYMENT_WINDOW_DAYS = 92
+const val PAYMENT_WINDOW_DAYS = 107
 val PAYMENT_DAILY_WEIGHTS: DoubleArray = run {
     val raw = DoubleArray(PAYMENT_WINDOW_DAYS)
-    for (i in 0..13) raw[i] = 0.9 + 1.4 * i / 13.0
-    for (i in 14..34) raw[i] = 2.2
-    for (i in 35..60) raw[i] = 0.85 - 0.70 * (i - 35) / 25.0
-    for (i in 61..91) raw[i] = 0.42 - 0.18 * (i - 61) / 30.0
+    for (i in 0..40) raw[i] = 0.9 + 1.4 * i / 40.0
+    for (i in 41..61) raw[i] = 2.2
+    for (i in 62..80) raw[i] = 0.85 - 0.70 * (i - 62) / 18.0
+    for (i in 81..106) raw[i] = 0.42 - 0.18 * (i - 81) / 25.0
     val segments = arrayOf(
-        (0..13) to 0.340,
-        (14..34) to 0.600,
-        (35..60) to 0.048,
-        (61..91) to 0.012
+        (0..40) to 0.400,
+        (41..61) to 0.550,
+        (62..80) to 0.040,
+        (81..106) to 0.010
     )
     for ((range, target) in segments) {
         val sum = range.sumOf { raw[it] }
@@ -108,9 +105,10 @@ val PAYMENT_DAILY_WEIGHTS: DoubleArray = run {
     raw
 }
 fun paymentDayIndex(date: GameDate): Int = when (date.month) {
-    11 -> date.day - 1
-    12 -> 30 + date.day - 1
-    1 -> 61 + date.day - 1
+    10 -> date.day - 1
+    11 -> 31 + date.day - 1
+    12 -> 61 + date.day - 1
+    1 -> 92 + date.day - 1
     else -> -1
 }.let { if (it in 0 until PAYMENT_WINDOW_DAYS) it else -1 }
 
@@ -134,7 +132,7 @@ private val paymentSeasonWeightCache = java.util.concurrent.ConcurrentHashMap<In
 private fun paymentSeasonWeights(seasonYear: Int): DoubleArray =
     paymentSeasonWeightCache.getOrPut(seasonYear) {
         val out = DoubleArray(PAYMENT_WINDOW_DAYS)
-        val stages = arrayOf(0..13 to 0.340, 14..34 to 0.600, 35..60 to 0.048, 61..91 to 0.012)
+        val stages = arrayOf(0..40 to 0.400, 41..61 to 0.550, 62..80 to 0.040, 81..106 to 0.010)
         for ((range, target) in stages) {
             var sum = 0.0
             for (i in range) {
@@ -189,12 +187,12 @@ fun paymentCumulativeProgress(date: GameDate): Double {
     return acc
 }
 fun paymentStageLabel(date: GameDate): String = when {
-    date.month == 11 && date.day <= 14 -> "供暖前集中预收期（11/1–11/14）"
-    date.month == 11 || (date.month == 12 && date.day <= 5) -> "供暖初期集中缴费期（11/15–12/5）"
-    date.month == 12 -> "缴费减缓期（12/6–12/31）"
-    date.month == 1 -> "零星缴费期（1/1–1/31）"
-    date.month == 2 -> "本季缴费期已结束（欠费靠督察/催收）"
-    else -> "非缴费期（11/1 起下季预收）"
+    date.month == 10 || (date.month == 11 && date.day <= 10) -> "供暖前集中预收期（10/1–11/10）"
+    (date.month == 11 && date.day >= 11) || (date.month == 12 && date.day <= 1) -> "供暖初期集中缴费期（11/11–12/1）"
+    date.month == 12 && date.day <= 20 -> "缴费减缓期（12/2–12/20）"
+    date.month == 12 || (date.month == 1 && date.day <= 15) -> "零星缴费期（12/21–1/15）"
+    date.month == 1 || date.month == 2 -> "本季缴费期已结束（欠费靠督察/催收）"
+    else -> "非缴费期（10/1 起下季预收）"
 }
 
 /** 虚拟城市 H 市（菏泽牡丹区）历史气候平均气温，详见 ThermalClimate.kt */

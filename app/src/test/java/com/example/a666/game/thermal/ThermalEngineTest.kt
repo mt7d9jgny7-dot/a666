@@ -228,51 +228,57 @@ class ThermalEngineTest {
 
     @Test
     fun paymentScheduleWindowAndConcentration() {
-        assertEquals(92, PAYMENT_WINDOW_DAYS)
+        assertEquals(107, PAYMENT_WINDOW_DAYS)
         assertEquals(1.0, PAYMENT_DAILY_WEIGHTS.sum(), 1e-9)
-        val pre = (0..13).sumOf { PAYMENT_DAILY_WEIGHTS[it] }
-        val peak = (14..34).sumOf { PAYMENT_DAILY_WEIGHTS[it] }
-        val dec = (35..60).sumOf { PAYMENT_DAILY_WEIGHTS[it] }
-        val jan = (61..91).sumOf { PAYMENT_DAILY_WEIGHTS[it] }
-        assertTrue("供暖前半月 34.0%：$pre", pre in 0.339..0.341)
-        assertTrue("供暖初期三周 60.0%：$peak", peak in 0.599..0.601)
-        assertTrue("12 月减缓 4.8%：$dec", dec in 0.047..0.049)
-        assertTrue("1 月零星 1.2%：$jan", jan in 0.011..0.013)
-        assertEquals(0.0, paymentDailyWeight(GameDate(2026, 10, 31, 12)), 1e-12)
-        assertTrue(paymentDailyWeight(GameDate(2026, 11, 1, 0)) > 0.0)
-        assertTrue(paymentDailyWeight(GameDate(2026, 11, 15, 0)) > paymentDailyWeight(GameDate(2026, 11, 1, 0)))
-        assertTrue(paymentDailyWeight(GameDate(2026, 12, 6, 0)) < paymentDailyWeight(GameDate(2026, 12, 5, 0)))
-        assertTrue(paymentDailyWeight(GameDate(2027, 1, 31, 23)) > 0.0)
-        assertEquals(0.0, paymentDailyWeight(GameDate(2027, 2, 1, 0)), 1e-12)
-        assertEquals(1.0, paymentCumulativeProgress(GameDate(2027, 1, 31, 0)), 1e-9)
+        val pre = (0..40).sumOf { PAYMENT_DAILY_WEIGHTS[it] }
+        val peak = (41..61).sumOf { PAYMENT_DAILY_WEIGHTS[it] }
+        val dec = (62..80).sumOf { PAYMENT_DAILY_WEIGHTS[it] }
+        val tail = (81..106).sumOf { PAYMENT_DAILY_WEIGHTS[it] }
+        assertTrue("预收期 40.0%：$pre", pre in 0.399..0.401)
+        assertTrue("集中期 55.0%：$peak", peak in 0.549..0.551)
+        assertTrue("减缓期 4.0%：$dec", dec in 0.039..0.041)
+        assertTrue("零星期 1.0%：$tail", tail in 0.009..0.011)
+        assertEquals(0.0, paymentDailyWeight(GameDate(2026, 9, 30, 12)), 1e-12)
+        assertTrue(paymentDailyWeight(GameDate(2026, 10, 1, 0)) > 0.0)
+        assertTrue(paymentDailyWeight(GameDate(2026, 11, 11, 0)) > paymentDailyWeight(GameDate(2026, 10, 1, 0)))
+        assertTrue(paymentDailyWeight(GameDate(2026, 12, 2, 0)) < paymentDailyWeight(GameDate(2026, 12, 1, 0)))
+        assertTrue(paymentDailyWeight(GameDate(2027, 1, 15, 23)) > 0.0)
+        assertEquals(0.0, paymentDailyWeight(GameDate(2027, 1, 16, 0)), 1e-12)
+        assertEquals(1.0, paymentCumulativeProgress(GameDate(2027, 1, 15, 0)), 1e-9)
+        assertTrue(paymentStageLabel(GameDate(2026, 10, 15, 0)).contains("集中预收"))
         assertTrue(paymentStageLabel(GameDate(2026, 11, 5, 0)).contains("集中预收"))
         assertTrue(paymentStageLabel(GameDate(2026, 11, 20, 0)).contains("集中缴费"))
-        assertTrue(paymentStageLabel(GameDate(2026, 12, 20, 0)).contains("减缓"))
-        assertTrue(paymentStageLabel(GameDate(2027, 1, 20, 0)).contains("零星"))
+        assertTrue(paymentStageLabel(GameDate(2026, 12, 1, 0)).contains("集中缴费"))
+        assertTrue(paymentStageLabel(GameDate(2026, 12, 10, 0)).contains("减缓"))
+        assertTrue(paymentStageLabel(GameDate(2026, 12, 25, 0)).contains("零星"))
+        assertTrue(paymentStageLabel(GameDate(2027, 1, 10, 0)).contains("零星"))
+        assertTrue(paymentStageLabel(GameDate(2027, 1, 20, 0)).contains("结束"))
+        assertTrue(paymentStageLabel(GameDate(2027, 3, 10, 0)).contains("非缴费期"))
     }
 
     @Test
     fun paymentDailyRandomnessPreservesStageShares() {
         fun dateAt(i: Int): GameDate = when {
-            i < 30 -> GameDate(2026, 11, i + 1, 12)
-            i < 61 -> GameDate(2026, 12, i - 29, 12)
-            else -> GameDate(2027, 1, i - 60, 12)
+            i < 31 -> GameDate(2026, 10, i + 1, 12)
+            i < 61 -> GameDate(2026, 11, i - 30, 12)
+            i < 92 -> GameDate(2026, 12, i - 60, 12)
+            else -> GameDate(2027, 1, i - 91, 12)
         }
-        val actual = (0..91).map { paymentDailyWeight(dateAt(it)) }
+        val actual = (0..106).map { paymentDailyWeight(dateAt(it)) }
         assertEquals(1.0, actual.sum(), 1e-9)
-        assertEquals(0.340, actual.subList(0, 14).sum(), 1e-9)
-        assertEquals(0.600, actual.subList(14, 35).sum(), 1e-9)
-        assertEquals(0.048, actual.subList(35, 61).sum(), 1e-9)
-        assertEquals(0.012, actual.subList(61, 92).sum(), 1e-9)
+        assertEquals(0.400, actual.subList(0, 41).sum(), 1e-9)
+        assertEquals(0.550, actual.subList(41, 62).sum(), 1e-9)
+        assertEquals(0.040, actual.subList(62, 81).sum(), 1e-9)
+        assertEquals(0.010, actual.subList(81, 107).sum(), 1e-9)
         // 同一日期重复计算结果一致，但不再等于固定斜率/平台
         assertEquals(actual[20], paymentDailyWeight(dateAt(20)), 0.0)
         var changed = 0
-        for (i in 0..91) if (kotlin.math.abs(actual[i] - PAYMENT_DAILY_WEIGHTS[i]) > 1e-7) changed++
-        assertTrue("绝大多数日期应有随机起伏：$changed", changed > 80)
-        val peak = actual.subList(14, 35)
+        for (i in 0..106) if (kotlin.math.abs(actual[i] - PAYMENT_DAILY_WEIGHTS[i]) > 1e-7) changed++
+        assertTrue("绝大多数日期应有随机起伏：$changed", changed > 95)
+        val peak = actual.subList(41, 62)
         assertTrue("集中期每日也应有波动", peak.maxOrNull()!! > peak.minOrNull()!! * 1.08)
-        val pre = actual.subList(0, 14)
-        assertTrue("预收期随机起伏后总趋势仍向上", pre.last() > pre.first() * 2.0)
+        val pre = actual.subList(0, 41)
+        assertTrue("预收期随机起伏后总趋势仍向上", pre.last() > pre.first() * 1.8)
         // 不同供暖季的随机序列不同
         assertTrue(paymentDailyWeight(GameDate(2027, 11, 5, 12)) != paymentDailyWeight(GameDate(2026, 11, 5, 12)))
     }
@@ -280,9 +286,10 @@ class ThermalEngineTest {
     @Test
     fun paymentHourlySharesFollowDayEveningNightAndVary() {
         val dates = listOf(
-            GameDate(2026, 11, 1, 0),
-            GameDate(2026, 11, 15, 0),
-            GameDate(2026, 12, 20, 0),
+            GameDate(2026, 10, 1, 0),
+            GameDate(2026, 11, 11, 0),
+            GameDate(2026, 12, 2, 0),
+            GameDate(2026, 12, 21, 0),
             GameDate(2027, 1, 15, 0)
         )
         for (d in dates) {
@@ -298,8 +305,8 @@ class ThermalEngineTest {
         val a = (0..23).map { paymentHourlyFraction(dates[0], it) }
         val b = (0..23).map { paymentHourlyFraction(dates[1], it) }
         assertTrue("不同日期的每小时分布不应完全相同", a.indices.any { kotlin.math.abs(a[it] - b[it]) > 1e-7 })
-        assertEquals(0.0, paymentHourlyFraction(GameDate(2026, 10, 31, 12), 12), 1e-12)
-        assertEquals(0.0, paymentHourlyFraction(GameDate(2027, 2, 1, 12), 12), 1e-12)
+        assertEquals(0.0, paymentHourlyFraction(GameDate(2026, 9, 30, 12), 12), 1e-12)
+        assertEquals(0.0, paymentHourlyFraction(GameDate(2027, 1, 16, 12), 12), 1e-12)
     }
 
     @Test
@@ -309,50 +316,45 @@ class ThermalEngineTest {
         for (s in e.state.communityStates.values) { s.inspectFreq = 0 }
         fun gameHourAt(y: Int, m: Int, d: Int, h: Int = 0): Long =
             (ordinalOf(y, m, d) - BASE_ORDINAL_SEP1) * 24L + h
-        val nov1 = gameHourAt(2026, 11, 1)
+        val oct1 = gameHourAt(2026, 10, 1)
         val sep1 = gameHourAt(2026, 9, 1, 8)
         assertEquals(START_GAME_HOUR, 8L)
         assertEquals(8L, sep1)
-        // 9/1–10/31：非缴费期，无热费收入
-        e.advanceHours(nov1 - e.state.gameHour)
-        assertEquals("2026-11-01", e.date.dateText)
+        // 9/1–9/30：非缴费期，无热费收入
+        e.advanceHours(oct1 - e.state.gameHour)
+        assertEquals("2026-10-01", e.date.dateText)
         assertEquals(0.0, e.state.seasonIncome, 1e-6)
         assertTrue(e.state.communityStates.values.all { it.collectedThisSeason == 0.0 })
 
-        // 11/1–11/14 供暖前集中预收
-        e.advanceHours(14L * 24L)
-        assertEquals("2026-11-15", e.date.dateText)
+        // 10/1–11/10 供暖前集中预收（41 天，40%）
+        e.advanceHours(41L * 24L)
+        assertEquals("2026-11-11", e.date.dateText)
         val pre = e.state.seasonIncome
-        assertTrue("供暖前半月应有集中预收", pre > 0.0)
-        // 11/15–12/5 供暖初期三周集中缴费
+        assertTrue("供暖前预收期应有集中预收", pre > 0.0)
+        // 11/11–12/1 供暖初期集中缴费（21 天，55%）
         val beforePeak = e.state.seasonIncome
         e.advanceHours(21L * 24L)
-        assertEquals("2026-12-06", e.date.dateText)
+        assertEquals("2026-12-02", e.date.dateText)
         val peak = e.state.seasonIncome - beforePeak
-        assertTrue("供暖初期三周收款应高于供暖前半月：$peak vs $pre", peak > pre * 1.5)
-        // 12/6–12/31 明显减缓
+        assertTrue("集中期收款应高于预收期：$peak vs $pre", peak > pre * 1.1)
+        // 12/2–12/20 明显减缓（19 天，4%）
         val beforeDec = e.state.seasonIncome
-        e.advanceHours(26L * 24L)
-        assertEquals("2027-01-01", e.date.dateText)
+        e.advanceHours(19L * 24L)
+        assertEquals("2026-12-21", e.date.dateText)
         val dec = e.state.seasonIncome - beforeDec
-        assertTrue("12 月收款应明显低于集中期：$dec vs $peak", dec > 0.0 && dec < peak * 0.5)
-        // 1/1–1/31 零星缴费
-        val beforeJan = e.state.seasonIncome
-        e.advanceHours(30L * 24L)
-        assertEquals("2027-01-31", e.date.dateText)
-        val beforeJan31 = e.state.seasonIncome
+        assertTrue("减缓期收款应明显低于集中期：$dec vs $peak", dec > 0.0 && dec < peak * 0.2)
+        // 12/21–1/15 零星缴费（26 天，1%）
+        val beforeTail = e.state.seasonIncome
+        e.advanceHours(26L * 24L)
+        assertEquals("2027-01-16", e.date.dateText)
+        val tail = e.state.seasonIncome - beforeTail
+        assertTrue("零星期仍应缴费：$tail", tail > 0.0)
+        assertTrue("零星期收款低于减缓期：$tail vs $dec", tail < dec * 0.5)
+        // 缴费截止后（1/16 起）不再自动确认热费收入，且本季累计不超应缴上限
+        val afterCutoff = e.state.seasonIncome
         e.advanceHours(24L)
-        assertEquals("2027-02-01", e.date.dateText)
-        val jan = e.state.seasonIncome - beforeJan31
-        val janWhole = e.state.seasonIncome - beforeJan
-        assertTrue("1 月仍应零星缴费：$janWhole", janWhole > 0.0)
-        assertTrue("1 月收款低于 12 月：$janWhole vs $dec", janWhole < dec)
-        assertTrue(jan > 0.0)
-        // 缴费截止后（2/1 起）不再自动确认热费收入，且本季累计不超应缴上限
-        val febIncome = e.state.seasonIncome
-        e.advanceHours(24L)
-        assertEquals("2027-02-02", e.date.dateText)
-        assertEquals("2 月起不再按缴费节奏入账", febIncome, e.state.seasonIncome, 1e-6)
+        assertEquals("2027-01-17", e.date.dateText)
+        assertEquals("1/16 起不再按缴费节奏入账", afterCutoff, e.state.seasonIncome, 1e-6)
         var totalCap = 0.0
         var totalPaid = 0.0
         for ((id, s) in e.state.communityStates) {
@@ -511,10 +513,13 @@ class ThermalEngineTest {
         e2.initNewGame()
         for (s in e2.state.communityStates.values) { s.inspectFreq = 0 }
         val nov1 = (ordinalOf(2026, 11, 1) - BASE_ORDINAL_SEP1) * 24L
-        e2.advanceHours(nov1 - e2.state.gameHour + 1L)
-        val collected = e2.state.communityStates.values.sumOf { it.collectedThisSeason }
+        e2.advanceHours(nov1 - e2.state.gameHour)
+        val collectedBefore = e2.state.communityStates.values.sumOf { it.collectedThisSeason }
+        val seasonBefore = e2.state.seasonIncome
+        e2.advanceHours(1L)
+        val collected = e2.state.communityStates.values.sumOf { it.collectedThisSeason } - collectedBefore
         assertTrue(collected > 0.0)
-        assertEquals(collected * (1.0 + e2.totalRevenueBonus()), e2.state.today.income + e2.state.seasonIncome, 1e-3)
+        assertEquals(collected * (1.0 + e2.totalRevenueBonus()), e2.state.today.income + (e2.state.seasonIncome - seasonBefore), 1e-3)
         assertTrue(e2.state.today.income > collected)
     }
 
