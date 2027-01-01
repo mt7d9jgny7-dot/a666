@@ -50,6 +50,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -74,6 +75,12 @@ import kotlin.math.roundToInt
 @Composable
 fun ThermalScreen(nav: NavHostController) {
     val ctx = LocalContext.current
+    val view = LocalView.current
+    // 游戏页保持屏幕常亮，离开页面后恢复系统息屏策略
+    DisposableEffect(Unit) {
+        view.keepScreenOn = true
+        onDispose { view.keepScreenOn = false }
+    }
     var resetKey by remember { mutableIntStateOf(0) }
     val engine = remember(resetKey) { ThermalGame.get(ctx) }
     var rev by remember(resetKey) { mutableIntStateOf(0) }

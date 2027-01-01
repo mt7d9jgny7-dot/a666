@@ -49,6 +49,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -72,6 +73,12 @@ import kotlin.math.roundToInt
 @Composable
 fun GameScreen(nav: NavHostController) {
     val ctx = LocalContext.current
+    val view = LocalView.current
+    // 游戏页保持屏幕常亮，离开页面后恢复系统息屏策略
+    DisposableEffect(Unit) {
+        view.keepScreenOn = true
+        onDispose { view.keepScreenOn = false }
+    }
     // 进程内单例：离开本页战斗照跑，回来还是同一个进度
     val engine = remember { GameEngine.get(ctx) }
     val scope = rememberCoroutineScope()
