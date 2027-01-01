@@ -552,12 +552,17 @@ val POSITION_BONUS: Map<String, PositionBonus> = mapOf(
     "support" to PositionBonus(repairSave = 0.001, satisfaction = 0.05)
 )
 
+/** 岗位按薪热费收益加成：每 1000 元月薪 +0.5%（按月薪线性给百分比，使高薪岗位收益与工资匹配） */
+const val POSITION_SALARY_REVENUE_PER_THOUSAND = 0.005
+fun salaryLinkedRevenueBonus(salary: Double): Double = salary / 1000.0 * POSITION_SALARY_REVENUE_PER_THOUSAND
+
 private fun pct2(v: Double): String = String.format("%.2f", v * 100).trimEnd('0').trimEnd('.') + "%"
 
 fun positionBonusText(key: String): String {
     val b = POSITION_BONUS[key] ?: return ""
     val parts = ArrayList<String>()
-    if (b.revenue > 0) parts.add("收益 +${pct2(b.revenue)}")
+    val totalRevenue = b.revenue + salaryLinkedRevenueBonus(POSITION_MAP[key]?.salary ?: 0.0)
+    if (totalRevenue > 0) parts.add("收益 +${pct2(totalRevenue)}")
     if (b.heatCostSave > 0) parts.add("购热成本 -${pct2(b.heatCostSave)}")
     if (b.heatLossSave > 0) parts.add("热损 -${pct2(b.heatLossSave)}")
     if (b.utilitySave > 0) parts.add("水电 -${pct2(b.utilitySave)}")

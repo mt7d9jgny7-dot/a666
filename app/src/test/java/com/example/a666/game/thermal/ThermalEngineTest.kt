@@ -495,6 +495,15 @@ class ThermalEngineTest {
         e.state.annuityPct = 8.0
         assertEquals(0.145, e.welfareRevenueBonus(), 1e-9)
 
+        // 按薪基础收益：每 1000 元月薪 +0.5%，默认 15 人月薪合计 105100 元 → +52.55%
+        assertEquals(0.14, salaryLinkedRevenueBonus(28_000.0), 1e-12)
+        assertEquals(0.02, salaryLinkedRevenueBonus(4_000.0), 1e-12)
+        assertEquals(0.5255, e.positionSalaryRevenueBonus(), 1e-9)
+        // 加上岗位专项收益（总经理 0.8% + 客服 0.15% + 收费 0.25% + 财务 0.15%=1.35%）→ 53.9%
+        assertEquals(0.5390, e.positionRevenueBonus(), 1e-9)
+        assertTrue(positionBonusText("gm").contains("收益 +14.8%"))
+        assertTrue(positionBonusText("support").contains("收益 +2%"))
+
         // 岗位在岗人员提供多类加成，增员提升、封顶生效
         val repairBefore = e.positionRepairSave()
         e.state.staff["repairman"] = (e.state.staff["repairman"] ?: 0) + 1
@@ -502,7 +511,8 @@ class ThermalEngineTest {
         val revBefore = e.positionRevenueBonus()
         e.state.staff["gm"] = 100
         assertTrue(e.positionRevenueBonus() > revBefore)
-        assertEquals(0.12, e.positionRevenueBonus(), 1e-9)
+        assertEquals(1.0, e.positionRevenueBonus(), 1e-9)
+        assertTrue(e.positionSalaryRevenueBonus() > 5.0)
         assertTrue(e.positionSatisfactionBonus() <= 4.0)
         assertTrue(e.positionHeatCostSave() <= 0.15)
         assertTrue(e.positionUtilitySave() <= 0.10)

@@ -235,8 +235,14 @@ class ThermalEngine(
             n.coerceAtLeast(0) * selector(POSITION_BONUS[k] ?: PositionBonus())
         }
 
-    /** 在岗岗位提供的热费收益加成，封顶 +12% */
-    fun positionRevenueBonus(): Double = staffBonusSum { it.revenue }.coerceAtMost(0.12)
+    /** 在岗岗位提供的按薪热费收益加成：每 1000 元月薪 +0.5% */
+    fun positionSalaryRevenueBonus(): Double =
+        state.staff.entries.sumOf { (k, n) ->
+            n.coerceAtLeast(0) * salaryLinkedRevenueBonus(POSITION_MAP[k]?.salary ?: 0.0)
+        }
+    /** 在岗岗位提供的热费收益加成 = 按薪基础收益 + 岗位专项收益，封顶 +100% */
+    fun positionRevenueBonus(): Double =
+        (positionSalaryRevenueBonus() + staffBonusSum { it.revenue }).coerceAtMost(1.0)
     /** 在岗岗位提供的购热成本节省，封顶 15% */
     fun positionHeatCostSave(): Double = staffBonusSum { it.heatCostSave }.coerceAtMost(0.15)
     /** 在岗岗位提供的管网热损降低，封顶 8% */
