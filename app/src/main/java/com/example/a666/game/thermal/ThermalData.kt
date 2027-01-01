@@ -14,9 +14,9 @@ import kotlin.math.sin
  * 热量单位统一 GJ；城市 H 市 10 片区 600 小区，后续可扩城（每城 8 片区 480 小区）。
  */
 
-const val SECONDS_PER_GAME_HOUR = 5.0
+const val SECONDS_PER_GAME_HOUR = 1.0
 const val OFFLINE_CAP_REAL_MS = 24L * 60 * 60 * 1000
-const val OFFLINE_CAP_GAME_HOURS = 24 * 60 * 60 / 5 // 17280
+const val OFFLINE_CAP_GAME_HOURS = 24 * 60 * 60 // 86400
 const val HOURS_PER_DAY = 24
 const val START_YEAR = 2026
 const val START_GAME_HOUR = 8L // 2026-09-01 08:00
@@ -197,20 +197,7 @@ fun paymentStageLabel(date: GameDate): String = when {
     else -> "非缴费期（11/1 起下季预收）"
 }
 
-/** 虚拟城市 H 市所在纬度（山东菏泽附近）的简化气温曲线：1 月最冷约 -2℃，7 月最热约 27℃ */
-fun baseTemperatureAtDay(doy0: Int): Double {
-    val d = (doy0 % DAYS_PER_YEAR).toDouble()
-    return 12.5 + 14.5 * cos(2.0 * PI * (d - 196.0) / DAYS_PER_YEAR)
-}
-
-fun temperatureAt(dayIndex: Long, hour: Int, coldSnapUntil: Long = 0L, coldSnapDrop: Double = 0.0): Double {
-    val doy0 = ((BASE_ORDINAL_SEP1 + dayIndex) % DAYS_PER_YEAR).toInt()
-    val base = baseTemperatureAtDay(doy0)
-    val diurnal = 2.2 * sin(2.0 * PI * (hour - 9.0) / 24.0)
-    val noise = 1.3 * sin(dayIndex * 1.7 + 0.4)
-    val snap = if (dayIndex * 24 < coldSnapUntil) coldSnapDrop else 0.0
-    return ((base + diurnal + noise + snap) * 10.0).roundToInt() / 10.0
-}
+/** 虚拟城市 H 市（菏泽牡丹区）历史气候平均气温，详见 ThermalClimate.kt */
 
 /** 需热气温系数：供暖季平均约 1.0，寒潮 1.5+，暖天 0.4 */
 fun weatherFactor(temp: Double): Double = ((18.0 - temp) / 16.0).coerceIn(0.35, 1.65)

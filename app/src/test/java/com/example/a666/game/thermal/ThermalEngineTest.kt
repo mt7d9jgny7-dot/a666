@@ -391,6 +391,25 @@ class ThermalEngineTest {
     }
 
     @Test
+    fun hezeClimateUsesHistoricalNormalsWithSmallDeterministicJitter() {
+        // 菏泽牡丹区 40 年历史气候：1 月近 0℃，7 月约 27℃
+        val jan = baseTemperatureAtDay(0)
+        val jul = baseTemperatureAtDay(181)
+        assertTrue("1 月均温应接近历史值：$jan", jan in -2.0..2.0)
+        assertTrue("7 月均温应接近历史值：$jul", jul in 25.0..30.0)
+        // 日内正弦：15:00 高于 03:00；同一天同一小时可复现
+        val jan1 = 122L // BASE_ORDINAL_SEP1 + 122 = 365 -> 年内第 0 天
+        assertTrue(temperatureAt(jan1, 15) > temperatureAt(jan1, 3))
+        assertEquals(temperatureAt(jan1, 15), temperatureAt(jan1, 15), 0.0)
+        // 每日随机波动存在且幅度受控（无寒潮时相对日均温偏离有限）
+        val dayTemps = (0L until 30L).map { temperatureAt(it, 12) }
+        assertTrue(dayTemps.any { it != dayTemps[0] })
+        // 同一日期跨年会带不同的随机扰动
+        val nextYear = (365L until 395L).map { temperatureAt(it, 12) }
+        assertTrue(dayTemps.indices.any { kotlin.math.abs(dayTemps[it] - nextYear[it]) > 1e-9 })
+    }
+
+    @Test
     fun thermalEntryRequiresStandardLicense() {
         assertTrue(AccessPolicy.allows(LicenseLevel.STANDARD, LicenseFeature.THERMAL_ENTRY))
         assertTrue(AccessPolicy.allows(LicenseLevel.PRO, LicenseFeature.THERMAL_ENTRY))
