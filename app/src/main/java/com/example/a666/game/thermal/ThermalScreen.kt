@@ -90,7 +90,8 @@ fun ThermalScreen(nav: NavHostController) {
         onDispose { ThermalGame.persist(ctx) }
     }
 
-    val pending = engine.state.pendingEvent
+    // 读取 rev 让弹窗状态跟随引擎刷新，否则点击选项清空 pendingEvent 后弹窗不会消失
+    val pending = remember(rev, resetKey) { engine.state.pendingEvent }
     if (pending != null) {
         EventDialog(engine, pending) { rev++ }
     }
