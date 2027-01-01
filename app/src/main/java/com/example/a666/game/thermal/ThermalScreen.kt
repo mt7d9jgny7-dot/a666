@@ -757,7 +757,8 @@ private fun SourceTab(engine: ThermalEngine, rev: Int) {
         TCard("热源总览") {
             val cap = engine.totalCapacityMW()
             val need = engine.peakDemandMW()
-            TRow("全市热源能力", String.format("%.0f", cap) + " MW · 当前峰值需热 " + String.format("%.0f", need) + " MW")
+            TRow("全市热源能力", String.format("%.0f", cap) + " MW")
+            TRow("当前峰值需热", String.format("%.0f", need) + " MW")
             val st = engine.state
             val qty = st.sourceStates.values.filter { it.contracted }.sumOf { it.contractQtyGJ }
             TRow("合同余量/自有", "${fmtGJ(qty)} · 自有热源 ${st.ownedPlants.size} 座")
