@@ -43,7 +43,7 @@ object ThermalSaveCodec {
         put("si", s.seasonIncome); put("sh", s.seasonHeatCost); put("su", s.seasonUtility); put("sl", s.seasonLabor)
         put("so", s.seasonOutsource); put("sr", s.seasonRepair); put("sd", s.seasonDepreciation); put("st", s.seasonTax)
         put("sint", s.seasonInterest); put("soth", s.seasonOther)
-        put("lhg", s.lastHourHeatGJ); put("thg", s.totalHeatGJ); put("shg", s.seasonHeatGJ)
+        put("lhg", s.lastHourHeatGJ); put("shg", s.seasonHeatGJ)
         s.pendingEvent?.let { e ->
             put("pe", JSONObject().apply {
                 put("id", e.eventId); put("y", e.year); put("t", e.title); put("b", e.body); put("a", e.optA); put("o", e.optB)
@@ -67,7 +67,7 @@ object ThermalSaveCodec {
         })
         put("src", JSONObject().apply {
             for ((id, x) in s.sourceStates) put(id.toString(), JSONObject().apply {
-                put("c", x.contracted); put("q", x.contractQtyGJ); put("p", x.contractPrice); put("y", x.lastSignYear)
+                put("c", x.contracted); put("q", x.contractQtyGJ); put("p", x.contractPrice); put("y", x.lastSignYear); put("pq", x.prepaidGJ)
             })
         })
         put("plants", JSONArray().apply {
@@ -119,7 +119,6 @@ object ThermalSaveCodec {
         s.seasonDepreciation = o.optDouble("sd", 0.0); s.seasonTax = o.optDouble("st", 0.0); s.seasonInterest = o.optDouble("sint", 0.0)
         s.seasonOther = o.optDouble("soth", 0.0)
         s.lastHourHeatGJ = o.optDouble("lhg", 0.0)
-        s.totalHeatGJ = o.optDouble("thg", 0.0)
         s.seasonHeatGJ = o.optDouble("shg", 0.0)
         o.optJSONObject("pe")?.let { e ->
             s.pendingEvent = PendingEvent(e.optString("id"), e.optInt("y"), e.optString("t"), e.optString("b"), e.optString("a"), e.optString("o"))
@@ -149,7 +148,7 @@ object ThermalSaveCodec {
             for (k in c.keys()) {
                 val id = k.toIntOrNull() ?: continue
                 val x = c.optJSONObject(k) ?: continue
-                s.sourceStates[id] = SourceState(x.optBoolean("c", false), x.optDouble("q", 0.0), x.optDouble("p", 0.0), x.optInt("y", 0))
+                s.sourceStates[id] = SourceState(x.optBoolean("c", false), x.optDouble("q", 0.0), x.optDouble("p", 0.0), x.optInt("y", 0), x.optDouble("pq", 0.0))
             }
         }
         o.optJSONArray("plants")?.let { arr ->

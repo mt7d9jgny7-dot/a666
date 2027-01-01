@@ -385,9 +385,7 @@ class ThermalEngineTest {
         assertEquals("非供暖季瞬时热量为 0", 0.0, e.state.lastHourHeatGJ, 1e-9)
         e.advanceHours(24L * 100L)
         assertTrue("供暖季瞬时热量应大于 0", e.state.lastHourHeatGJ > 0.0)
-        assertTrue("累计热量应大于 0", e.state.totalHeatGJ > 0.0)
         assertTrue("本季累计热量应大于 0", e.state.seasonHeatGJ > 0.0)
-        assertTrue("本季累计不应超过总累计", e.state.seasonHeatGJ <= e.state.totalHeatGJ + 1e-6)
     }
 
     @Test
@@ -407,6 +405,30 @@ class ThermalEngineTest {
         // 同一日期跨年会带不同的随机扰动
         val nextYear = (365L until 395L).map { temperatureAt(it, 12) }
         assertTrue(dayTemps.indices.any { kotlin.math.abs(dayTemps[it] - nextYear[it]) > 1e-9 })
+    }
+
+    @Test
+    fun signingHeatContractDeductsCashUpfrontAndRecordsPrepaidHeat() {
+        val e = ThermalEngine(ThermalCatalog.generate(1), ThermalSaveState())
+        e.initNewGame()
+        e.state.cash = 100_000_000.0
+        val src = e.catalog.sources[2]
+        val qty = 100_000.0
+        val price = e.quoteSourcePrice(src.id, qty)
+        val cashBefore = e.state.cash
+        val msg = e.signSource(src.id, qty)
+        assertTrue(msg, e.state.sourceStates[src.id]!!.contracted)
+        assertEquals(cashBefore - qty * price, e.state.cash, 1e-6)
+        assertEquals(qty, e.state.sourceStates[src.id]!!.prepaidGJ, 1e-6)
+        // 资金不足时不签约、不扣款
+        val other = e.catalog.sources[3]
+        e.state.cash = 1.0
+        e.state.creditLimit = 0.0
+        e.state.debt = 0.0
+        val poorMsg = e.signSource(other.id, qty)
+        assertTrue(poorMsg.contains("资金不足"))
+        assertEquals(1.0, e.state.cash, 1e-9)
+        assertTrue(e.state.sourceStates[other.id]?.contracted != true)
     }
 
     @Test

@@ -37,7 +37,8 @@ data class SourceState(
     var contracted: Boolean = false,
     var contractQtyGJ: Double = 0.0,
     var contractPrice: Double = 0.0,
-    var lastSignYear: Int = 0
+    var lastSignYear: Int = 0,
+    var prepaidGJ: Double = 0.0
 )
 
 data class OwnedPlant(
@@ -160,7 +161,6 @@ class ThermalSaveState {
     var seasonInterest: Double = 0.0
     var seasonOther: Double = 0.0
     var lastHourHeatGJ: Double = 0.0
-    var totalHeatGJ: Double = 0.0
     var seasonHeatGJ: Double = 0.0
     var lastSeasonSummaryYear: Int = 0
     var lastYearOffers: Int = 0
@@ -172,7 +172,8 @@ class ThermalSaveState {
 /** 热源调度选项（用于成本排序） */
 private data class SupplyOption(
     val sourceId: Int?, val plantId: Int?, val name: String, val cost: Double,
-    val availableGJ: Double, val external: Boolean, val isSpot: Boolean = false
+    val availableGJ: Double, val external: Boolean, val isSpot: Boolean = false,
+    val prepaid: Boolean = false
 )
 
 class ThermalEngine(
@@ -651,15 +652,18 @@ class ThermalEngine(
     fun signSource(sourceId: Int, qtyGJ: Double): String {
         val d = catalog.source(sourceId)
         val price = quoteSourcePrice(sourceId, qtyGJ)
+        val total = qtyGJ * price
+        if (!pay(total)) return "资金不足：需 ${fmtMoney(total)}（现金+授信不足）"
         val ss = state.sourceStates.getOrPut(sourceId) { SourceState() }
         val oldQty = ss.contractQtyGJ
         val oldPrice = ss.contractPrice
         ss.contractQtyGJ = oldQty + qtyGJ
         ss.contractPrice = if (oldQty > 0) (oldQty * oldPrice + qtyGJ * price) / (oldQty + qtyGJ) else price
+        ss.prepaidGJ += qtyGJ
         ss.contracted = true
         ss.lastSignYear = date.year
-        log("签约热源 ${d.name}：+${fmtGJ(qtyGJ)}，协商价 ${String.format("%.1f", price)} 元/GJ（均价 ${String.format("%.1f", ss.contractPrice)} 元/GJ）。")
-        return "已签 ${d.name} ${fmtGJ(qtyGJ)} @ ${String.format("%.1f", price)} 元/GJ"
+        log("签约购热 ${d.name}：+${fmtGJ(qtyGJ)}，协商价 ${String.format("%.1f", price)} 元/GJ（均价 ${String.format("%.1f", ss.contractPrice)} 元/GJ），已支付 ${fmtMoney(total)}。")
+        return "已签 ${d.name} ${fmtGJ(qtyGJ)} @ ${String.format("%.1f", price)} 元/GJ，支付 ${fmtMoney(total)}"
     }
 
     fun buildUnlockReason(b: BuildType): String? {
@@ -968,7 +972,14 @@ class ThermalEngine(
             if (!ss.contracted) continue
             val d = catalog.sources.firstOrNull { it.id == id } ?: continue
             if (ss.contractQtyGJ > 0) {
-                list.add(SupplyOption(id, null, d.name, ss.contractPrice, ss.contractQtyGJ, true))
+                val prepaid = ss.prepaidGJ.coerceIn(0.0, ss.contractQtyGJ)
+                if (prepaid > 0) {
+                    list.add(SupplyOption(id, null, d.name + "（已预付）", 0.0, prepaid, true, prepaid = true))
+                }
+                val unpaid = ss.contractQtyGJ - prepaid
+                if (unpaid > 0) {
+                    list.add(SupplyOption(id, null, d.name, ss.contractPrice, unpaid, true))
+                }
             }
             val spot = d.listPrice * state.fuelSpotIndex * 1.15
             list.add(SupplyOption(id, null, d.name + "（现货）", spot, Double.MAX_VALUE, true, true))
@@ -1067,15 +1078,15 @@ class ThermalEngine(
                 val ss = opt.sourceId?.let { state.sourceStates[it] }
                 if (ss != null) {
                     ss.contractQtyGJ = (ss.contractQtyGJ - take).coerceAtLeast(0.0)
+                    if (opt.prepaid) ss.prepaidGJ = (ss.prepaidGJ - take).coerceAtLeast(0.0)
                     if (ss.contractQtyGJ <= 0.0) ss.contracted = true // 保留容量，超出部分走现货
                 }
             }
             remaining -= take
         }
         state.today.heatCost += cost
-        // 瞬时热量按本小时实际购热/供热量计（GJ/h，除以 3.6 换算平均 MW）；累计同步入账
+        // 瞬时热量按本小时实际购热/供热量计（GJ/h，除以 3.6 换算平均 MW）；累计热量只统计当季
         state.lastHourHeatGJ = totalHeatToBuy
-        state.totalHeatGJ += totalHeatToBuy
         state.seasonHeatGJ += totalHeatToBuy
     }
 

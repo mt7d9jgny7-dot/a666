@@ -278,7 +278,7 @@ private fun OperationTab(engine: ThermalEngine, rev: Int, ctx: android.content.C
             }
             TRow("热负荷", "需热 ${String.format("%.1f", need)} MW / 可供 ${String.format("%.1f", cap)} MW（$heatBalance）")
             TRow("瞬时热量", "${String.format("%.2f", st.lastHourHeatGJ / 3.6)} MW（${String.format("%.1f", st.lastHourHeatGJ)} GJ/h）")
-            TRow("累计热量", "${fmtGJ(st.totalHeatGJ)}（本季 ${fmtGJ(st.seasonHeatGJ)}）")
+            TRow("累计热量（本季）", fmtGJ(st.seasonHeatGJ))
             TRow("员工", "${engine.staffCount()} 人 / 需要 ${String.format("%.1f", engine.requiredStaff())} 人 · 季节工 ${engine.seasonalStaffCount()} 人 · 福利 ${WELFARE_STAGES[st.welfareStage].name}")
             TRow("本季财务报表", "收入 ${fmtMoney(st.seasonIncome)} · 利润 ${fmtMoney(engine.seasonProfit())}")
             val todayProfit = st.today.income - st.today.heatCost - st.today.utility - st.today.labor - st.today.outsource - st.today.repair - st.today.depreciation - st.today.tax - st.today.interest - st.today.other
