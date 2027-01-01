@@ -277,7 +277,7 @@ private fun OperationTab(engine: ThermalEngine, rev: Int, ctx: android.content.C
             }
             TRow("热负荷", "需热 ${String.format("%.1f", need)} MW / 可供 ${String.format("%.1f", cap)} MW（$heatBalance）")
             TRow("员工", "${engine.staffCount()} 人 / 需要 ${String.format("%.1f", engine.requiredStaff())} 人 · 季节工 ${engine.seasonalStaffCount()} 人 · 福利 ${WELFARE_STAGES[st.welfareStage].name}")
-            TRow("财务报表（供暖季）", "收入 ${fmtMoney(st.seasonIncome)} · 利润 ${fmtMoney(engine.seasonProfit())}")
+            TRow("本季财务报表", "收入 ${fmtMoney(st.seasonIncome)} · 利润 ${fmtMoney(engine.seasonProfit())}")
             val todayProfit = st.today.income - st.today.heatCost - st.today.utility - st.today.labor - st.today.outsource - st.today.repair - st.today.depreciation - st.today.tax - st.today.interest - st.today.other
             TRow("今日实时", "收入 ${fmtMoney(st.today.income)} · 利润 ${fmtMoney(todayProfit)}")
             if (st.offlineNote.isNotEmpty()) {
@@ -309,6 +309,10 @@ private fun OperationTab(engine: ThermalEngine, rev: Int, ctx: android.content.C
             val dueInspect = if (d.isHeatingSeason) st.communityStates.count { (_, s) -> s.inspectSource != 2 && s.inspectFreq > 0 && s.nextInspectHour > 0 && s.nextInspectHour <= st.gameHour } else 0
             val unread = st.communityStates.count { it.value.satisfied < 86.0 }
             val pendingBuild = st.buildProjects
+            val payStage = if (paymentDayIndex(d) >= 0) {
+                "${paymentStageLabel(d)} · 理论进度 ${(paymentCumulativeProgress(d) * 100).roundToInt()}%"
+            } else paymentStageLabel(d)
+            TRow("热费缴纳", payStage)
             TRow("待督察", if (d.isHeatingSeason) "$dueInspect 个小区到期（到期后供暖小时自动督察）" else "非供暖季不自动督察，进入供暖季后按计划执行")
             TRow("满意度预警", "$unread 个小区满意度低于 86")
             if (pendingBuild.isNotEmpty()) {
@@ -529,6 +533,9 @@ private fun CommunityDetail(engine: ThermalEngine, id: Int, rev: Int, onBack: ()
                     Spacer(Modifier.height(5.dp))
                     ActionButton("变压器增容至 1kV 以上（20 万，电价 0.5010 元/kWh）", Modifier.fillMaxWidth(), enabled = s.elec == 2 && !s.hvUpgraded) { opsMsg = engine.upgradeVoltage(id) }
                 }
+                val seasonCap = engine.communitySeasonCap(d, s)
+                val paidPct = if (seasonCap > 0.0) (s.collectedThisSeason / seasonCap * 100.0).coerceIn(0.0, 100.0).roundToInt() else 0
+                TRow("本季已收热费", "${fmtMoney(s.collectedThisSeason)} / ${fmtMoney(seasonCap)}（$paidPct%）")
                 if (opsMsg.isNotEmpty()) Text(opsMsg, fontSize = 11.sp, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = 5.dp))
             }
             Spacer(Modifier.height(7.dp))
@@ -936,7 +943,7 @@ private fun ReportTab(engine: ThermalEngine, rev: Int, onReset: () -> Unit) {
     var confirmReset by remember { mutableStateOf(false) }
     var msg by remember { mutableStateOf("") }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-        TCard("本供暖季损益") {
+        TCard("本季损益（11/1 起累计）") {
             val profit = engine.seasonProfit()
             TRow("热费收入", fmtMoney(st.seasonIncome), MaterialTheme.colorScheme.primary)
             TRow("购热/燃料", fmtMoney(-st.seasonHeatCost))

@@ -61,7 +61,7 @@ object ThermalSaveCodec {
                 put("fr", c.friendliness); put("hr", c.heatingRate)
                 put("is", c.inspectSource); put("ifq", c.inspectFreq); put("ni", c.nextInspectHour)
                 put("wpnd", c.waterPendingHour); put("epnd", c.elecPendingHour); put("hv", c.hvUpgraded)
-                put("sat", c.satisfied); put("cmp", c.complaints)
+                put("sat", c.satisfied); put("cmp", c.complaints); put("col", c.collectedThisSeason)
             })
         })
         put("src", JSONObject().apply {
@@ -136,7 +136,8 @@ object ThermalSaveCodec {
                     friendliness = x.optDouble("fr", 60.0), heatingRate = x.optDouble("hr", 0.8),
                     inspectSource = x.optInt("is", 1), inspectFreq = x.optInt("ifq", 1), nextInspectHour = x.optLong("ni", -1L),
                     waterPendingHour = x.optLong("wpnd", -1L), elecPendingHour = x.optLong("epnd", -1L), hvUpgraded = x.optBoolean("hv", false),
-                    satisfied = x.optDouble("sat", 90.0), complaints = x.optInt("cmp", 0)
+                    satisfied = x.optDouble("sat", 90.0), complaints = x.optInt("cmp", 0),
+                    collectedThisSeason = x.optDouble("col", 0.0)
                 )
             }
         }

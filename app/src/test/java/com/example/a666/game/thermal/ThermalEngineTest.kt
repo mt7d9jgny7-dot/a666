@@ -227,6 +227,93 @@ class ThermalEngineTest {
     }
 
     @Test
+    fun paymentScheduleWindowAndConcentration() {
+        assertEquals(92, PAYMENT_WINDOW_DAYS)
+        assertEquals(1.0, PAYMENT_DAILY_WEIGHTS.sum(), 1e-9)
+        val pre = (0..13).sumOf { PAYMENT_DAILY_WEIGHTS[it] }
+        val peak = (14..34).sumOf { PAYMENT_DAILY_WEIGHTS[it] }
+        val dec = (35..60).sumOf { PAYMENT_DAILY_WEIGHTS[it] }
+        val jan = (61..91).sumOf { PAYMENT_DAILY_WEIGHTS[it] }
+        assertTrue("供暖前半月约 24%：$pre", pre in 0.23..0.26)
+        assertTrue("供暖初期三周约 50%：$peak", peak in 0.49..0.52)
+        assertTrue("12 月减缓约 14%：$dec", dec in 0.13..0.16)
+        assertTrue("1 月零星约 11%：$jan", jan in 0.10..0.12)
+        assertEquals(0.0, paymentDailyWeight(GameDate(2026, 10, 31, 12)), 1e-12)
+        assertTrue(paymentDailyWeight(GameDate(2026, 11, 1, 0)) > 0.0)
+        assertTrue(paymentDailyWeight(GameDate(2026, 11, 15, 0)) > paymentDailyWeight(GameDate(2026, 11, 1, 0)))
+        assertTrue(paymentDailyWeight(GameDate(2026, 12, 6, 0)) < paymentDailyWeight(GameDate(2026, 12, 5, 0)))
+        assertTrue(paymentDailyWeight(GameDate(2027, 1, 31, 23)) > 0.0)
+        assertEquals(0.0, paymentDailyWeight(GameDate(2027, 2, 1, 0)), 1e-12)
+        assertEquals(1.0, paymentCumulativeProgress(GameDate(2027, 1, 31, 0)), 1e-9)
+        assertTrue(paymentStageLabel(GameDate(2026, 11, 5, 0)).contains("集中预收"))
+        assertTrue(paymentStageLabel(GameDate(2026, 11, 20, 0)).contains("集中缴费"))
+        assertTrue(paymentStageLabel(GameDate(2026, 12, 20, 0)).contains("减缓"))
+        assertTrue(paymentStageLabel(GameDate(2027, 1, 20, 0)).contains("零星"))
+    }
+
+    @Test
+    fun paymentsCollectedBySeasonScheduleNotUniformly() {
+        val e = ThermalEngine(ThermalCatalog.generate(1), ThermalSaveState())
+        e.initNewGame()
+        for (s in e.state.communityStates.values) { s.inspectFreq = 0 }
+        fun gameHourAt(y: Int, m: Int, d: Int, h: Int = 0): Long =
+            (ordinalOf(y, m, d) - BASE_ORDINAL_SEP1) * 24L + h
+        val nov1 = gameHourAt(2026, 11, 1)
+        val sep1 = gameHourAt(2026, 9, 1, 8)
+        assertEquals(START_GAME_HOUR, 8L)
+        assertEquals(8L, sep1)
+        // 9/1–10/31：非缴费期，无热费收入
+        e.advanceHours(nov1 - e.state.gameHour)
+        assertEquals("2026-11-01", e.date.dateText)
+        assertEquals(0.0, e.state.seasonIncome, 1e-6)
+        assertTrue(e.state.communityStates.values.all { it.collectedThisSeason == 0.0 })
+
+        // 11/1–11/14 供暖前集中预收
+        e.advanceHours(14L * 24L)
+        assertEquals("2026-11-15", e.date.dateText)
+        val pre = e.state.seasonIncome
+        assertTrue("供暖前半月应有集中预收", pre > 0.0)
+        // 11/15–12/5 供暖初期三周集中缴费
+        val beforePeak = e.state.seasonIncome
+        e.advanceHours(21L * 24L)
+        assertEquals("2026-12-06", e.date.dateText)
+        val peak = e.state.seasonIncome - beforePeak
+        assertTrue("供暖初期三周收款应高于供暖前半月：$peak vs $pre", peak > pre * 1.5)
+        // 12/6–12/31 明显减缓
+        val beforeDec = e.state.seasonIncome
+        e.advanceHours(26L * 24L)
+        assertEquals("2027-01-01", e.date.dateText)
+        val dec = e.state.seasonIncome - beforeDec
+        assertTrue("12 月收款应明显低于集中期：$dec vs $peak", dec > 0.0 && dec < peak * 0.5)
+        // 1/1–1/31 零星缴费
+        val beforeJan = e.state.seasonIncome
+        e.advanceHours(30L * 24L)
+        assertEquals("2027-01-31", e.date.dateText)
+        val beforeJan31 = e.state.seasonIncome
+        e.advanceHours(24L)
+        assertEquals("2027-02-01", e.date.dateText)
+        val jan = e.state.seasonIncome - beforeJan31
+        val janWhole = e.state.seasonIncome - beforeJan
+        assertTrue("1 月仍应零星缴费：$janWhole", janWhole > 0.0)
+        assertTrue("1 月收款低于 12 月：$janWhole vs $dec", janWhole < dec)
+        assertTrue(jan > 0.0)
+        // 缴费截止后（2/1 起）不再自动确认热费收入，且本季累计不超应缴上限
+        val febIncome = e.state.seasonIncome
+        e.advanceHours(24L)
+        assertEquals("2027-02-02", e.date.dateText)
+        assertEquals("2 月起不再按缴费节奏入账", febIncome, e.state.seasonIncome, 1e-6)
+        var totalCap = 0.0
+        var totalPaid = 0.0
+        for ((id, s) in e.state.communityStates) {
+            val d = e.catalog.community(id)
+            val cap = e.communitySeasonCap(d, s)
+            assertTrue("小区 $id 本季已收不应超过上限", s.collectedThisSeason <= cap + 1e-3)
+            totalCap += cap; totalPaid += s.collectedThisSeason
+        }
+        assertTrue("全年应基本收满：$totalPaid / $totalCap", totalPaid > totalCap * 0.90)
+    }
+
+    @Test
     fun thermalEntryRequiresStandardLicense() {
         assertTrue(AccessPolicy.allows(LicenseLevel.STANDARD, LicenseFeature.THERMAL_ENTRY))
         assertTrue(AccessPolicy.allows(LicenseLevel.PRO, LicenseFeature.THERMAL_ENTRY))

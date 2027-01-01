@@ -61,7 +61,7 @@ fun phaseOf(month: Int, day: Int): SeasonPhase {
     return when {
         isHeatingDoy(doy) -> SeasonPhase.HEATING
         month == 10 && day >= 8 -> SeasonPhase.CHARGE
-        month == 11 && day <= 10 -> SeasonPhase.CHARGE
+        month == 11 && day <= 14 -> SeasonPhase.CHARGE
         month >= 9 && (month > 9 || day >= 1) && (month == 9) -> SeasonPhase.PREPARE
         month == 10 && day < 8 -> SeasonPhase.PREPARE
         month >= 3 && month <= 4 -> SeasonPhase.POST
@@ -77,6 +77,50 @@ fun dateOf(gameHour: Long): GameDate {
     while (m < 12 && doy0 >= MONTH_START[m + 1]) m++
     val day = doy0 - MONTH_START[m] + 1
     return GameDate(year, m, day, (gameHour % 24).toInt())
+}
+
+/**
+ * 热费缴纳节奏：11/1–1/31 共 92 天，权重合计 1。
+ * 11/1–11/14 供暖前半月集中预收（约 24.5%，逐日抬升）；
+ * 11/15–12/5 供暖开始后前三周集中缴费（约 50.5%）；
+ * 12/6–12/31 明显减缓（约 14.2%）；
+ * 1/1–1/31 零星缴费至截止（约 10.8%）。
+ */
+const val PAYMENT_WINDOW_DAYS = 92
+val PAYMENT_DAILY_WEIGHTS: DoubleArray = run {
+    val raw = DoubleArray(PAYMENT_WINDOW_DAYS)
+    for (i in 0..13) raw[i] = 0.9 + 1.4 * i / 13.0
+    for (i in 14..34) raw[i] = 2.2
+    for (i in 35..60) raw[i] = 0.85 - 0.70 * (i - 35) / 25.0
+    for (i in 61..91) raw[i] = 0.42 - 0.18 * (i - 61) / 30.0
+    val sum = raw.sum()
+    for (i in raw.indices) raw[i] = raw[i] / sum
+    raw
+}
+fun paymentDayIndex(date: GameDate): Int = when (date.month) {
+    11 -> date.day - 1
+    12 -> 30 + date.day - 1
+    1 -> 61 + date.day - 1
+    else -> -1
+}.let { if (it in 0 until PAYMENT_WINDOW_DAYS) it else -1 }
+fun paymentDailyWeight(date: GameDate): Double {
+    val i = paymentDayIndex(date)
+    return if (i >= 0) PAYMENT_DAILY_WEIGHTS[i] else 0.0
+}
+fun paymentCumulativeProgress(date: GameDate): Double {
+    val i = paymentDayIndex(date)
+    if (i < 0) return 0.0
+    var acc = 0.0
+    for (k in 0..i) acc += PAYMENT_DAILY_WEIGHTS[k]
+    return acc
+}
+fun paymentStageLabel(date: GameDate): String = when {
+    date.month == 11 && date.day <= 14 -> "供暖前集中预收期（11/1–11/14）"
+    date.month == 11 || (date.month == 12 && date.day <= 5) -> "供暖初期集中缴费期（11/15–12/5）"
+    date.month == 12 -> "缴费减缓期（12/6–12/31）"
+    date.month == 1 -> "零星缴费期（1/1–1/31）"
+    date.month == 2 -> "本季缴费期已结束（欠费靠督察/催收）"
+    else -> "非缴费期（11/1 起下季预收）"
 }
 
 /** 虚拟城市 H 市所在纬度（山东菏泽附近）的简化气温曲线：1 月最冷约 -2℃，7 月最热约 27℃ */

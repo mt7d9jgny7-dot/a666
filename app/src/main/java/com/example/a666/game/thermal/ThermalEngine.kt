@@ -26,7 +26,8 @@ data class CommunityState(
     var elecPendingHour: Long = -1,
     var hvUpgraded: Boolean = false,
     var satisfied: Double = 90.0,
-    var complaints: Int = 0
+    var complaints: Int = 0,
+    var collectedThisSeason: Double = 0.0 // 本季已收热费（按缴费节奏逐时入账 + 督察追缴）
 ) {
     val isTaken: Boolean get() = takeover == 1
     val isUntaken: Boolean get() = takeover == 0
@@ -536,6 +537,11 @@ class ThermalEngine(
     fun communityWarmArea(d: CommunityDef, s: CommunityState): Double = d.heatingArea * s.heatingRate
     fun communityReceivable(d: CommunityDef, s: CommunityState): Double =
         d.heatingArea * s.heatingRate * d.blendedHeatPrice
+    /** 计入管理返还/收缴率后的实际热费回款比例 */
+    fun communityEffectiveRate(s: CommunityState): Double =
+        if (s.isUntaken) s.payRatio * (1.0 - s.rebateRate) else s.collectionRate
+    fun communitySeasonCap(d: CommunityDef, s: CommunityState): Double =
+        communityReceivable(d, s) * communityEffectiveRate(s)
 
     /** 立即/手动督察：返回结果文本；auto 时由引擎调用 */
     fun inspectCommunity(id: Int, manual: Boolean = false): String {
@@ -563,7 +569,8 @@ class ThermalEngine(
             }
             val beforeRate = if (s.isUntaken) s.payRatio else s.collectionRate
             val newRate = min(0.985, beforeRate + boost)
-            val recovered = (newRate - beforeRate).coerceAtLeast(0.0) * receivable
+            val effDelta = if (s.isUntaken) (newRate - beforeRate) * (1.0 - s.rebateRate) else (newRate - beforeRate)
+            val recovered = effDelta.coerceAtLeast(0.0) * receivable
             var fee = 0.0
             var feeNote = ""
             if (useOutsource) {
@@ -587,7 +594,8 @@ class ThermalEngine(
                 state.today.other += fee
             }
             if (recovered > 0) {
-                // 追缴回款计入当日收入与税费，由日终 closeDay 统一结算入账
+                // 追缴回款计入当日收入与税费，并占本季已收额度，避免与缴费节奏重复入账
+                s.collectedThisSeason += recovered
                 state.today.income += recovered
                 state.today.tax += recovered * 0.03
             }
@@ -846,10 +854,13 @@ class ThermalEngine(
             guard++
             val d = dateOf(state.gameHour)
             handleCalendar(d)
+            val temp = if (d.isHeatingSeason) {
+                temperatureAt(state.gameHour / 24, d.hour, state.coldSnapUntilHour, state.coldSnapDrop)
+            } else 0.0
             if (d.isHeatingSeason) {
-                val t = temperatureAt(state.gameHour / 24, d.hour, state.coldSnapUntilHour, state.coldSnapDrop)
-                simulateHeatingHour(d, t)
+                simulateHeatingHour(d, temp)
             }
+            simulatePaymentCollection(d, temp)
             state.gameHour += 1
             left--
             if (state.gameHour % 24L == 0L) {
@@ -892,11 +903,16 @@ class ThermalEngine(
             state.coldSnapDrop = 5.0
             log("寒潮来袭：H 市气温骤降 5℃，持续约 5 天，需热负荷大幅上升。")
         }
-        // 供暖季开始 11/15
-        if (d.month == 11 && d.day == 15) {
+        // 新供暖季缴费期开始 11/1（11/1–1/31 按缴费节奏回款，11/1–11/14 为供暖前集中预收）
+        if (d.month == 11 && d.day == 1) {
             state.seasonIncome = 0.0; state.seasonHeatCost = 0.0; state.seasonUtility = 0.0; state.seasonLabor = 0.0
             state.seasonOutsource = 0.0; state.seasonRepair = 0.0; state.seasonDepreciation = 0.0; state.seasonTax = 0.0
             state.seasonInterest = 0.0; state.seasonOther = 0.0
+            for (s in state.communityStates.values) s.collectedThisSeason = 0.0
+            log("新供暖季缴费期开始（11/1–1/31）：供暖前半月集中预收，供暖开始后三周集中缴费，12 月起减缓、1 月零星缴纳。")
+        }
+        // 供暖季开始 11/15
+        if (d.month == 11 && d.day == 15) {
             for ((id, s) in state.communityStates) {
                 val def = catalog.community(id)
                 if (s.isUntaken) s.payRatio = basePropertyPayRatio(def, s.friendliness)
@@ -956,6 +972,37 @@ class ThermalEngine(
         return list
     }
 
+    /**
+     * 热费按时点缴纳：11/1–1/31 按 [PAYMENT_DAILY_WEIGHTS] 节奏逐时确认收入。
+     * 供暖前半月集中预收，供暖初期三周集中缴费，12 月减缓、1 月零星缴纳至截止；
+     * 非供暖日不扣供热达标系数，供暖季内按可供/需热比例折算；每季累计不超过应收×实际回款比例。
+     */
+    private fun simulatePaymentCollection(d: GameDate, temp: Double) {
+        val w = paymentDailyWeight(d)
+        if (w <= 0.0) return
+        val suppliedFraction = if (d.isHeatingSeason) {
+            val need = peakDemandMW(weatherFactor(temp))
+            val capMW = totalCapacityMW()
+            if (need <= 0.0) 1.0 else (capMW / need).coerceIn(0.0, 1.0)
+        } else 1.0
+        for ((id, s) in state.communityStates) {
+            val def = catalog.community(id)
+            val annual = communityReceivable(def, s)
+            if (annual <= 0.0) continue
+            val rate = communityEffectiveRate(s)
+            val cap = annual * rate
+            val remain = cap - s.collectedThisSeason
+            if (remain <= 0.0) continue
+            val due = annual * rate * w / 24.0 * suppliedFraction
+            val paid = min(due, remain).coerceAtLeast(0.0)
+            if (paid > 0.0) {
+                s.collectedThisSeason += paid
+                state.today.income += paid
+                state.today.tax += paid * 0.03
+            }
+        }
+    }
+
     private fun simulateHeatingHour(d: GameDate, temp: Double) {
         val now = state.gameHour
         val wf = weatherFactor(temp)
@@ -986,11 +1033,7 @@ class ThermalEngine(
             val lossFactor = (1.0 + def.energyClass.baseLoss * (1.0 - leakReduce) - heatSave).coerceAtLeast(1.01)
             val purchasedFull = planHeat * lossFactor
             val deliveredGJ = planHeat * suppliedFraction
-            // 收入
-            val hourlyReceivable = warm * def.blendedHeatPrice / (121.0 * 24.0) * suppliedFraction
-            val income = if (s.isUntaken) hourlyReceivable * s.payRatio * (1.0 - s.rebateRate) else hourlyReceivable * s.collectionRate
-            state.today.income += income
-            state.today.tax += income * 0.03
+            // 热费收入不再按供暖小时均匀确认，统一走 simulatePaymentCollection 的缴纳节奏（11/1–1/31）
             // 已接管小区水电成本
             if (s.isTaken) {
                 val waterPerGJ = 0.02 + def.energyClass.baseLoss * 0.25
