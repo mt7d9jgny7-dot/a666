@@ -777,6 +777,7 @@ private fun CompanyTab(engine: ThermalEngine, rev: Int, ctx: android.content.Con
             TRow("公司等级", level + "（在供 ${String.format("%.1f", engine.activeAreaWan())} 万㎡）")
             TRow("员工/编制", "${engine.staffCount()} 人 / 需要 ${String.format("%.1f", engine.requiredStaff())} 人 · 季节工 ${engine.seasonalStaffCount()} 人")
             TRow("福利档位", WELFARE_STAGES[st.welfareStage].name + " · 企业缴费比例 ${String.format("%.1f", welfareContributionRate(st.welfareStage, st.housingPct, st.annuityPct) * 100)}%")
+            TRow("收益加成", "福利 +${String.format("%.1f", engine.welfareRevenueBonus() * 100)}% · 岗位 +${String.format("%.1f", engine.positionRevenueBonus() * 100)}% · 合计 +${String.format("%.1f", engine.totalRevenueBonus() * 100)}%")
             TRow("口碑", st.reputation.roundToInt().toString() + " / 100")
             if (msg.isNotEmpty()) Text(msg, fontSize = 11.sp, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = 5.dp))
         }
@@ -785,6 +786,7 @@ private fun CompanyTab(engine: ThermalEngine, rev: Int, ctx: android.content.Con
             val w = WELFARE_STAGES[st.welfareStage]
             TRow("当前", "${w.name} · ${w.costHint}")
             TRow("内容", w.desc)
+            TRow("收益加成", "+${String.format("%.1f", engine.welfareRevenueBonus() * 100)}%（五险+0% / 六险+2% / 六险一金+5% / 六险二金+8%，公积金、年金比例提高可再增加）")
             if (st.welfareStage >= 2) {
                 TRow("住房公积金", "${st.housingPct.roundToInt()}%（5%–12%）")
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth().padding(top = 3.dp)) {
@@ -802,8 +804,10 @@ private fun CompanyTab(engine: ThermalEngine, rev: Int, ctx: android.content.Con
         }
         Spacer(Modifier.height(7.dp))
         TCard("组织架构与岗位（点击部门展开）") {
-            Text("月薪基准（元/月），供暖季与非供暖季工时不同；工资外另计企业福利、餐补/夜班/取暖补贴等约 700 元/人·月。", fontSize = 10.5.sp, color = MaterialTheme.colorScheme.outline)
-            Spacer(Modifier.height(4.dp))
+            Text("月薪基准（元/月），供暖期间工时不同；工资外另计企业福利、餐补/夜班/取暖补贴等约 700 元/人·月。在岗人员按岗位提供收益、成本、热损、水电、维修或满意度加成。", fontSize = 10.5.sp, color = MaterialTheme.colorScheme.outline)
+            Spacer(Modifier.height(3.dp))
+            TRow("当前岗位加成", engine.staffBonusSummary())
+            Spacer(Modifier.height(2.dp))
             for (dept in DEPARTMENTS) {
                 val cnt = POSITIONS.filter { it.dept == dept }.sumOf { st.staff[it.key] ?: 0 }
                 Row(
@@ -820,6 +824,10 @@ private fun CompanyTab(engine: ThermalEngine, rev: Int, ctx: android.content.Con
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Column(Modifier.weight(1f)) {
                                     Text("${p.title}  ${p.salary.roundToInt()} 元/月", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                                    val bonusTxt = positionBonusText(p.key)
+                                    if (bonusTxt.isNotEmpty()) {
+                                        Text("加成：$bonusTxt", fontSize = 10.sp, color = MaterialTheme.colorScheme.primary)
+                                    }
                                     Text("供暖季：${p.heatingHours}", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     Text("非供暖季：${p.offHours}", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }

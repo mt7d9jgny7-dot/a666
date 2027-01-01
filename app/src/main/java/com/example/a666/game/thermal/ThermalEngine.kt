@@ -209,6 +209,51 @@ class ThermalEngine(
     fun requiredStaff(): Double = 10.0 + activeAreaWan() / 30.0
     fun staffingRatio(): Double = (effectiveStaff() / requiredStaff().coerceAtLeast(1.0)).coerceIn(0.0, 2.0)
 
+    // ─── 福利与岗位加成 ───────────────────────────────────────────
+
+    /** 福利档位带来的热费收益加成：按档位递增，公积金/年金比例提高可继续放大，封顶 +15% */
+    fun welfareRevenueBonus(): Double {
+        var b = when (state.welfareStage) {
+            0 -> 0.0
+            1 -> 0.02
+            2 -> 0.05
+            else -> 0.08
+        }
+        if (state.welfareStage >= 2) {
+            b += (state.housingPct.coerceIn(5.0, 12.0) - 5.0) * 0.005
+        }
+        if (state.welfareStage >= 3) {
+            b += (state.annuityPct.coerceIn(2.0, 8.0) - 2.0) * 0.005
+        }
+        return b.coerceAtMost(0.15)
+    }
+
+    private fun staffBonusSum(selector: (PositionBonus) -> Double): Double =
+        state.staff.entries.sumOf { (k, n) ->
+            n.coerceAtLeast(0) * selector(POSITION_BONUS[k] ?: PositionBonus())
+        }
+
+    /** 在岗岗位提供的热费收益加成，封顶 +12% */
+    fun positionRevenueBonus(): Double = staffBonusSum { it.revenue }.coerceAtMost(0.12)
+    /** 在岗岗位提供的购热成本节省，封顶 15% */
+    fun positionHeatCostSave(): Double = staffBonusSum { it.heatCostSave }.coerceAtMost(0.15)
+    /** 在岗岗位提供的管网热损降低，封顶 8% */
+    fun positionHeatLossSave(): Double = staffBonusSum { it.heatLossSave }.coerceAtMost(0.08)
+    /** 在岗岗位提供的水电成本节省，封顶 10% */
+    fun positionUtilitySave(): Double = staffBonusSum { it.utilitySave }.coerceAtMost(0.10)
+    /** 在岗岗位提供的维修费节省，封顶 20% */
+    fun positionRepairSave(): Double = staffBonusSum { it.repairSave }.coerceAtMost(0.20)
+    /** 在岗岗位提供的舒适度加分（直接加到目标舒适度），封顶 +4 */
+    fun positionSatisfactionBonus(): Double = staffBonusSum { it.satisfaction }.coerceAtMost(4.0)
+
+    /** 热费收入总加成 = 福利档位加成 + 岗位收益加成 */
+    fun totalRevenueBonus(): Double = welfareRevenueBonus() + positionRevenueBonus()
+
+    fun staffBonusSummary(): String =
+        "收益 +${String.format("%.1f", totalRevenueBonus() * 100)}% · 购热 -${String.format("%.1f", positionHeatCostSave() * 100)}% · " +
+            "热损 -${String.format("%.1f", positionHeatLossSave() * 100)}% · 水电 -${String.format("%.1f", positionUtilitySave() * 100)}% · " +
+            "维修 -${String.format("%.1f", positionRepairSave() * 100)}% · 满意度 +${String.format("%.2f", positionSatisfactionBonus())}"
+
     fun outsourcePlan(type: OutsourceType): OutsourcePlan? {
         val id = state.outsource[type.key] ?: return null
         return OUTSOURCE_PLANS.firstOrNull { it.id == id }
@@ -1015,9 +1060,10 @@ class ThermalEngine(
             val due = annual * rate * w * hourFraction * suppliedFraction
             val paid = min(due, remain).coerceAtLeast(0.0)
             if (paid > 0.0) {
+                val rev = paid * (1.0 + totalRevenueBonus())
                 s.collectedThisSeason += paid
-                state.today.income += paid
-                state.today.tax += paid * 0.03
+                state.today.income += rev
+                state.today.tax += rev * 0.03
             }
         }
     }
@@ -1032,11 +1078,13 @@ class ThermalEngine(
         val smart = outsourcePlan(OutsourceType.SMART_NET)
         val pipe = outsourcePlan(OutsourceType.PIPE_MAINT)
         val call = outsourcePlan(OutsourceType.CALL_CENTER)
-        val heatSave = smart?.heatSave ?: 0.0
+        val heatSave = (smart?.heatSave ?: 0.0) + positionHeatLossSave()
         val powerSave = smart?.powerSave ?: 0.0
+        val utilitySave = positionUtilitySave()
         val leakReduce = pipe?.leakReduce ?: 0.0
         val staffPenalty = ((1.0 - staffingRatio()).coerceIn(0.0, 1.0)) * 15.0
         val prepBonus = if (now < state.coldPrepUntilHour) 3.0 else 0.0
+        val staffSatBonus = positionSatisfactionBonus()
 
         var totalHeatToBuy = 0.0
         for ((id, s) in state.communityStates) {
@@ -1059,21 +1107,22 @@ class ThermalEngine(
                 val elecPerGJ = (3.5 + if (def.energyClass == EnergyClass.OLD) 0.8 else 0.0) * (1.0 - powerSave)
                 val waterCost = purchasedFull * suppliedFraction * waterPerGJ * currentWaterPrice(s)
                 val elecCost = purchasedFull * suppliedFraction * elecPerGJ * currentElecPrice(s)
-                state.today.utility += waterCost + elecCost
+                state.today.utility += (waterCost + elecCost) * (1.0 - utilitySave)
             }
             totalHeatToBuy += purchasedFull * suppliedFraction
             // 满意度：向目标舒适度缓慢靠拢
             val baseComfort = (96.0 - (1.0 - suppliedFraction) * 30.0 - (if (s.isUntaken) (1.0 - k.coerceAtMost(1.0)) * 18.0 else 0.0) -
-                staffPenalty + (smart?.satisfactionBoost ?: 0.0) + (call?.satisfactionBoost ?: 0.0) + prepBonus).coerceIn(30.0, 100.0)
+                staffPenalty + staffSatBonus + (smart?.satisfactionBoost ?: 0.0) + (call?.satisfactionBoost ?: 0.0) + prepBonus).coerceIn(30.0, 100.0)
             s.satisfied += (baseComfort - s.satisfied) * 0.004
         }
-        // 热源调度（按成本从低到高）
+        // 热源调度（按成本从低到高；岗位购热成本节省只作用于未预付部分）
         var remaining = totalHeatToBuy
         var cost = 0.0
+        val heatCostMult = 1.0 - positionHeatCostSave()
         for (opt in supply) {
             if (remaining <= 0.0) break
             val take = if (opt.availableGJ >= remaining) remaining else opt.availableGJ
-            cost += take * opt.cost
+            cost += if (opt.prepaid) 0.0 else take * opt.cost * heatCostMult
             if (opt.external && !opt.isSpot) {
                 val ss = opt.sourceId?.let { state.sourceStates[it] }
                 if (ss != null) {
@@ -1098,11 +1147,13 @@ class ThermalEngine(
         val pipe = outsourcePlan(OutsourceType.PIPE_MAINT)
         val repairReduce = pipe?.repairReduce ?: 0.0
         var repairDaily = 0.0
+        val staffRepairSave = positionRepairSave()
         for ((id, s) in state.communityStates) {
             val d = catalog.community(id)
             val ageFactor = if (d.stationAge > 18) 1.3 else 1.0
             repairDaily += d.totalArea * 1.0 * ageFactor * (1.0 - repairReduce) / 365.0
         }
+        repairDaily *= (1.0 - staffRepairSave)
         val t = state.today
         t.labor += labor; t.outsource += outsrc; t.repair += repairDaily
         val profit = t.income - t.heatCost - t.utility - t.labor - t.outsource - t.repair - t.depreciation - t.tax - t.interest - t.other

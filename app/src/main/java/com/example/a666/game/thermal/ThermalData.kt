@@ -516,6 +516,58 @@ val POSITIONS: List<PositionDef> = listOf(
 val POSITION_MAP: Map<String, PositionDef> = POSITIONS.associateBy { it.key }
 val DEPARTMENTS: List<String> = POSITIONS.map { it.dept }.distinct()
 
+/** 岗位在岗加成（每名员工，引擎侧按在岗人数累加并设总上限） */
+data class PositionBonus(
+    val revenue: Double = 0.0,
+    val heatCostSave: Double = 0.0,
+    val heatLossSave: Double = 0.0,
+    val utilitySave: Double = 0.0,
+    val repairSave: Double = 0.0,
+    val satisfaction: Double = 0.0
+)
+
+val POSITION_BONUS: Map<String, PositionBonus> = mapOf(
+    "gm" to PositionBonus(revenue = 0.008, satisfaction = 0.05),
+    "vp" to PositionBonus(revenue = 0.005, heatCostSave = 0.002),
+    "disp_chief" to PositionBonus(heatCostSave = 0.006),
+    "dispatcher" to PositionBonus(heatCostSave = 0.003),
+    "boiler_master" to PositionBonus(heatCostSave = 0.004, heatLossSave = 0.001),
+    "boiler_patrol" to PositionBonus(heatCostSave = 0.002, heatLossSave = 0.001),
+    "station_chief" to PositionBonus(heatLossSave = 0.004, utilitySave = 0.003),
+    "station_op" to PositionBonus(heatLossSave = 0.002, utilitySave = 0.002),
+    "repairman" to PositionBonus(repairSave = 0.008),
+    "welder" to PositionBonus(repairSave = 0.005),
+    "electrician" to PositionBonus(repairSave = 0.005, utilitySave = 0.002),
+    "cs_seat" to PositionBonus(revenue = 0.0015, satisfaction = 0.25),
+    "collector" to PositionBonus(revenue = 0.0025, satisfaction = 0.1),
+    "market_mgr" to PositionBonus(revenue = 0.006, satisfaction = 0.1),
+    "hvac_eng" to PositionBonus(heatLossSave = 0.003, satisfaction = 0.15),
+    "elec_eng" to PositionBonus(heatCostSave = 0.002, utilitySave = 0.003),
+    "safety" to PositionBonus(repairSave = 0.004, satisfaction = 0.1),
+    "site_mgr" to PositionBonus(repairSave = 0.004),
+    "finance" to PositionBonus(revenue = 0.0015),
+    "hr_admin" to PositionBonus(satisfaction = 0.2),
+    "procurement" to PositionBonus(heatCostSave = 0.005),
+    "legal" to PositionBonus(revenue = 0.001, heatCostSave = 0.003),
+    "warehouse" to PositionBonus(repairSave = 0.0015),
+    "driver" to PositionBonus(repairSave = 0.0015),
+    "support" to PositionBonus(repairSave = 0.001, satisfaction = 0.05)
+)
+
+private fun pct2(v: Double): String = String.format("%.2f", v * 100).trimEnd('0').trimEnd('.') + "%"
+
+fun positionBonusText(key: String): String {
+    val b = POSITION_BONUS[key] ?: return ""
+    val parts = ArrayList<String>()
+    if (b.revenue > 0) parts.add("收益 +${pct2(b.revenue)}")
+    if (b.heatCostSave > 0) parts.add("购热成本 -${pct2(b.heatCostSave)}")
+    if (b.heatLossSave > 0) parts.add("热损 -${pct2(b.heatLossSave)}")
+    if (b.utilitySave > 0) parts.add("水电 -${pct2(b.utilitySave)}")
+    if (b.repairSave > 0) parts.add("维修 -${pct2(b.repairSave)}")
+    if (b.satisfaction > 0) parts.add("满意度 +${String.format("%.2f", b.satisfaction).trimEnd('0').trimEnd('.')}")
+    return if (parts.isEmpty()) "" else parts.joinToString(" · ") + " /人"
+}
+
 data class WelfareStageDef(val stage: Int, val name: String, val costHint: String, val desc: String)
 
 val WELFARE_STAGES: List<WelfareStageDef> = listOf(

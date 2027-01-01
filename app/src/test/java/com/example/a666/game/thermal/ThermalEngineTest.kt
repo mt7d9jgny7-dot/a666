@@ -432,6 +432,49 @@ class ThermalEngineTest {
     }
 
     @Test
+    fun welfareLevelAndPositionStaffProvideBonuses() {
+        val e = ThermalEngine(ThermalCatalog.generate(1), ThermalSaveState())
+        e.initNewGame()
+        assertEquals(0.0, e.welfareRevenueBonus(), 1e-9)
+        e.state.welfareStage = 1
+        assertEquals(0.02, e.welfareRevenueBonus(), 1e-9)
+        e.state.welfareStage = 2
+        e.state.housingPct = 5.0
+        assertEquals(0.05, e.welfareRevenueBonus(), 1e-9)
+        e.state.housingPct = 12.0
+        assertEquals(0.085, e.welfareRevenueBonus(), 1e-9)
+        e.state.welfareStage = 3
+        e.state.annuityPct = 2.0
+        assertEquals(0.115, e.welfareRevenueBonus(), 1e-9)
+        e.state.annuityPct = 8.0
+        assertEquals(0.145, e.welfareRevenueBonus(), 1e-9)
+
+        // 岗位在岗人员提供多类加成，增员提升、封顶生效
+        val repairBefore = e.positionRepairSave()
+        e.state.staff["repairman"] = (e.state.staff["repairman"] ?: 0) + 1
+        assertTrue(e.positionRepairSave() > repairBefore)
+        val revBefore = e.positionRevenueBonus()
+        e.state.staff["gm"] = 100
+        assertTrue(e.positionRevenueBonus() > revBefore)
+        assertEquals(0.12, e.positionRevenueBonus(), 1e-9)
+        assertTrue(e.positionSatisfactionBonus() <= 4.0)
+        assertTrue(e.positionHeatCostSave() <= 0.15)
+        assertTrue(e.positionUtilitySave() <= 0.10)
+        assertTrue(e.positionHeatLossSave() <= 0.08)
+
+        // 热费收入按福利+岗位收益加成放大
+        val e2 = ThermalEngine(ThermalCatalog.generate(1), ThermalSaveState())
+        e2.initNewGame()
+        for (s in e2.state.communityStates.values) { s.inspectFreq = 0 }
+        val nov1 = (ordinalOf(2026, 11, 1) - BASE_ORDINAL_SEP1) * 24L
+        e2.advanceHours(nov1 - e2.state.gameHour + 1L)
+        val collected = e2.state.communityStates.values.sumOf { it.collectedThisSeason }
+        assertTrue(collected > 0.0)
+        assertEquals(collected * (1.0 + e2.totalRevenueBonus()), e2.state.today.income + e2.state.seasonIncome, 1e-3)
+        assertTrue(e2.state.today.income > collected)
+    }
+
+    @Test
     fun thermalEntryRequiresStandardLicense() {
         assertTrue(AccessPolicy.allows(LicenseLevel.STANDARD, LicenseFeature.THERMAL_ENTRY))
         assertTrue(AccessPolicy.allows(LicenseLevel.PRO, LicenseFeature.THERMAL_ENTRY))
