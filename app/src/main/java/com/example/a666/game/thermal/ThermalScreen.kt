@@ -1,5 +1,6 @@
 package com.example.a666.game.thermal
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -8,8 +9,10 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -221,7 +224,7 @@ private fun ActionButton(
     val fg = if (enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
     Box(
         modifier
-            .heightIn(min = 34.dp)
+            .heightIn(min = 44.dp)
             .background(bg, RoundedCornerShape(9.dp))
             .border(1.dp, if (enabled) MaterialTheme.colorScheme.primary.copy(alpha = 0.45f) else MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(9.dp))
             .clickable(enabled = enabled) { onClick() }
@@ -284,9 +287,9 @@ private fun OperationTab(engine: ThermalEngine, rev: Int, ctx: android.content.C
         }
         Spacer(Modifier.height(7.dp))
         TCard("总经理操作") {
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                ActionButton("全员催收\n-5万", Modifier.weight(1f)) { msg = engine.collectArrears() }
-                ActionButton("立即存盘", Modifier.weight(1f)) { ThermalGame.persist(ctx); msg = "已保存" }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
+                ActionButton("全员催收\n-5万", Modifier.weight(1f).fillMaxHeight()) { msg = engine.collectArrears() }
+                ActionButton("立即存盘", Modifier.weight(1f).fillMaxHeight()) { ThermalGame.persist(ctx); msg = "已保存" }
             }
             if (msg.isNotEmpty()) Text(msg, fontSize = 11.sp, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = 6.dp))
         }
@@ -428,6 +431,7 @@ private fun CommunityTab(engine: ThermalEngine, rev: Int) {
 @Composable
 private fun CommunityDetail(engine: ThermalEngine, id: Int, rev: Int, onBack: () -> Unit) {
     if (rev < 0) return
+    BackHandler { onBack() }
     val d = engine.catalog.community(id)
     val s = engine.state.communityStates[id]
     var signMsg by remember(id) { mutableStateOf("") }
@@ -446,7 +450,7 @@ private fun CommunityDetail(engine: ThermalEngine, id: Int, rev: Int, onBack: ()
             TRow("房屋构成", "电梯 ${d.elevatorHouseholds} 户 · 步梯 ${d.walkupHouseholds} 户 · 独栋 ${d.detachedHouseholds} 户")
             TRow("建筑/收费", "${d.energyClass.label} · 非居民 ${(d.nonResRatio * 100).roundToInt()}% · 低保 ${(d.lowIncomeRatio * 100).roundToInt()}%")
             TRow("入住/基础用暖率", "${(d.occupancy * 100).roundToInt()}% / ${(d.heatingRate * 100).roundToInt()}%")
-            TRow("换热站/管网", "站龄 ${d.stationAge} 年 · 一次网 ${d.pipeLengthKm} km")
+            TRow("换热站/管网", "站龄 ${d.stationAge} 年 · 一次网（热源→换热站）${d.pipeLengthKm} km")
             TRow("物业友好度", (s?.friendliness ?: d.propertyFriendliness).roundToInt().toString() + " / 100")
         }
         Spacer(Modifier.height(7.dp))
@@ -661,6 +665,7 @@ private fun catalogCityName(engine: ThermalEngine, cityIndex: Int): String =
 @Composable
 private fun SourceDetail(engine: ThermalEngine, sourceId: Int, rev: Int, onBack: () -> Unit) {
     if (rev < 0) return
+    BackHandler { onBack() }
     val d = engine.catalog.source(sourceId)
     val ss = engine.state.sourceStates[sourceId]
     var msg by remember(sourceId) { mutableStateOf("") }
@@ -707,6 +712,7 @@ private fun SourceDetail(engine: ThermalEngine, sourceId: Int, rev: Int, onBack:
 @Composable
 private fun BuildScreen(engine: ThermalEngine, rev: Int, onBack: () -> Unit) {
     if (rev < 0) return
+    BackHandler { onBack() }
     var msg by remember { mutableStateOf("") }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().clickable { onBack() }.padding(vertical = 4.dp)) {
