@@ -105,6 +105,11 @@ fun ThermalScreen(nav: NavHostController) {
         EventDialog(engine, pending) { rev++ }
     }
 
+    // 侧滑/系统返回：在设置页、说明页先回到上一级页面，而不是直接退回缴费查询主页面
+    BackHandler(enabled = showSettings || showGuide) {
+        if (showGuide) showGuide = false else showSettings = false
+    }
+
     Scaffold(
         topBar = {
             TopAppBar(
