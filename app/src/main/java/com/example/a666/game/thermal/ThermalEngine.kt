@@ -159,6 +159,9 @@ class ThermalSaveState {
     var seasonTax: Double = 0.0
     var seasonInterest: Double = 0.0
     var seasonOther: Double = 0.0
+    var lastHourHeatGJ: Double = 0.0
+    var totalHeatGJ: Double = 0.0
+    var seasonHeatGJ: Double = 0.0
     var lastSeasonSummaryYear: Int = 0
     var lastYearOffers: Int = 0
     var lifetimeIncome: Double = 0.0
@@ -823,7 +826,7 @@ class ThermalEngine(
 
     // ─── 时间推进 ─────────────────────────────────────────────────
 
-    /** 真实时间推进：1 秒 = 0.2 游戏小时；离线封顶 24 真实小时 */
+    /** 真实时间推进：现实 1 秒 = 游戏 1 小时；离线封顶 24 真实小时 */
     fun advanceReal(nowMs: Long, applyOffline: Boolean = true) {
         if (state.lastRealMs == 0L) { state.lastRealMs = nowMs; return }
         val elapsed = (nowMs - state.lastRealMs).coerceAtLeast(0L)
@@ -833,8 +836,8 @@ class ThermalEngine(
         val cap = OFFLINE_CAP_REAL_MS
         var capped = false
         if (ms > cap) { ms = cap; capped = true }
-        val hours = (ms / 5000.0).toLong()
-        val rem = ms - hours * 5000L
+        val hours = ms / 1_000L
+        val rem = ms - hours * 1_000L
         state.pendingRealMs = rem
         if (hours > 0) {
             val before = state.gameHour
@@ -859,6 +862,8 @@ class ThermalEngine(
             } else 0.0
             if (d.isHeatingSeason) {
                 simulateHeatingHour(d, temp)
+            } else {
+                state.lastHourHeatGJ = 0.0
             }
             simulatePaymentCollection(d, temp)
             state.gameHour += 1
@@ -907,7 +912,7 @@ class ThermalEngine(
         if (d.month == 11 && d.day == 1) {
             state.seasonIncome = 0.0; state.seasonHeatCost = 0.0; state.seasonUtility = 0.0; state.seasonLabor = 0.0
             state.seasonOutsource = 0.0; state.seasonRepair = 0.0; state.seasonDepreciation = 0.0; state.seasonTax = 0.0
-            state.seasonInterest = 0.0; state.seasonOther = 0.0
+            state.seasonInterest = 0.0; state.seasonOther = 0.0; state.seasonHeatGJ = 0.0
             for (s in state.communityStates.values) s.collectedThisSeason = 0.0
             log("新供暖季缴费期开始（11/1–1/31）：供暖前半月集中预收，供暖开始后三周集中缴费，12 月起减缓、1 月零星缴纳；每日与每小时均有随机波动，白天占 88%、上半夜 11%、后半夜 1%。")
         }
@@ -1068,6 +1073,10 @@ class ThermalEngine(
             remaining -= take
         }
         state.today.heatCost += cost
+        // 瞬时热量按本小时实际购热/供热量计（GJ/h，除以 3.6 换算平均 MW）；累计同步入账
+        state.lastHourHeatGJ = totalHeatToBuy
+        state.totalHeatGJ += totalHeatToBuy
+        state.seasonHeatGJ += totalHeatToBuy
     }
 
     private fun closeDay(endedDayIndex: Long) {

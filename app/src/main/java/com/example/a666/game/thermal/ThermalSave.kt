@@ -43,6 +43,7 @@ object ThermalSaveCodec {
         put("si", s.seasonIncome); put("sh", s.seasonHeatCost); put("su", s.seasonUtility); put("sl", s.seasonLabor)
         put("so", s.seasonOutsource); put("sr", s.seasonRepair); put("sd", s.seasonDepreciation); put("st", s.seasonTax)
         put("sint", s.seasonInterest); put("soth", s.seasonOther)
+        put("lhg", s.lastHourHeatGJ); put("thg", s.totalHeatGJ); put("shg", s.seasonHeatGJ)
         s.pendingEvent?.let { e ->
             put("pe", JSONObject().apply {
                 put("id", e.eventId); put("y", e.year); put("t", e.title); put("b", e.body); put("a", e.optA); put("o", e.optB)
@@ -117,6 +118,9 @@ object ThermalSaveCodec {
         s.seasonLabor = o.optDouble("sl", 0.0); s.seasonOutsource = o.optDouble("so", 0.0); s.seasonRepair = o.optDouble("sr", 0.0)
         s.seasonDepreciation = o.optDouble("sd", 0.0); s.seasonTax = o.optDouble("st", 0.0); s.seasonInterest = o.optDouble("sint", 0.0)
         s.seasonOther = o.optDouble("soth", 0.0)
+        s.lastHourHeatGJ = o.optDouble("lhg", 0.0)
+        s.totalHeatGJ = o.optDouble("thg", 0.0)
+        s.seasonHeatGJ = o.optDouble("shg", 0.0)
         o.optJSONObject("pe")?.let { e ->
             s.pendingEvent = PendingEvent(e.optString("id"), e.optInt("y"), e.optString("t"), e.optString("b"), e.optString("a"), e.optString("o"))
         }

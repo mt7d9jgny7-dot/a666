@@ -365,6 +365,32 @@ class ThermalEngineTest {
     }
 
     @Test
+    fun realTimeOneSecondAdvancesOneGameHour() {
+        val e = ThermalEngine(ThermalCatalog.generate(1), ThermalSaveState())
+        e.initNewGame()
+        for (s in e.state.communityStates.values) { s.inspectFreq = 0 }
+        val start = e.state.gameHour
+        e.advanceReal(1_000L)
+        assertEquals(start, e.state.gameHour)
+        e.advanceReal(1_000L + 10_000L)
+        assertEquals(start + 10L, e.state.gameHour)
+    }
+
+    @Test
+    fun heatStatsTrackInstantaneousAndCumulativeHeat() {
+        val e = ThermalEngine(ThermalCatalog.generate(1), ThermalSaveState())
+        e.initNewGame()
+        for (s in e.state.communityStates.values) { s.inspectFreq = 0 }
+        e.advanceHours(1)
+        assertEquals("非供暖季瞬时热量为 0", 0.0, e.state.lastHourHeatGJ, 1e-9)
+        e.advanceHours(24L * 100L)
+        assertTrue("供暖季瞬时热量应大于 0", e.state.lastHourHeatGJ > 0.0)
+        assertTrue("累计热量应大于 0", e.state.totalHeatGJ > 0.0)
+        assertTrue("本季累计热量应大于 0", e.state.seasonHeatGJ > 0.0)
+        assertTrue("本季累计不应超过总累计", e.state.seasonHeatGJ <= e.state.totalHeatGJ + 1e-6)
+    }
+
+    @Test
     fun thermalEntryRequiresStandardLicense() {
         assertTrue(AccessPolicy.allows(LicenseLevel.STANDARD, LicenseFeature.THERMAL_ENTRY))
         assertTrue(AccessPolicy.allows(LicenseLevel.PRO, LicenseFeature.THERMAL_ENTRY))

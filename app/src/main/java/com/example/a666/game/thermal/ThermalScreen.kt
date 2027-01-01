@@ -277,6 +277,8 @@ private fun OperationTab(engine: ThermalEngine, rev: Int, ctx: android.content.C
                 else -> "余量 ${String.format("%.0f", (cap / need - 1) * 100)}%"
             }
             TRow("热负荷", "需热 ${String.format("%.1f", need)} MW / 可供 ${String.format("%.1f", cap)} MW（$heatBalance）")
+            TRow("瞬时热量", "${String.format("%.2f", st.lastHourHeatGJ / 3.6)} MW（${String.format("%.1f", st.lastHourHeatGJ)} GJ/h）")
+            TRow("累计热量", "${fmtGJ(st.totalHeatGJ)}（本季 ${fmtGJ(st.seasonHeatGJ)}）")
             TRow("员工", "${engine.staffCount()} 人 / 需要 ${String.format("%.1f", engine.requiredStaff())} 人 · 季节工 ${engine.seasonalStaffCount()} 人 · 福利 ${WELFARE_STAGES[st.welfareStage].name}")
             TRow("本季财务报表", "收入 ${fmtMoney(st.seasonIncome)} · 利润 ${fmtMoney(engine.seasonProfit())}")
             val todayProfit = st.today.income - st.today.heatCost - st.today.utility - st.today.labor - st.today.outsource - st.today.repair - st.today.depreciation - st.today.tax - st.today.interest - st.today.other
@@ -779,7 +781,7 @@ private fun CompanyTab(engine: ThermalEngine, rev: Int, ctx: android.content.Con
             if (msg.isNotEmpty()) Text(msg, fontSize = 11.sp, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = 5.dp))
         }
         Spacer(Modifier.height(7.dp))
-        TCard("福利待遇（五险 → 六险 → 六险一金 → 六险二金）") {
+        TCard("福利待遇") {
             val w = WELFARE_STAGES[st.welfareStage]
             TRow("当前", "${w.name} · ${w.costHint}")
             TRow("内容", w.desc)
@@ -797,13 +799,6 @@ private fun CompanyTab(engine: ThermalEngine, rev: Int, ctx: android.content.Con
                     ActionButton("年金 +1%", Modifier.weight(1f), enabled = st.annuityPct < 8) { msg = engine.setAnnuityPct(st.annuityPct + 1) }
                 }
             }
-            Spacer(Modifier.height(5.dp))
-            val reason = engine.welfareUpgradeReason()
-            val nextName = WELFARE_STAGES.getOrNull(st.welfareStage + 1)?.name
-            ActionButton(if (reason == null) "升级福利 → $nextName" else (if (nextName == null) "已达最高档" else "升级 $nextName：$reason"), Modifier.fillMaxWidth(), enabled = reason == null) {
-                msg = engine.upgradeWelfare()
-            }
-            Text("福利升级会提高企业缴费负担，但能提升士气、招聘吸引力与稳定性。", fontSize = 10.5.sp, color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(top = 4.dp))
         }
         Spacer(Modifier.height(7.dp))
         TCard("组织架构与岗位（点击部门展开）") {
