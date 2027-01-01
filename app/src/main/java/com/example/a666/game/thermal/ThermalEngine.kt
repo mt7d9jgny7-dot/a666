@@ -924,6 +924,7 @@ class ThermalEngine(
             guard++
             val d = dateOf(state.gameHour)
             handleCalendar(d)
+            accrueHourlyFixedCosts(d.isHeatingSeason)
             val temp = if (d.isHeatingSeason) {
                 temperatureAt(state.gameHour / 24, d.hour, state.coldSnapUntilHour, state.coldSnapDrop)
             } else 0.0
@@ -1003,18 +1004,30 @@ class ThermalEngine(
                 state.seasonOutsource - state.seasonRepair - state.seasonDepreciation - state.seasonTax - state.seasonInterest - state.seasonOther
             log("供暖季结束：收入 ${fmtMoney(state.seasonIncome)}，购热 ${fmtMoney(state.seasonHeatCost)}，利润 ${fmtMoney(profit)}。")
         }
-        // 每月 1 日固定费用
-        if (d.day == 1) {
-            val depr = state.ownedPlants.sumOf { it.capex / (it.lifeYears * 12.0) }
-            val ownedMaint = state.ownedPlants.sumOf { it.capex * 0.03 / 12.0 }
-            val interest = state.debt * 0.05 / 12.0
-            state.today.depreciation += depr
-            state.today.repair += ownedMaint
-            state.today.interest += interest
-            if (d.month == 1) {
-                generateAcquireOffers(d.year)
-            }
+        // 每年 1 月 1 日生成收购标的（折旧/利息/自有热源维护已改为按小时实时计提）
+        if (d.day == 1 && d.month == 1) generateAcquireOffers(d.year)
+    }
+
+    /** 人工、外包、维修、折旧、利息按小时实时计提（每日额度 ÷ 24），使「今日收支（实时累计）」全天可见逐小时变化 */
+    private fun accrueHourlyFixedCosts(isHeatingDay: Boolean) {
+        val t = state.today
+        t.labor += dailyLaborCost(isHeatingDay) / 24.0
+        t.outsource += dailyOutsourceCost(isHeatingDay) / 24.0
+        val pipe = outsourcePlan(OutsourceType.PIPE_MAINT)
+        val repairReduce = pipe?.repairReduce ?: 0.0
+        var communityRepairDaily = 0.0
+        for ((id, _) in state.communityStates) {
+            val d = catalog.community(id)
+            val ageFactor = if (d.stationAge > 18) 1.3 else 1.0
+            communityRepairDaily += d.totalArea * 1.0 * ageFactor * (1.0 - repairReduce) / 365.0
         }
+        communityRepairDaily *= (1.0 - positionRepairSave())
+        val ownedMaintDaily = state.ownedPlants.sumOf { it.capex * 0.03 / 12.0 } / 30.4
+        t.repair += (communityRepairDaily + ownedMaintDaily) / 24.0
+        val deprMonthly = state.ownedPlants.sumOf { it.capex / (it.lifeYears * 12.0) }
+        t.depreciation += deprMonthly / 30.4 / 24.0
+        val interestMonthly = state.debt * 0.05 / 12.0
+        t.interest += interestMonthly / 30.4 / 24.0
     }
 
     private fun triggerEventIfAny(d: GameDate) {
@@ -1159,21 +1172,8 @@ class ThermalEngine(
 
     private fun closeDay(endedDayIndex: Long) {
         val dayDate = dateOf(endedDayIndex * 24)
-        val heatingDay = dateOf(endedDayIndex * 24 + 12).isHeatingSeason
-        val labor = dailyLaborCost(heatingDay)
-        val outsrc = dailyOutsourceCost(heatingDay)
-        val pipe = outsourcePlan(OutsourceType.PIPE_MAINT)
-        val repairReduce = pipe?.repairReduce ?: 0.0
-        var repairDaily = 0.0
-        val staffRepairSave = positionRepairSave()
-        for ((id, s) in state.communityStates) {
-            val d = catalog.community(id)
-            val ageFactor = if (d.stationAge > 18) 1.3 else 1.0
-            repairDaily += d.totalArea * 1.0 * ageFactor * (1.0 - repairReduce) / 365.0
-        }
-        repairDaily *= (1.0 - staffRepairSave)
         val t = state.today
-        t.labor += labor; t.outsource += outsrc; t.repair += repairDaily
+        // 人工、外包、维修、折旧、利息已按小时实时计提（accrueHourlyFixedCosts），日终结转不再一次性补记
         val profit = t.income - t.heatCost - t.utility - t.labor - t.outsource - t.repair - t.depreciation - t.tax - t.interest - t.other
         state.cash += profit
         if (state.cash < 0 && state.debt < state.creditLimit) {
@@ -1190,6 +1190,7 @@ class ThermalEngine(
         t.reset()
         // 满意度与口碑、物业上缴率的日级变化
         if (state.communityStates.isNotEmpty()) {
+            val heatingDay = dateOf(endedDayIndex * 24 + 12).isHeatingSeason
             var satSum = 0.0
             for ((id, s) in state.communityStates) {
                 val d = catalog.community(id)

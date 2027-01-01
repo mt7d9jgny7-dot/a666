@@ -207,7 +207,7 @@ fun fmtMoney(v: Double): String {
     return when {
         a >= 100_000_000 -> f(v / 100_000_000, 2) + "亿"
         a >= 10_000 -> f(v / 10_000, 1) + "万"
-        else -> f(v, 0) + "元"
+        else -> if (a < 0.5) "0元" else f(v, 0) + "元"
     }
 }
 

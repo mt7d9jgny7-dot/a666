@@ -534,6 +534,35 @@ class ThermalEngineTest {
     }
 
     @Test
+    fun fixedCostsAccrueHourlyInTodayLedger() {
+        val e = ThermalEngine(ThermalCatalog.generate(1), ThermalSaveState())
+        e.initNewGame()
+        val capex = 12_000_000.0
+        e.state.ownedPlants.add(OwnedPlant(1, 0, "测试热源", SourceType.COAL_BOILER, 100.0, 20.0, capex, 20, e.state.gameHour, false))
+        e.state.debt = 1_200_000.0
+        val dailyLabor = e.dailyLaborCost(e.date.isHeatingSeason)
+        val dailyOutsource = e.dailyOutsourceCost(e.date.isHeatingSeason)
+        assertEquals(0.0, e.state.today.labor, 1e-9)
+        assertEquals(0.0, e.state.today.repair, 1e-9)
+        e.advanceHours(1)
+        assertEquals(dailyLabor / 24.0, e.state.today.labor, 1e-6)
+        assertEquals(dailyOutsource / 24.0, e.state.today.outsource, 1e-6)
+        assertTrue(e.state.today.repair > 0.0)
+        assertEquals(capex / (20 * 12.0) / 30.4 / 24.0, e.state.today.depreciation, 1e-6)
+        assertEquals(1_200_000.0 * 0.05 / 12.0 / 30.4 / 24.0, e.state.today.interest, 1e-6)
+        // 到日终统一结转进台账与赛季账，当日累计清零且不重复补记
+        e.advanceHours(15)
+        val day = e.state.ledger.last()
+        assertTrue(day.labor > 0.0 && day.repair > 0.0 && day.depreciation > 0.0 && day.interest > 0.0)
+        assertEquals(day.labor, e.state.seasonLabor, 1e-6)
+        assertEquals(day.repair, e.state.seasonRepair, 1e-6)
+        assertEquals(day.depreciation, e.state.seasonDepreciation, 1e-6)
+        assertEquals(day.interest, e.state.seasonInterest, 1e-6)
+        assertEquals(0.0, e.state.today.labor, 1e-9)
+        assertEquals(0.0, e.state.today.repair, 1e-9)
+    }
+
+    @Test
     fun thermalEntryVisibleFromBasicLicense() {
         assertTrue(AccessPolicy.allows(LicenseLevel.BASIC, LicenseFeature.THERMAL_ENTRY))
         assertTrue(AccessPolicy.allows(LicenseLevel.STANDARD, LicenseFeature.THERMAL_ENTRY))
