@@ -201,7 +201,6 @@ private fun SettingsPage(engine: ThermalEngine, rev: Int, ctx: android.content.C
                     repeat(4 - row.size) { Spacer(Modifier.weight(1f)) }
                 }
             }
-            Text("仅显示当前 Key 级别（${level.label}）可用的加速档位；加速只改变时间流速，不改数值，离线结算同倍率生效。", fontSize = 10.5.sp, color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(top = 4.dp))
             if (msg.isNotEmpty()) Text(msg, fontSize = 11.sp, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = 5.dp))
         }
         Spacer(Modifier.height(7.dp))
