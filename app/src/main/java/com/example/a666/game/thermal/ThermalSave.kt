@@ -32,7 +32,7 @@ object ThermalSaveCodec {
 
     fun encode(s: ThermalSaveState): JSONObject = JSONObject().apply {
         put("v", 1)
-        put("gh", s.gameHour); put("prm", s.pendingRealMs); put("lr", s.lastRealMs)
+        put("gh", s.gameHour); put("prm", s.pendingRealMs); put("lr", s.lastRealMs); put("spd", s.speed)
         put("cash", s.cash); put("debt", s.debt); put("credit", s.creditLimit)
         put("rep", s.reputation); put("ws", s.welfareStage); put("hp", s.housingPct); put("ap", s.annuityPct)
         put("cc", s.cityCount); put("fi", s.fuelIndex); put("fsi", s.fuelSpotIndex)
@@ -107,6 +107,7 @@ object ThermalSaveCodec {
         s.gameHour = o.optLong("gh", START_GAME_HOUR)
         s.pendingRealMs = o.optLong("prm", 0L)
         s.lastRealMs = o.optLong("lr", 0L)
+        s.speed = o.optInt("spd", 1).coerceAtLeast(1)
         s.cash = o.optDouble("cash", s.cash); s.debt = o.optDouble("debt", 0.0); s.creditLimit = o.optDouble("credit", 50_000_000.0)
         s.reputation = o.optDouble("rep", 62.0); s.welfareStage = o.optInt("ws", 0); s.housingPct = o.optDouble("hp", 6.0); s.annuityPct = o.optDouble("ap", 2.0)
         s.cityCount = o.optInt("cc", 1).coerceIn(1, 4); s.fuelIndex = o.optDouble("fi", 1.0); s.fuelSpotIndex = o.optDouble("fsi", 1.0)
@@ -217,6 +218,7 @@ object ThermalGame {
             slot = GameSave.slotOf(name)
             slotName = name
             val loaded = ThermalSaveCodec.loadState(app, slot)
+            loaded.speed = lic.level.clampThermalSpeed(loaded.speed)
             val isNew = loaded.logs.isEmpty() && loaded.communityStates.isEmpty()
             val catalog = ThermalCatalog.generate(loaded.cityCount)
             val engine = ThermalEngine(catalog, loaded)

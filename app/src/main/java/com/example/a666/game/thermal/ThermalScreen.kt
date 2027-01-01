@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -26,6 +27,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Card
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -57,6 +59,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.navigation.NavHostController
 import com.example.a666.game.GameSave
+import com.example.a666.license.LicenseStore
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlin.math.ceil
@@ -75,11 +78,17 @@ fun ThermalScreen(nav: NavHostController) {
     val engine = remember(resetKey) { ThermalGame.get(ctx) }
     var rev by remember(resetKey) { mutableIntStateOf(0) }
     var tab by remember(resetKey) { mutableIntStateOf(0) }
+    var showSettings by remember(resetKey) { mutableStateOf(false) }
+    var showGuide by remember(resetKey) { mutableStateOf(false) }
 
     LaunchedEffect(resetKey) {
         var lastSave = System.currentTimeMillis()
         while (isActive) {
-            delay(1000)
+            delay(100)
+            val level = LicenseStore.currentLevel()
+            if (engine.state.speed !in level.thermalSpeeds()) {
+                engine.state.speed = level.clampThermalSpeed(engine.state.speed)
+            }
             runCatching { engine.advanceReal(System.currentTimeMillis()) }
             rev++
             val now = System.currentTimeMillis()
@@ -99,10 +108,25 @@ fun ThermalScreen(nav: NavHostController) {
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("热力公司模拟器", fontWeight = FontWeight.Bold) },
+                title = { Text(when { showGuide -> "游戏说明"; showSettings -> "设置"; else -> "热力公司模拟器" }, fontWeight = FontWeight.Bold) },
                 navigationIcon = {
-                    IconButton(onClick = { ThermalGame.persist(ctx); nav.popBackStack() }) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回")
+                    IconButton(onClick = {
+                        when {
+                            showGuide -> showGuide = false
+                            showSettings -> showSettings = false
+                            else -> {
+                                ThermalGame.persist(ctx); nav.popBackStack()
+                            }
+                        }
+                    }) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, if (showSettings || showGuide) "返回" else "退出")
+                    }
+                },
+                actions = {
+                    if (!showSettings && !showGuide) {
+                        IconButton(onClick = { showSettings = true }) {
+                            Icon(Icons.Default.Settings, contentDescription = "设置", modifier = Modifier.size(20.dp))
+                        }
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent)
@@ -116,22 +140,140 @@ fun ThermalScreen(nav: NavHostController) {
                 .fillMaxSize()
                 .padding(horizontal = 10.dp)
         ) {
-            StatusStrip(engine)
-            Spacer(Modifier.height(6.dp))
-            Box(Modifier.weight(1f).fillMaxWidth()) {
-                when (tab) {
-                    0 -> OperationTab(engine, rev, ctx)
-                    1 -> CommunityTab(engine, rev)
-                    2 -> SourceTab(engine, rev)
-                    3 -> CompanyTab(engine, rev, ctx)
-                    else -> ReportTab(engine, rev, onReset = {
-                        ThermalGame.reset(ctx)
-                        resetKey++
-                    })
+            if (showGuide) {
+                GameGuidePage()
+            } else if (showSettings) {
+                SettingsPage(engine, rev, ctx) { showGuide = true }
+            } else {
+                StatusStrip(engine)
+                Spacer(Modifier.height(6.dp))
+                Box(Modifier.weight(1f).fillMaxWidth()) {
+                    when (tab) {
+                        0 -> OperationTab(engine, rev, ctx)
+                        1 -> CommunityTab(engine, rev)
+                        2 -> SourceTab(engine, rev)
+                        3 -> CompanyTab(engine, rev, ctx)
+                        else -> ReportTab(engine, rev, onReset = {
+                            ThermalGame.reset(ctx)
+                            resetKey++
+                        })
+                    }
+                }
+                ThermalTabBar(tab) { tab = it }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsPage(engine: ThermalEngine, rev: Int, ctx: android.content.Context, onOpenGuide: () -> Unit) {
+    if (rev < 0) return
+    val st = engine.state
+    var msg by remember { mutableStateOf("") }
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+        TCard("全局加速") {
+            val level = LicenseStore.currentLevel()
+            val speeds = level.thermalSpeeds()
+            val curSpeed = level.clampThermalSpeed(st.speed)
+            if (st.speed != curSpeed) st.speed = curSpeed
+            TRow("当前加速", "${curSpeed}x · 现实 1 秒 = 游戏 ${curSpeed} 小时${if (curSpeed >= 24) "（${"%.2f".format(curSpeed / 24.0)} 游戏日）" else ""}")
+            for (row in speeds.chunked(4)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(5.dp), modifier = Modifier.fillMaxWidth().padding(top = 4.dp)) {
+                    for (sp in row) {
+                        Pill("${sp}x", curSpeed == sp, Modifier.weight(1f)) {
+                            st.speed = sp
+                            ThermalGame.persist(ctx)
+                            msg = "全局加速已切换为 ${sp}x"
+                        }
+                    }
+                    repeat(4 - row.size) { Spacer(Modifier.weight(1f)) }
                 }
             }
-            ThermalTabBar(tab) { tab = it }
+            Text("仅显示当前 Key 级别（${level.label}）可用的加速档位；加速只改变时间流速，不改数值，离线结算同倍率生效。", fontSize = 10.5.sp, color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(top = 4.dp))
+            if (msg.isNotEmpty()) Text(msg, fontSize = 11.sp, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = 5.dp))
         }
+        Spacer(Modifier.height(7.dp))
+        TCard("存盘") {
+            ActionButton("立即存盘", Modifier.fillMaxWidth()) {
+                ThermalGame.persist(ctx); msg = "已保存"
+            }
+        }
+        Spacer(Modifier.height(7.dp))
+        TCard("帮助") {
+            TRow("游戏说明", "玩法、系统与数值规则详细介绍")
+            Spacer(Modifier.height(4.dp))
+            ActionButton("查看游戏说明", Modifier.fillMaxWidth()) { onOpenGuide() }
+        }
+        Spacer(Modifier.height(10.dp))
+    }
+}
+
+@Composable
+private fun GuideSection(title: String, vararg lines: String) {
+    TCard(title) {
+        for (line in lines) {
+            Text(line, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, lineHeight = 16.sp, modifier = Modifier.padding(bottom = 3.dp))
+        }
+    }
+    Spacer(Modifier.height(7.dp))
+}
+
+@Composable
+private fun GameGuidePage() {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+        GuideSection(
+            "一、游戏目标",
+            "你将经营 H 市永恒热力有限公司，从接管 3 个小区的小热力站起步，逐步签约更多小区、扩张到更多城市，管理热源、员工、福利、外包与资金，最终做成跨城供热集团。",
+            "核心指标：现金/负债与净资产、在供小区与计费面积、本季与累计利润、口碑、员工与福利档位，以及报表页的成就。",
+            "游戏没有强制结局，可长期放置经营；关掉 App 后的离线时间也会按规则结算。"
+        )
+        GuideSection(
+            "二、时间与天气",
+            "时间流速：基础倍率下现实 1 秒 = 游戏 1 小时，24 秒 = 1 游戏日；顶部时间显示到分钟，分钟随现实时间跳动。达到对应 Key 级别后可在设置页开启全局加速（1x/2x/4x/8x/16x/32x/64x/128x，仅显示自己 Key 可用档位）。",
+            "供暖季：每年 11 月 15 日至次年 3 月 15 日，共 121 天；11 月 1 日进入收费期并重置本季账目与当季累计热量，其余时间为准备期/非供暖季。",
+            "天气采用菏泽市牡丹区多年历史气候均值叠加小幅随机波动：冬季寒冷、夏季炎热，日间 15 点左右最高、凌晨 3 点左右最低；11 月 20 日前后可能触发寒潮，气温骤降并持续数天，热负荷会明显上升。",
+            "离线封顶：单次离线最多结算 86400 游戏小时（基础倍率下为 24 真实小时），加速倍率会同步放大离线结算速度。"
+        )
+        GuideSection(
+            "三、小区与热费",
+            "小区按片区和规模分布，接入需要缴纳并网/接管费用；小区分「未接管」与「已接管」：未接管由物业代收代缴，按物业上缴比例、户数与面积核定送热量；已接管由公司直接向居民收费，可享受更高收缴率，同时承担水电成本。",
+            "水电：可办理水、电过户（需等待办理天数），过户后执行居民价格；也可与物业或供电/供水方协商价格、申请增容，价格存在底价下限。",
+            "热费收入按缴纳节奏入账：11/1–11/14 预收约 34%，11/15–12/5 集中缴费约 60%，12/6–12/31 约 4.8%，1 月约 1.2%，2 月 1 日后不再自动确认收入；每日、每小时带可复现随机起伏。",
+            "欠费可安排督察（按欠费户计费等方案）或使用总经理「全员催收」，提高收缴率与回款；满意度低会滋生投诉并拖累口碑。"
+        )
+        GuideSection(
+            "四、热源与供热",
+            "热源分外部签约热源与自有热源：签约购热时按签约量 × 协商价立即付款，热量进入已预付合同余量，在调度时优先以 0 成本消耗；之后超出合同的部分按现货价结算。口碑越高、单笔签约量越大，议价折扣越大，但成交价不低于底价。",
+            "调度按单位成本从低到高使用热源；热源能力需覆盖峰值需热，能力不足时供热达标率下降，居民满意度降低。热源可靠性会影响可用能力。",
+            "可自建燃煤热电、燃气锅炉等热源（需满足口碑与在供面积门槛，建设期占用资金），也可在每年 1 月关注收购标的并收购现成热源。",
+            "可选「自建热源」或「收购」增加自有供热能力，自有热源按单位成本计入购热/燃料支出。"
+        )
+        GuideSection(
+            "五、经营总览与报表",
+            "经营总览展示在供小区与计费面积、热负荷（需热/可供）、瞬时热量（本小时购热量折算平均 MW 与 GJ/h）、本季累计热量、员工编制、本季财务报表、今日实时收支与离线结算说明。",
+            "累计热量只统计当季：每年 11 月 1 日清零，不再累计历史年份总量。",
+            "今日收支实时累计热费收入、购热/燃料、水电、人工、外包、维修、折旧、税费、利息和其他支出；日终结算利润并进入当日流水，报表页保留最近 400 天账本并可查看阶段汇总。"
+        )
+        GuideSection(
+            "六、员工、岗位与福利",
+            "人员编制公式为 10 + 在供面积（万㎡）/30；缺员会降低居民满意度，季节工可在供暖季临时补员。招聘 1 人收取招募费，裁员需支付 1 个月工资补偿。",
+            "岗位加成（按在岗人数累加，均有封顶）：公司领导/市场开发/客服/收费/财务提高热费收益；调度/热源/采购降低购热成本；换热站/工程师降低热损与水电成本；维修/焊工/电工/安全/施工/后勤降低维修费；客服/工程师等提高满意度。具体每人加成见「公司 → 组织架构与岗位」展开项。",
+            "福利待遇：五险 → 六险 → 六险一金 → 六险二金，档位越高企业缴费比例越高，但热费收益加成也越高：五险 +0%、六险 +2%、六险一金 +5%、六险二金 +8%；公积金比例每提高 1 点再加 0.5%，企业年金比例每提高 1 点再加 0.5%，总加成封顶 +15%。",
+            "收益加成只放大热费收入（福利加成 + 岗位加成合计），不改变供热成本与居民应缴上限。"
+        )
+        GuideSection(
+            "七、外包与资金",
+            "外包类型包括智慧热网、管网建设维修改造、客服热线、季节工和督察外包；外包可提供热损/水电节省、维修减费、满意度提升、追缴回款或临时用工，按固定月费、面积、按次、追缴佣金或欠费户计费。",
+            "资金不足时可使用银行授信（现金不足自动动用授信，产生负债与利息）；日终利润为负且现金不足时也会自动借款。可在公司页申请贷款、提前还款，关注现金、负债与净资产。",
+            "突发事件（如寒潮预警、煤电气价格波动、物业纠纷等）会弹出 A/B 决策，选择后影响现金、口碑、热源成本或物业上缴比例。"
+        )
+        GuideSection(
+            "八、设置、存档与重置",
+            "主标题「热力公司模拟器」最右侧小齿轮进入设置页：可切换当前 Key 可见的全局加速档位、立即存盘、打开本游戏说明页面。",
+            "全局加速只改变时间流速（在线与离线结算同倍率生效），不改变收益、成本、价格等数值；更换为更低级别 Key 时，存档倍率会自动回落到该级别可用的最高档。",
+            "游戏每 15 秒自动存盘，退出时也会保存；存档按授权 Key 姓名分槽，不同姓名互不影响。可在报表页重置本局重新开始。"
+        )
+        Spacer(Modifier.height(10.dp))
     }
 }
 
@@ -142,7 +284,7 @@ private fun StatusStrip(engine: ThermalEngine) {
     Card(shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(horizontal = 10.dp, vertical = 7.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("${d.dateText} ${d.clockText}", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                Text("${d.dateText} ${engine.clockText()}", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.width(6.dp))
                 Text(
                     d.phase.label + if (d.isHeatingSeason) " 第${d.seasonDay}/121天" else "",
@@ -237,17 +379,18 @@ private fun ActionButton(
 }
 
 @Composable
-private fun Pill(text: String, selected: Boolean, onClick: () -> Unit) {
+private fun Pill(text: String, selected: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
     Box(
-        Modifier
+        modifier
             .background(
                 if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
                 RoundedCornerShape(8.dp)
             )
             .clickable { onClick() }
-            .padding(horizontal = 9.dp, vertical = 6.dp)
+            .padding(horizontal = 9.dp, vertical = 6.dp),
+        contentAlignment = Alignment.Center
     ) {
-        Text(text, fontSize = 11.sp, color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+        Text(text, fontSize = 11.sp, color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, textAlign = TextAlign.Center)
     }
 }
 
@@ -1005,7 +1148,7 @@ private fun ReportTab(engine: ThermalEngine, rev: Int, onReset: () -> Unit) {
         Spacer(Modifier.height(7.dp))
         TCard("存档") {
             TRow("存档槽位", "按授权 Key 姓名隔离：${ThermalGame.slotSummary()}")
-            TRow("时间规则", "5 实际秒 = 1 游戏小时；离线封顶 24 小时")
+            TRow("时间规则", "现实 1 秒 = 游戏 1 小时（24 秒 = 1 游戏日），分钟显示随现实时间跳动；离线封顶 24 小时")
             Spacer(Modifier.height(4.dp))
             ActionButton("清空本游戏存档", Modifier.fillMaxWidth()) { confirmReset = true }
         }

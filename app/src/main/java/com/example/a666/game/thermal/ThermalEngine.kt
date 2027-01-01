@@ -123,6 +123,8 @@ class ThermalSaveState {
     var gameHour: Long = START_GAME_HOUR
     var pendingRealMs: Long = 0L
     var lastRealMs: Long = 0L
+    /** 全局加速倍率（仅允许 1/2/4/… 档位，受当前 Key 级别限制） */
+    var speed: Int = 1
     var cash: Double = 20_000_000.0
     var debt: Double = 0.0
     var creditLimit: Double = 50_000_000.0
@@ -875,24 +877,34 @@ class ThermalEngine(
 
     // ─── 时间推进 ─────────────────────────────────────────────────
 
-    /** 真实时间推进：现实 1 秒 = 游戏 1 小时；离线封顶 24 真实小时 */
+    /** 当前游戏小时的分钟数：由现实毫秒余数换算（现实 1 秒 = 60 游戏分钟），仅用于 UI 展示 */
+    fun currentMinute(): Int = ((state.pendingRealMs.coerceIn(0L, 999L)) * 60L / 1000L).toInt().coerceIn(0, 59)
+
+    /** 当前日期时间文本（HH:mm），分钟随现实时间连续跳动 */
+    fun clockText(): String = "%02d:%02d".format(date.hour, currentMinute())
+
+    /**
+     * 真实时间推进：基础 1 倍时现实 1 秒 = 游戏 1 小时；全局加速倍率 S 时现实 1 秒 = 游戏 S 小时。
+     * 进度按「1 倍毫秒」累计，1000 单位 = 1 游戏小时；离线封顶 86400 游戏小时（1 倍下 24 真实小时）。
+     */
     fun advanceReal(nowMs: Long, applyOffline: Boolean = true) {
         if (state.lastRealMs == 0L) { state.lastRealMs = nowMs; return }
         val elapsed = (nowMs - state.lastRealMs).coerceAtLeast(0L)
         state.lastRealMs = nowMs
         if (!applyOffline) return
-        var ms = state.pendingRealMs + elapsed
-        val cap = OFFLINE_CAP_REAL_MS
+        val speed = state.speed.coerceAtLeast(1).toLong()
+        var units = state.pendingRealMs + elapsed * speed
+        val capUnits = OFFLINE_CAP_GAME_HOURS * 1000L
         var capped = false
-        if (ms > cap) { ms = cap; capped = true }
-        val hours = ms / 1_000L
-        val rem = ms - hours * 1_000L
+        if (units > capUnits) { units = capUnits; capped = true }
+        val hours = units / 1_000L
+        val rem = units - hours * 1_000L
         state.pendingRealMs = rem
         if (hours > 0) {
-            val before = state.gameHour
             advanceHours(hours)
-            if (capped && elapsed > cap) {
-                state.offlineNote = "离线超过 24 小时，按上限结算 ${hours} 游戏小时（${hours / 24} 天）。"
+            val capRealMs = capUnits / speed
+            if (capped && elapsed > capRealMs) {
+                state.offlineNote = "离线超过上限，按上限结算 ${hours} 游戏小时（${hours / 24} 天）。"
             } else if (elapsed > 60_000L) {
                 state.offlineNote = "离线结算 ${hours} 游戏小时（${"%.1f".format(hours / 24.0)} 天）。"
             }

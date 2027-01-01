@@ -48,6 +48,26 @@ enum class LicenseLevel(val code: String, val label: String, val rank: Int) {
     /** 把任意倍率夹进本级区间：换 Key / 自调级别降到低档时，存档里的旧值按这里回落 */
     fun clampSpeed(n: Int): Int = n.coerceIn(1, maxSpeed())
 
+    /**
+     * 《热力公司模拟器》全局加速档位：基础 1x/2x/4x，标准再加 8x，专业再加 16x，
+     * 之后每升一级再翻一倍（内测 32x / 开发者 64x / 所有者 128x）。
+     * 界面只渲染本级 [thermalSpeeds]，更高档位不出现。
+     */
+    fun thermalMaxSpeed(): Int = 4 shl rank
+
+    fun thermalSpeeds(): List<Int> {
+        val list = ArrayList<Int>()
+        var v = 1
+        while (v <= thermalMaxSpeed()) {
+            list.add(v)
+            v *= 2
+        }
+        return list
+    }
+
+    /** 把存档倍率回落为本级可见的最高不超过原值的档位 */
+    fun clampThermalSpeed(n: Int): Int = thermalSpeeds().lastOrNull { it <= n.coerceAtLeast(1) } ?: 1
+
     companion object {
         fun of(code: String?): LicenseLevel? =
             entries.firstOrNull { it.code == code }
@@ -104,8 +124,8 @@ enum class LicenseFeature(val min: LicenseLevel) {
     LAB_MOCK(LicenseLevel.INSIDER),
     /** 供暖大冒险：纯文字冒险 + 放置增量，地图/怪物全部取自本机用户库；主页入口，基础级即可见 */
     GAME_ENTRY(LicenseLevel.BASIC),
-    /** 热力公司模拟器：纯文字经营放置游戏，标准级及以上可见 */
-    THERMAL_ENTRY(LicenseLevel.STANDARD),
+    /** 热力公司模拟器：纯文字经营放置游戏，基础级及以上可见（基础 Key 可用 1x/2x/4x 加速） */
+    THERMAL_ENTRY(LicenseLevel.BASIC),
     // 后台保活向导（内测及以上）：主页实验室下方 + OA 页「OA 账号管理」下方两个入口
     BG_GUIDE(LicenseLevel.INSIDER),
 

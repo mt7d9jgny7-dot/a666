@@ -432,6 +432,50 @@ class ThermalEngineTest {
     }
 
     @Test
+    fun realTimeClockShowsTickingMinutesInsideHour() {
+        val e = ThermalEngine(ThermalCatalog.generate(1), ThermalSaveState())
+        e.initNewGame()
+        e.advanceReal(1_000L) // 初始化基准
+        assertEquals(0, e.currentMinute())
+        val h0 = e.state.gameHour
+        e.advanceReal(1_250L)
+        assertEquals(h0, e.state.gameHour)
+        assertEquals(15, e.currentMinute())
+        assertEquals("08:15", e.clockText())
+        e.advanceReal(1_500L)
+        assertEquals(30, e.currentMinute())
+        assertEquals("08:30", e.clockText())
+        e.advanceReal(2_000L)
+        assertEquals(h0 + 1, e.state.gameHour)
+        assertEquals(0, e.currentMinute())
+        assertEquals("09:00", e.clockText())
+    }
+
+    @Test
+    fun globalSpeedScalesTimeAndShowsOnlyLicenseVisibleTiers() {
+        assertEquals(listOf(1, 2, 4), LicenseLevel.BASIC.thermalSpeeds())
+        assertEquals(listOf(1, 2, 4, 8), LicenseLevel.STANDARD.thermalSpeeds())
+        assertEquals(listOf(1, 2, 4, 8, 16), LicenseLevel.PRO.thermalSpeeds())
+        assertEquals(listOf(1, 2, 4, 8, 16, 32), LicenseLevel.INSIDER.thermalSpeeds())
+        assertEquals(listOf(1, 2, 4, 8, 16, 32, 64), LicenseLevel.DEVELOPER.thermalSpeeds())
+        assertEquals(listOf(1, 2, 4, 8, 16, 32, 64, 128), LicenseLevel.OWNER.thermalSpeeds())
+        assertEquals(4, LicenseLevel.BASIC.clampThermalSpeed(16))
+        assertEquals(8, LicenseLevel.STANDARD.clampThermalSpeed(16))
+        assertEquals(1, LicenseLevel.BASIC.clampThermalSpeed(0))
+
+        val e = ThermalEngine(ThermalCatalog.generate(1), ThermalSaveState())
+        e.initNewGame()
+        e.state.speed = 4
+        e.advanceReal(1_000L) // 基准
+        val h0 = e.state.gameHour
+        e.advanceReal(1_250L) // 250ms × 4 倍 = 1 游戏小时
+        assertEquals(h0 + 1, e.state.gameHour)
+        e.advanceReal(1_500L)
+        assertEquals(h0 + 2, e.state.gameHour)
+        assertEquals(0, e.currentMinute())
+    }
+
+    @Test
     fun welfareLevelAndPositionStaffProvideBonuses() {
         val e = ThermalEngine(ThermalCatalog.generate(1), ThermalSaveState())
         e.initNewGame()
@@ -475,11 +519,11 @@ class ThermalEngineTest {
     }
 
     @Test
-    fun thermalEntryRequiresStandardLicense() {
+    fun thermalEntryVisibleFromBasicLicense() {
+        assertTrue(AccessPolicy.allows(LicenseLevel.BASIC, LicenseFeature.THERMAL_ENTRY))
         assertTrue(AccessPolicy.allows(LicenseLevel.STANDARD, LicenseFeature.THERMAL_ENTRY))
         assertTrue(AccessPolicy.allows(LicenseLevel.PRO, LicenseFeature.THERMAL_ENTRY))
         assertTrue(AccessPolicy.allows(LicenseLevel.DEVELOPER, LicenseFeature.THERMAL_ENTRY))
         assertTrue(AccessPolicy.allows(LicenseLevel.OWNER, LicenseFeature.THERMAL_ENTRY))
-        assertTrue(!AccessPolicy.allows(LicenseLevel.BASIC, LicenseFeature.THERMAL_ENTRY))
     }
 }
