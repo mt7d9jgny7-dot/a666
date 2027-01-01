@@ -240,19 +240,19 @@ class ThermalEngine(
         state.staff.entries.sumOf { (k, n) ->
             n.coerceAtLeast(0) * salaryLinkedRevenueBonus(POSITION_MAP[k]?.salary ?: 0.0)
         }
-    /** 在岗岗位提供的热费收益加成 = 按薪基础收益 + 岗位专项收益，封顶 +100% */
+    /** 在岗岗位提供的热费收益加成 = 按薪基础收益 + 岗位专项收益，不设上限 */
     fun positionRevenueBonus(): Double =
-        (positionSalaryRevenueBonus() + staffBonusSum { it.revenue }).coerceAtMost(1.0)
-    /** 在岗岗位提供的购热成本节省，封顶 15% */
-    fun positionHeatCostSave(): Double = staffBonusSum { it.heatCostSave }.coerceAtMost(0.15)
-    /** 在岗岗位提供的管网热损降低，封顶 8% */
-    fun positionHeatLossSave(): Double = staffBonusSum { it.heatLossSave }.coerceAtMost(0.08)
-    /** 在岗岗位提供的水电成本节省，封顶 10% */
-    fun positionUtilitySave(): Double = staffBonusSum { it.utilitySave }.coerceAtMost(0.10)
-    /** 在岗岗位提供的维修费节省，封顶 20% */
-    fun positionRepairSave(): Double = staffBonusSum { it.repairSave }.coerceAtMost(0.20)
-    /** 在岗岗位提供的舒适度加分（直接加到目标舒适度），封顶 +4 */
-    fun positionSatisfactionBonus(): Double = staffBonusSum { it.satisfaction }.coerceAtMost(4.0)
+        positionSalaryRevenueBonus() + staffBonusSum { it.revenue }
+    /** 在岗岗位提供的购热成本节省，不设上限（结算时成本系数最低按 0 计） */
+    fun positionHeatCostSave(): Double = staffBonusSum { it.heatCostSave }
+    /** 在岗岗位提供的管网热损降低，不设上限 */
+    fun positionHeatLossSave(): Double = staffBonusSum { it.heatLossSave }
+    /** 在岗岗位提供的水电成本节省，不设上限（结算时成本系数最低按 0 计） */
+    fun positionUtilitySave(): Double = staffBonusSum { it.utilitySave }
+    /** 在岗岗位提供的维修费节省，不设上限（结算时成本系数最低按 0 计） */
+    fun positionRepairSave(): Double = staffBonusSum { it.repairSave }
+    /** 在岗岗位提供的舒适度加分（直接加到目标舒适度），不设上限 */
+    fun positionSatisfactionBonus(): Double = staffBonusSum { it.satisfaction }
 
     /** 热费收入总加成 = 福利档位加成 + 岗位收益加成 */
     fun totalRevenueBonus(): Double = welfareRevenueBonus() + positionRevenueBonus()
@@ -1021,7 +1021,7 @@ class ThermalEngine(
             val ageFactor = if (d.stationAge > 18) 1.3 else 1.0
             communityRepairDaily += d.totalArea * 1.0 * ageFactor * (1.0 - repairReduce) / 365.0
         }
-        communityRepairDaily *= (1.0 - positionRepairSave())
+        communityRepairDaily *= (1.0 - positionRepairSave()).coerceAtLeast(0.0)
         val ownedMaintDaily = state.ownedPlants.sumOf { it.capex * 0.03 / 12.0 } / 30.4
         t.repair += (communityRepairDaily + ownedMaintDaily) / 24.0
         val deprMonthly = state.ownedPlants.sumOf { it.capex / (it.lifeYears * 12.0) }
@@ -1138,7 +1138,7 @@ class ThermalEngine(
                 val elecPerGJ = (3.5 + if (def.energyClass == EnergyClass.OLD) 0.8 else 0.0) * (1.0 - powerSave)
                 val waterCost = purchasedFull * suppliedFraction * waterPerGJ * currentWaterPrice(s)
                 val elecCost = purchasedFull * suppliedFraction * elecPerGJ * currentElecPrice(s)
-                state.today.utility += (waterCost + elecCost) * (1.0 - utilitySave)
+                state.today.utility += (waterCost + elecCost) * (1.0 - utilitySave).coerceAtLeast(0.0)
             }
             totalHeatToBuy += purchasedFull * suppliedFraction
             // 满意度：向目标舒适度缓慢靠拢
@@ -1149,7 +1149,7 @@ class ThermalEngine(
         // 热源调度（按成本从低到高；岗位购热成本节省只作用于未预付部分）
         var remaining = totalHeatToBuy
         var cost = 0.0
-        val heatCostMult = 1.0 - positionHeatCostSave()
+        val heatCostMult = (1.0 - positionHeatCostSave()).coerceAtLeast(0.0)
         for (opt in supply) {
             if (remaining <= 0.0) break
             val take = if (opt.availableGJ >= remaining) remaining else opt.availableGJ

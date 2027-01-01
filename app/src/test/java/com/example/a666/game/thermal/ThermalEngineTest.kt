@@ -504,19 +504,27 @@ class ThermalEngineTest {
         assertTrue(positionBonusText("gm").contains("收益 +14.8%"))
         assertTrue(positionBonusText("support").contains("收益 +2%"))
 
-        // 岗位在岗人员提供多类加成，增员提升、封顶生效
+        // 岗位在岗人员提供多类加成，增员提升且不设上限
         val repairBefore = e.positionRepairSave()
         e.state.staff["repairman"] = (e.state.staff["repairman"] ?: 0) + 1
         assertTrue(e.positionRepairSave() > repairBefore)
         val revBefore = e.positionRevenueBonus()
         e.state.staff["gm"] = 100
         assertTrue(e.positionRevenueBonus() > revBefore)
-        assertEquals(1.0, e.positionRevenueBonus(), 1e-9)
+        // 收益 = 按薪 (2,877,100 + 新增维修工 5,500 月薪) × 0.000005 = 14.413 + 专项 0.8055 = 15.2185，远超旧上限 +100% 且不封顶
+        assertEquals(15.2185, e.positionRevenueBonus(), 1e-9)
         assertTrue(e.positionSalaryRevenueBonus() > 5.0)
-        assertTrue(e.positionSatisfactionBonus() <= 4.0)
-        assertTrue(e.positionHeatCostSave() <= 0.15)
-        assertTrue(e.positionUtilitySave() <= 0.10)
-        assertTrue(e.positionHeatLossSave() <= 0.08)
+        // 其余岗位加成同样突破旧上限（15% / 8% / 10% / 20% / +4）
+        e.state.staff["procurement"] = 100
+        e.state.staff["station_chief"] = 30
+        e.state.staff["welder"] = 100
+        e.state.staff["electrician"] = 100
+        e.state.staff["cs_seat"] = 100
+        assertTrue(e.positionHeatCostSave() > 0.15)
+        assertTrue(e.positionHeatLossSave() > 0.08)
+        assertTrue(e.positionUtilitySave() > 0.10)
+        assertTrue(e.positionRepairSave() > 0.20)
+        assertTrue(e.positionSatisfactionBonus() > 4.0)
 
         // 热费收入按福利+岗位收益加成放大
         val e2 = ThermalEngine(ThermalCatalog.generate(1), ThermalSaveState())

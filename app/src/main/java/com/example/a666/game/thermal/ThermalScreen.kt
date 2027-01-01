@@ -269,7 +269,7 @@ private fun GameGuidePage() {
         GuideSection(
             "六、员工、岗位与福利",
             "人员编制公式为 10 + 在供面积（万㎡）/30；缺员会降低居民满意度，季节工可在供暖季临时补员。招聘 1 人收取招募费，裁员需支付 1 个月工资补偿。",
-            "岗位加成（按在岗人数累加，均有封顶）：在岗人员每 1000 元月薪先提供 +0.5% 热费收益（按薪基础收益，与岗位专项收益合计封顶 +100%）；此外公司领导/市场开发/客服/收费/财务提高热费收益；调度/热源/采购降低购热成本；换热站/工程师降低热损与水电成本；维修/焊工/电工/安全/施工/后勤降低维修费；客服/工程师等提高满意度。具体每人加成见「公司 → 组织架构与岗位」展开项。",
+            "岗位加成（按在岗人数累加，不设上限）：在岗人员每 1000 元月薪先提供 +0.5% 热费收益（按薪基础收益，与岗位专项收益合计不设上限）；此外公司领导/市场开发/客服/收费/财务提高热费收益；调度/热源/采购降低购热成本；换热站/工程师降低热损与水电成本；维修/焊工/电工/安全/施工/后勤降低维修费；客服/工程师等提高满意度。具体每人加成见「公司 → 组织架构与岗位」展开项。",
             "福利待遇：五险 → 六险 → 六险一金 → 六险二金，档位越高企业缴费比例越高，但热费收益加成也越高：五险 +0%、六险 +2%、六险一金 +5%、六险二金 +8%；公积金比例每提高 1 点再加 0.5%，企业年金比例每提高 1 点再加 0.5%，总加成封顶 +15%。",
             "收益加成只放大热费收入（福利加成 + 岗位加成合计），不改变供热成本与居民应缴上限。"
         )
@@ -1001,10 +1001,21 @@ private fun CompanyTab(engine: ThermalEngine, rev: Int, ctx: android.content.Con
                     ActionButton("年金 +1%", Modifier.weight(1f), enabled = st.annuityPct < 8) { msg = engine.setAnnuityPct(st.annuityPct + 1) }
                 }
             }
+            Spacer(Modifier.height(5.dp))
+            val reason = engine.welfareUpgradeReason()
+            val nextName = WELFARE_STAGES.getOrNull(st.welfareStage + 1)?.name
+            ActionButton(
+                if (reason == null) "升级福利 → $nextName" else (if (nextName == null) "已达最高档" else "升级 $nextName：$reason"),
+                Modifier.fillMaxWidth(),
+                enabled = reason == null
+            ) {
+                msg = engine.upgradeWelfare()
+            }
+            Text("福利升级会提高企业缴费负担，但能提升士气、招聘吸引力与稳定性。", fontSize = 10.5.sp, color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(top = 4.dp))
         }
         Spacer(Modifier.height(7.dp))
         TCard("组织架构与岗位（点击部门展开）") {
-            Text("月薪基准（元/月），供暖期间工时不同；工资外另计企业福利、餐补/夜班/取暖补贴等约 700 元/人·月。在岗人员按每 1000 元月薪 +0.5% 提供热费收益（与岗位专项收益合计封顶 +100%），另按岗位提供购热、热损、水电、维修或满意度加成。", fontSize = 10.5.sp, color = MaterialTheme.colorScheme.outline)
+            Text("月薪基准（元/月），供暖期间工时不同；工资外另计企业福利、餐补/夜班/取暖补贴等约 700 元/人·月。在岗人员按每 1000 元月薪 +0.5% 提供热费收益（与岗位专项收益合计，不设上限），另按岗位提供购热、热损、水电、维修或满意度加成，均不设上限。", fontSize = 10.5.sp, color = MaterialTheme.colorScheme.outline)
             Spacer(Modifier.height(3.dp))
             TRow("当前岗位加成", engine.staffBonusSummary())
             Spacer(Modifier.height(2.dp))

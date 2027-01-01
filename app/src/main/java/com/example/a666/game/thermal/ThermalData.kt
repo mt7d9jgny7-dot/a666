@@ -514,7 +514,7 @@ val POSITIONS: List<PositionDef> = listOf(
 val POSITION_MAP: Map<String, PositionDef> = POSITIONS.associateBy { it.key }
 val DEPARTMENTS: List<String> = POSITIONS.map { it.dept }.distinct()
 
-/** 岗位在岗加成（每名员工，引擎侧按在岗人数累加并设总上限） */
+/** 岗位在岗加成（每名员工，引擎侧按在岗人数累加，不设总上限） */
 data class PositionBonus(
     val revenue: Double = 0.0,
     val heatCostSave: Double = 0.0,
