@@ -1,0 +1,544 @@
+package com.example.a666.game.thermal
+
+import java.util.Random
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.max
+import kotlin.math.roundToInt
+import kotlin.math.sin
+
+/**
+ * 《热力公司模拟器》静态数据与规则目录（纯 Kotlin，不依赖 Android，便于单测）。
+ *
+ * 时间：1 实际秒 = 12 游戏分钟（0.2 游戏小时），5 实际秒 = 1 游戏小时；离线封顶 24 实际小时。
+ * 热量单位统一 GJ；城市 H 市 10 片区 600 小区，后续可扩城（每城 8 片区 480 小区）。
+ */
+
+const val SECONDS_PER_GAME_HOUR = 5.0
+const val OFFLINE_CAP_REAL_MS = 24L * 60 * 60 * 1000
+const val OFFLINE_CAP_GAME_HOURS = 24 * 60 * 60 / 5 // 17280
+const val HOURS_PER_DAY = 24
+const val START_YEAR = 2026
+const val START_GAME_HOUR = 8L // 2026-09-01 08:00
+const val DAYS_PER_YEAR = 365
+const val BASE_ORDINAL_SEP1 = 243 // 2026-09-01 是当年第 244 天（0 基 243）
+
+enum class SeasonPhase(val label: String) {
+    PREPARE("供暖准备期"), CHARGE("收费期"), HEATING("供暖季"), POST("停暖结算期"), OFFSEASON("非供暖季")
+}
+
+data class GameDate(val year: Int, val month: Int, val day: Int, val hour: Int) {
+    /** 0 基年内日：1 月 1 日 = 0 */
+    val dayOfYear0: Int get() = dayOfYearOf(month, day) - 1
+    val isHeatingSeason: Boolean get() = isHeatingDoy(dayOfYear0)
+    val phase: SeasonPhase get() = phaseOf(month, day)
+    /** 本供暖季归属年份：1-3 月算上一年冬季 */
+    val heatingSeasonYear: Int get() = if (month <= 6) year - 1 else year
+    val dateText: String get() = "%04d-%02d-%02d".format(year, month, day)
+    val clockText: String get() = "%02d:%02d".format(hour, 0)
+    val seasonDay: Int
+        get() {
+            if (!isHeatingSeason) return 0
+            val startOrd = ordinalOf(year, 11, 15)
+            val curOrd = ordinalOf(year, month, day)
+            val s = if (month <= 6) startOrd - DAYS_PER_YEAR else startOrd
+            return (curOrd - s).toInt() + 1
+        }
+}
+
+private val MONTH_DAYS = intArrayOf(31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31)
+private val MONTH_START = IntArray(13).also { arr ->
+    var acc = 0
+    for (m in 1..12) { arr[m] = acc; acc += MONTH_DAYS[m - 1] }
+    arr[0] = 0
+}
+
+fun dayOfYearOf(month: Int, day: Int): Int = MONTH_START[month.coerceIn(1, 12)] + day
+fun ordinalOf(year: Int, month: Int, day: Int): Long = (year - START_YEAR) * DAYS_PER_YEAR + dayOfYearOf(month, day) - 1L
+fun isHeatingDoy(doy0: Int): Boolean = doy0 >= 318 || doy0 <= 73 // 11/15–3/15 共 121 天
+fun phaseOf(month: Int, day: Int): SeasonPhase {
+    val doy = dayOfYearOf(month, day) - 1
+    return when {
+        isHeatingDoy(doy) -> SeasonPhase.HEATING
+        month == 10 && day >= 8 -> SeasonPhase.CHARGE
+        month == 11 && day <= 10 -> SeasonPhase.CHARGE
+        month >= 9 && (month > 9 || day >= 1) && (month == 9) -> SeasonPhase.PREPARE
+        month == 10 && day < 8 -> SeasonPhase.PREPARE
+        month >= 3 && month <= 4 -> SeasonPhase.POST
+        else -> SeasonPhase.OFFSEASON
+    }
+}
+
+fun dateOf(gameHour: Long): GameDate {
+    val totalDays = BASE_ORDINAL_SEP1 + gameHour / 24
+    val year = START_YEAR + (totalDays / DAYS_PER_YEAR).toInt()
+    val doy0 = (totalDays % DAYS_PER_YEAR).toInt()
+    var m = 1
+    while (m < 12 && doy0 >= MONTH_START[m + 1]) m++
+    val day = doy0 - MONTH_START[m] + 1
+    return GameDate(year, m, day, (gameHour % 24).toInt())
+}
+
+/** 虚拟城市 H 市所在纬度（山东菏泽附近）的简化气温曲线：1 月最冷约 -2℃，7 月最热约 27℃ */
+fun baseTemperatureAtDay(doy0: Int): Double {
+    val d = (doy0 % DAYS_PER_YEAR).toDouble()
+    return 12.5 + 14.5 * cos(2.0 * PI * (d - 196.0) / DAYS_PER_YEAR)
+}
+
+fun temperatureAt(dayIndex: Long, hour: Int, coldSnapUntil: Long = 0L, coldSnapDrop: Double = 0.0): Double {
+    val doy0 = ((BASE_ORDINAL_SEP1 + dayIndex) % DAYS_PER_YEAR).toInt()
+    val base = baseTemperatureAtDay(doy0)
+    val diurnal = 2.2 * sin(2.0 * PI * (hour - 9.0) / 24.0)
+    val noise = 1.3 * sin(dayIndex * 1.7 + 0.4)
+    val snap = if (dayIndex * 24 < coldSnapUntil) coldSnapDrop else 0.0
+    return ((base + diurnal + noise + snap) * 10.0).roundToInt() / 10.0
+}
+
+/** 需热气温系数：供暖季平均约 1.0，寒潮 1.5+，暖天 0.4 */
+fun weatherFactor(temp: Double): Double = ((18.0 - temp) / 16.0).coerceIn(0.35, 1.65)
+
+/** 冷热源补充：每多 1℃ 寒潮，负荷约增加 1/16 */
+fun fmtMoney(v: Double): String {
+    val a = kotlin.math.abs(v)
+    fun f(x: Double, d: Int = 1) = String.format("%.${d}f", x)
+    return when {
+        a >= 100_000_000 -> f(v / 100_000_000, 2) + "亿"
+        a >= 10_000 -> f(v / 10_000, 1) + "万"
+        else -> f(v, 0) + "元"
+    }
+}
+
+fun fmtWan(v: Double): String = String.format("%.1f万", v / 10_000.0)
+fun fmtArea(m2: Double): String {
+    val w = m2 / 10_000.0
+    return if (w >= 100) String.format("%.0f万㎡", w) else String.format("%.1f万㎡", w)
+}
+fun fmtGJ(gj: Double): String = if (gj >= 10_000) String.format("%.1f万GJ", gj / 10_000.0) else String.format("%.0fGJ", gj)
+
+// ─── 城市与小区目录 ─────────────────────────────────────────────
+
+enum class SizeClass(val label: String) { SUPER("超级大盘"), LARGE("大型"), MEDIUM("中型"), SMALL("小型") }
+
+enum class EnergyClass(val label: String, val heatGJ: Double, val heatLoadW: Double, val baseLoss: Double, val factor: Double) {
+    SAVING("节能建筑", 0.30, 38.0, 0.045, 0.82),
+    NORMAL("普通建筑", 0.36, 45.0, 0.055, 1.0),
+    OLD("老旧建筑", 0.42, 52.0, 0.085, 1.18)
+}
+
+data class CityDef(val index: Int, val name: String, val districts: List<String>)
+
+data class CommunityDef(
+    val id: Int,
+    val cityIndex: Int,
+    val cityName: String,
+    val district: String,
+    val name: String,
+    val sizeClass: SizeClass,
+    val buildings: Int,
+    val households: Int,
+    val totalArea: Double,
+    val usableRatio: Double,
+    val occupancy: Double,
+    val heatingRate: Double,
+    val energyClass: EnergyClass,
+    val nonResRatio: Double,
+    val lowIncomeRatio: Double,
+    val propertyFriendliness: Double,
+    val initWater: Int,
+    val initElec: Int,
+    val waterNegotiated: Double,
+    val elecNegotiated: Double,
+    val elevatorHouseholds: Int,
+    val walkupHouseholds: Int,
+    val detachedHouseholds: Int,
+    val stationAge: Int,
+    val pipeLengthKm: Double
+) {
+    /** 计费供暖面积（套内折算，不含用暖率） */
+    val heatingArea: Double get() = totalArea * usableRatio
+    val blendedHeatPrice: Double
+        get() = (1.0 - nonResRatio - lowIncomeRatio) * HEAT_PRICE_RESIDENT +
+            nonResRatio * HEAT_PRICE_NONRES + lowIncomeRatio * HEAT_PRICE_LOW
+}
+
+const val HEAT_PRICE_RESIDENT = 24.0
+const val HEAT_PRICE_NONRES = 30.0
+const val HEAT_PRICE_LOW = 20.0
+const val WATER_PRICE_RESIDENT = 3.90
+const val ELEC_PRICE_RESIDENT = 0.5550
+const val ELEC_PRICE_RESIDENT_HV = 0.5010
+
+const val INSPECT_PRICE_ELEVATOR = 0.30
+const val INSPECT_PRICE_WALKUP = 0.50
+const val INSPECT_PRICE_DETACHED = 0.80
+const val INSPECT_MAX_UNIT_PRICE = 0.80
+
+fun inspectionArrearsFee(elevator: Int, walkup: Int, detached: Int): Double =
+    elevator.coerceAtLeast(0) * INSPECT_PRICE_ELEVATOR +
+        walkup.coerceAtLeast(0) * INSPECT_PRICE_WALKUP +
+        detached.coerceAtLeast(0) * INSPECT_PRICE_DETACHED
+
+private val DISTRICTS_H = listOf("东城", "西城", "南城", "北城", "高新", "经开", "老城", "新城", "滨河", "临港")
+private val DISTRICTS_EXTRA = listOf("东城", "西城", "南城", "北城", "高新", "经开", "滨湖", "临港")
+val EXTRA_CITY_NAMES = listOf("L市", "Q市", "Y市")
+
+val EXTRA_CITY_EXPAND_COST = doubleArrayOf(30_000_000.0, 50_000_000.0, 80_000_000.0)
+
+private val NAME_A = listOf(
+    "锦绣", "华府", "澜庭", "润景", "天悦", "龙湾", "御景", "盛世", "金域", "翠湖",
+    "书香", "紫薇", "牡丹", "国色", "嘉和", "祥和", "瑞景", "颐和", "明珠", "阳光",
+    "水岸", "云栖", "枫林", "橡树", "碧桂", "海棠", "丁香", "玫瑰", "百合", "望江",
+    "听涛", "观澜", "星河", "银河", "月亮", "太阳", "朝阳", "晨光", "霞光", "春晖",
+    "夏荷", "秋实", "冬韵", "平安", "吉祥", "如意", "幸福", "康乐", "福源", "禄康",
+    "寿安", "喜盈", "财源", "广厦", "安居", "乐业", "和谐", "文明", "富强", "振兴"
+)
+private val NAME_B = listOf(
+    "花园", "家园", "新城", "名邸", "公馆", "世家", "府邸", "佳苑", "雅苑", "馨苑",
+    "华庭", "嘉园", "丽景", "美景", "春城", "绿洲", "港湾", "小镇", "里", "台",
+    "广场", "国际", "学府", "庄园", "一号", "首府", "大院", "公寓", "社区", "苑"
+)
+
+private val SIZE_PATTERN = listOf(
+    SizeClass.SUPER,
+    SizeClass.LARGE, SizeClass.LARGE, SizeClass.LARGE,
+    SizeClass.MEDIUM, SizeClass.MEDIUM, SizeClass.MEDIUM, SizeClass.MEDIUM, SizeClass.MEDIUM, SizeClass.MEDIUM, SizeClass.MEDIUM,
+    SizeClass.SMALL, SizeClass.SMALL, SizeClass.SMALL, SizeClass.SMALL, SizeClass.SMALL, SizeClass.SMALL, SizeClass.SMALL, SizeClass.SMALL, SizeClass.SMALL
+)
+
+data class ThermalCatalog(
+    val cities: List<CityDef>,
+    val communities: List<CommunityDef>,
+    val sources: List<SourceDef>
+) {
+    private val commMap: Map<Int, CommunityDef> = communities.associateBy { it.id }
+    fun community(id: Int): CommunityDef = commMap[id] ?: communities.first()
+    fun source(id: Int): SourceDef = sources.firstOrNull { it.id == id } ?: sources.first()
+    fun communitiesOfCity(city: Int): List<CommunityDef> = communities.filter { it.cityIndex == city }
+    fun sourcesOfCity(city: Int): List<SourceDef> = sources.filter { it.cityIndex == city }
+
+    companion object {
+        fun generate(cityCount: Int): ThermalCatalog {
+            val cities = ArrayList<CityDef>()
+            val comms = ArrayList<CommunityDef>()
+            val sources = ArrayList<SourceDef>()
+            cities.add(CityDef(0, "H市", DISTRICTS_H))
+            buildCityCommunities(0, "H市", DISTRICTS_H, comms)
+            sources.addAll(hSources())
+            for (ci in 1 until cityCount.coerceIn(1, 4)) {
+                val nm = EXTRA_CITY_NAMES[ci - 1]
+                cities.add(CityDef(ci, nm, DISTRICTS_EXTRA.map { it + "区" }))
+                buildCityCommunities(ci, nm, DISTRICTS_EXTRA, comms)
+                sources.addAll(extraSources(ci, nm))
+            }
+            return ThermalCatalog(cities, comms, sources)
+        }
+
+        private fun buildCityCommunities(cityIndex: Int, cityName: String, districts: List<String>, out: MutableList<CommunityDef>) {
+            val used = HashSet<String>()
+            var local = 0
+            for (dIdx in districts.indices) {
+                val district = districts[dIdx]
+                for (i in 0 until 60) {
+                    val id = cityIndex * 10000 + dIdx * 100 + i
+                    val seed = 7919L * (id + 17) + cityIndex * 31
+                    val rnd = Random(seed)
+                    val size = SIZE_PATTERN[i % SIZE_PATTERN.size]
+                    val areaWan = when (size) {
+                        SizeClass.SUPER -> 50.0 + rnd.nextDouble() * 100.0
+                        SizeClass.LARGE -> 20.0 + rnd.nextDouble() * 30.0
+                        SizeClass.MEDIUM -> 8.0 + rnd.nextDouble() * 12.0
+                        SizeClass.SMALL -> 2.0 + rnd.nextDouble() * 6.0
+                    }
+                    val totalArea = (areaWan * 10_000.0 / 100.0).roundToInt() * 100.0
+                    val households = max(60, (totalArea / 105.0).roundToInt())
+                    val buildings = max(1, (totalArea / 11_500.0).roundToInt())
+                    val usable = 0.72 + rnd.nextDouble() * 0.08
+                    val occupancy = (if (size == SizeClass.SUPER) 0.72 else 0.66) + rnd.nextDouble() * 0.26
+                    val heatingRate = 0.60 + rnd.nextDouble() * 0.33
+                    val energy = when {
+                        dIdx == 6 || dIdx == 8 -> if (rnd.nextDouble() < 0.55) EnergyClass.OLD else EnergyClass.NORMAL
+                        dIdx == 4 || dIdx == 7 -> if (rnd.nextDouble() < 0.55) EnergyClass.SAVING else EnergyClass.NORMAL
+                        else -> {
+                            val r = rnd.nextDouble()
+                            when {
+                                r < 0.24 -> EnergyClass.SAVING
+                                r < 0.80 -> EnergyClass.NORMAL
+                                else -> EnergyClass.OLD
+                            }
+                        }
+                    }
+                    val nonRes = 0.04 + rnd.nextDouble() * 0.18
+                    val low = 0.02 + rnd.nextDouble() * 0.08
+                    val friend = 35.0 + rnd.nextDouble() * 53.0
+                    val initW = when {
+                        rnd.nextInt(100) < 55 -> 0
+                        rnd.nextInt(100) < 68 -> 1
+                        else -> 2
+                    }
+                    val initE = when {
+                        rnd.nextInt(100) < 55 -> 0
+                        rnd.nextInt(100) < 68 -> 1
+                        else -> 2
+                    }
+                    val wPrice = ((3.6 + rnd.nextDouble() * 1.7) * 10).roundToInt() / 10.0
+                    val ePrice = ((0.66 + rnd.nextDouble() * 0.26) * 100).roundToInt() / 100.0
+                    val elevatorRatio = when {
+                        energy == EnergyClass.SAVING -> 0.66 + rnd.nextDouble() * 0.14
+                        dIdx == 6 || dIdx == 8 -> 0.24 + rnd.nextDouble() * 0.16
+                        else -> 0.45 + rnd.nextDouble() * 0.2
+                    }
+                    val detachedRatio = 0.03 + rnd.nextDouble() * 0.10
+                    val detached = max(1, (households * detachedRatio).roundToInt())
+                    val elevator = max(1, ((households - detached) * elevatorRatio).roundToInt())
+                    val walkup = max(0, households - elevator - detached)
+                    val stationAge = 3 + rnd.nextInt(26)
+                    val pipeKm = (totalArea / 100_000.0 * (0.75 + rnd.nextDouble() * 0.7) * 10).roundToInt() / 10.0
+                    var name = NAME_A[(i * 7 + dIdx * 11 + cityIndex * 23) % NAME_A.size] +
+                        NAME_B[(i * 13 + dIdx * 5 + cityIndex * 3) % NAME_B.size]
+                    if (cityIndex > 0 && !name.endsWith("市")) name = name
+                    var k = 1
+                    while (!used.add(name)) {
+                        name = name.substringBeforeLast("·") + "·" + (++k) + "区"
+                    }
+                    out.add(
+                        CommunityDef(
+                            id = id, cityIndex = cityIndex, cityName = cityName, district = district, name = name,
+                            sizeClass = size, buildings = buildings, households = households,
+                            totalArea = totalArea, usableRatio = usable, occupancy = occupancy,
+                            heatingRate = heatingRate, energyClass = energy, nonResRatio = nonRes,
+                            lowIncomeRatio = low, propertyFriendliness = friend,
+                            initWater = initW, initElec = initE, waterNegotiated = wPrice, elecNegotiated = ePrice,
+                            elevatorHouseholds = elevator, walkupHouseholds = walkup, detachedHouseholds = detached,
+                            stationAge = stationAge, pipeLengthKm = pipeKm
+                        )
+                    )
+                    local++
+                }
+            }
+        }
+
+        private fun hSources(): List<SourceDef> = listOf(
+            SourceDef(0, 0, "东城热电", SourceType.COAL_CHP, 900.0, 1600.0, 35.0, 29.8, 43.84, 30, 0.97, "主力稳定，煤价联动"),
+            SourceDef(1, 0, "南郊热电", SourceType.COAL_CHP, 720.0, 1300.0, 36.0, 30.6, 43.84, 30, 0.97, "主力稳定，煤价联动"),
+            SourceDef(2, 0, "西城热电", SourceType.COAL_CHP, 600.0, 1100.0, 34.0, 28.9, 43.84, 30, 0.96, "距西片区近"),
+            SourceDef(3, 0, "高新燃气热电厂", SourceType.GAS_CHP, 592.0, 1000.0, 72.0, 61.2, 72.0, 25, 0.96, "稳定但气价联动"),
+            SourceDef(4, 0, "老城燃煤锅炉房", SourceType.COAL_BOILER, 273.0, 500.0, 42.0, 35.7, 60.0, 25, 0.92, "老旧、环保压力大"),
+            SourceDef(5, 0, "北郊燃气调峰锅炉房", SourceType.GAS_BOILER, 116.0, 200.0, 78.0, 66.3, 110.0, 20, 0.95, "启停快，只宜调峰"),
+            SourceDef(6, 0, "东郊生物质锅炉", SourceType.BIOMASS, 60.0, 100.0, 80.0, 68.0, 80.0, 20, 0.93, "燃料收储半径受限"),
+            SourceDef(7, 0, "化工园工业余热", SourceType.INDUSTRIAL, 400.0, 700.0, 24.0, 20.4, 28.0, 20, 0.88, "最便宜，受园区检修影响"),
+            SourceDef(8, 0, "河西污水源热泵", SourceType.SEWAGE_HP, 108.0, 200.0, 56.0, 47.6, 56.0, 20, 0.94, "清洁，电耗较高"),
+            SourceDef(9, 0, "东港核能供热首站", SourceType.NUCLEAR, 600.0, 1100.0, 28.0, 23.8, 27.6, 40, 0.99, "价低稳定，需长输配套")
+        )
+
+        private fun extraSources(city: Int, cityName: String): List<SourceDef> = listOf(
+            SourceDef(city * 10, city, "${cityName}东郊热电", SourceType.COAL_CHP, 700.0, 1300.0, 35.0, 29.8, 43.84, 30, 0.96, "新城主力热源"),
+            SourceDef(city * 10 + 1, city, "${cityName}高新燃气电厂", SourceType.GAS_CHP, 400.0, 700.0, 72.0, 61.2, 72.0, 25, 0.95, "气价联动"),
+            SourceDef(city * 10 + 2, city, "${cityName}北郊燃煤锅炉房", SourceType.COAL_BOILER, 250.0, 450.0, 42.0, 35.7, 60.0, 25, 0.92, "环保压力"),
+            SourceDef(city * 10 + 3, city, "${cityName}工业园余热", SourceType.INDUSTRIAL, 300.0, 550.0, 25.0, 21.3, 28.0, 20, 0.88, "余热回收"),
+            SourceDef(city * 10 + 4, city, "${cityName}滨湖污水源热泵", SourceType.SEWAGE_HP, 100.0, 190.0, 56.0, 47.6, 56.0, 20, 0.94, "清洁能源"),
+            SourceDef(city * 10 + 5, city, "${cityName}南山生物质锅炉", SourceType.BIOMASS, 60.0, 100.0, 80.0, 68.0, 80.0, 20, 0.93, "生物质供热")
+        )
+    }
+}
+
+enum class SourceType(val label: String) {
+    COAL_CHP("燃煤热电联产"), GAS_CHP("燃气热电联产"), COAL_BOILER("燃煤锅炉房"), GAS_BOILER("燃气调峰锅炉"),
+    BIOMASS("生物质锅炉"), INDUSTRIAL("工业余热"), SEWAGE_HP("污水源热泵"), NUCLEAR("核能供热"),
+    GROUND_HP("地源热泵"), AIR_HP("CO₂空气源热泵")
+}
+
+data class SourceDef(
+    val id: Int, val cityIndex: Int, val name: String, val type: SourceType,
+    val capacityMW: Double, val maxAreaWan: Double, val listPrice: Double, val floorPrice: Double,
+    val unitCost: Double, val lifeYears: Int, val reliability: Double, val note: String
+)
+
+// ─── 自建 / 收购热源目录 ────────────────────────────────────────
+
+data class BuildType(
+    val id: String, val name: String, val type: SourceType,
+    val capacityMW: Double, val maxAreaWan: Double, val capex: Double, val days: Int,
+    val lifeYears: Int, val unitCost: Double, val note: String,
+    val minReputation: Int = 0, val minAreaWan: Double = 0.0, val oemPerYear: Double = 0.03
+)
+
+val BUILD_TYPES: List<BuildType> = listOf(
+    BuildType("coal_chp", "燃煤热电联产", SourceType.COAL_CHP, 900.0, 1600.0, 3_000_000_000.0, 800, 30, 43.8, "2×350MW 机组，环评/煤指标/并网，可收购、可自建", 65, 150.0, 0.03),
+    BuildType("nuclear", "核能供热首站+长输管网", SourceType.NUCLEAR, 600.0, 1100.0, 2_300_000_000.0, 450, 40, 27.6, "600MW 首站及长输管网，需政府核准与临近核电厂", 75, 300.0, 0.02),
+    BuildType("coal_boiler", "燃煤热水锅炉房", SourceType.COAL_BOILER, 273.0, 500.0, 440_000_000.0, 270, 25, 60.0, "3×91MW 循环流化床，环保限产风险", 0, 0.0, 0.03),
+    BuildType("gas_boiler", "燃气调峰锅炉房", SourceType.GAS_BOILER, 116.0, 200.0, 36_000_000.0, 100, 20, 110.0, "2×58MW 燃气调峰，启停快、气价敏感", 0, 0.0, 0.025),
+    BuildType("sewage_hp", "污水源热泵+燃气调峰", SourceType.SEWAGE_HP, 108.0, 200.0, 190_000_000.0, 210, 20, 56.0, "5×10MW 污水源热泵 + 燃气调峰，需邻近污水厂", 0, 0.0, 0.03),
+    BuildType("ground_hp", "地源热泵", SourceType.GROUND_HP, 100.0, 185.0, 110_000_000.0, 180, 20, 60.0, "受地质/打井条件限制", 0, 0.0, 0.025),
+    BuildType("air_hp", "CO₂空气源热泵", SourceType.AIR_HP, 100.0, 185.0, 110_000_000.0, 110, 15, 75.0, "极寒天气衰减明显", 0, 0.0, 0.03),
+    BuildType("biomass", "生物质锅炉", SourceType.BIOMASS, 60.0, 100.0, 60_000_000.0, 210, 20, 80.0, "需稳定燃料收储半径", 0, 0.0, 0.03),
+    BuildType("industrial", "工业余热接入", SourceType.INDUSTRIAL, 200.0, 300.0, 150_000_000.0, 150, 20, 28.0, "需园区 5km 内并签余热协议", 0, 0.0, 0.02)
+)
+
+// ─── 岗位、福利与外包 ──────────────────────────────────────────
+
+data class PositionDef(
+    val key: String, val dept: String, val title: String, val salary: Double,
+    val heatingHours: String, val offHours: String, val defaultCount: Int
+)
+
+val POSITIONS: List<PositionDef> = listOf(
+    PositionDef("gm", "公司领导", "总经理", 28000.0, "常白班+值班，周休1天", "8h×5天双休", 1),
+    PositionDef("vp", "公司领导", "副总经理", 18000.0, "常白班+值班，周休1天", "8h×5天双休", 0),
+    PositionDef("disp_chief", "生产运行部", "调度值长", 8000.0, "四班三倒，24h值班", "8h×5天，检修留守", 1),
+    PositionDef("dispatcher", "生产运行部", "调度员", 6200.0, "四班三倒，24h值班", "8h×5天，检修留守", 1),
+    PositionDef("boiler_master", "生产运行部", "热源主值（司炉）", 7000.0, "四班三倒/干24休24，夜班津贴", "8h×5天，设备检修", 0),
+    PositionDef("boiler_patrol", "生产运行部", "热源巡检", 5000.0, "四班三倒，夜班津贴", "8h×5天，设备检修", 0),
+    PositionDef("station_chief", "生产运行部", "换热站站长", 7000.0, "三班两倒/四班三倒，30分钟待命", "8h×5天，技改培训", 0),
+    PositionDef("station_op", "生产运行部", "换热站运行工", 4700.0, "四班三倒，夜间值班", "8h×5天，技改培训", 2),
+    PositionDef("repairman", "生产运行部", "外网维修工", 5500.0, "8h+24h轮值抢修", "8h×5天，管网改造", 2),
+    PositionDef("welder", "生产运行部", "焊工", 6000.0, "8h+24h轮值抢修", "8h×5天，管网改造", 0),
+    PositionDef("electrician", "生产运行部", "电工", 6000.0, "8h+24h轮值抢修", "8h×5天，电气检修", 0),
+    PositionDef("cs_seat", "客户服务部", "客服坐席", 4500.0, "8h+轮班，高峰加班", "8h×5天双休", 1),
+    PositionDef("collector", "客户服务部", "收费员", 4500.0, "8h+轮班，收费高峰加班", "8h×5天双休", 1),
+    PositionDef("market_mgr", "客户服务部", "市场开发经理", 7500.0, "8h+接待值班", "8h×5天，项目拓展", 0),
+    PositionDef("hvac_eng", "工程技术部", "暖通工程师", 7500.0, "8h+值班待命", "8h×5天，项目集中", 1),
+    PositionDef("elec_eng", "工程技术部", "电气自控工程师", 7500.0, "8h+值班待命", "8h×5天，项目集中", 0),
+    PositionDef("safety", "工程技术部", "安全环保员", 6000.0, "8h+现场巡查", "8h×5天", 0),
+    PositionDef("site_mgr", "工程技术部", "施工管理员", 6500.0, "8h+现场巡查", "8h×5天", 0),
+    PositionDef("finance", "职能管理部", "财务/会计", 5500.0, "8h+收费高峰加班", "8h×5天双休", 1),
+    PositionDef("hr_admin", "职能管理部", "人力/行政", 5500.0, "8h+收费高峰加班", "8h×5天双休", 1),
+    PositionDef("procurement", "职能管理部", "采购/合同", 6000.0, "8h+值班", "8h×5天双休", 1),
+    PositionDef("legal", "职能管理部", "法务/审计", 8500.0, "8h+值班", "8h×5天双休", 0),
+    PositionDef("warehouse", "后勤保障部", "仓管", 4500.0, "8h+值班，倒班", "8h×5天", 1),
+    PositionDef("driver", "后勤保障部", "司机", 4500.0, "8h+值班，倒班", "8h×5天", 1),
+    PositionDef("support", "后勤保障部", "食堂/保洁/安保", 4000.0, "8h+值班，倒班", "8h×5天，部分外包", 0)
+)
+val POSITION_MAP: Map<String, PositionDef> = POSITIONS.associateBy { it.key }
+val DEPARTMENTS: List<String> = POSITIONS.map { it.dept }.distinct()
+
+data class WelfareStageDef(val stage: Int, val name: String, val costHint: String, val desc: String)
+
+val WELFARE_STAGES: List<WelfareStageDef> = listOf(
+    WelfareStageDef(0, "五险", "企业约 26.2% 工资总额", "养老16% + 医疗8% + 失业0.7% + 工伤约0.5% + 生育1%"),
+    WelfareStageDef(1, "六险", "企业约 27.7% 工资总额", "五险 + 补充医疗/雇主责任险/意外险，士气+5、离职率下降"),
+    WelfareStageDef(2, "六险一金", "六险 + 公积金 5%–12%", "增加住房公积金，可按 5%→8%→12% 自选档，招聘吸引力提升"),
+    WelfareStageDef(3, "六险二金", "六险 + 公积金 + 企业年金 2%–8%", "增加企业年金，核心员工流失大幅下降")
+)
+
+/** 企业社保公积金/年金综合缴费比例（占工资总额） */
+fun welfareContributionRate(stage: Int, housingPct: Double, annuityPct: Double): Double {
+    var r = 0.262
+    if (stage >= 1) r += 0.015
+    if (stage >= 2) r += housingPct.coerceIn(0.0, 12.0) / 100.0
+    if (stage >= 3) r += annuityPct.coerceIn(0.0, 8.0) / 100.0
+    return r
+}
+
+enum class OutsourceType(val key: String, val label: String) {
+    SMART_NET("smart_net", "智慧热网"),
+    PIPE_MAINT("pipe_maint", "管网建设维修改造"),
+    CALL_CENTER("call_center", "客服热线"),
+    SEASONAL("seasonal", "季节工"),
+    INSPECTION("inspection", "督察外包")
+}
+
+enum class BillingMode(val label: String) {
+    MONTHLY("按月"), ANNUAL("按年"), PER_VISIT("按次"), AREA("按面积·年"), COMMISSION("专项提成"), PER_ARREARS_HOUSEHOLD("按欠费户")
+}
+
+data class OutsourcePlan(
+    val id: String, val type: OutsourceType, val vendor: String, val planName: String,
+    val billing: BillingMode, val monthlyFee: Double = 0.0, val perVisitFee: Double = 0.0,
+    val perSqmYear: Double = 0.0, val commission: Double = 0.0, val quality: Int = 80,
+    val payBoost: Double = 0.0, val areaBoost: Double = 0.0,
+    val heatSave: Double = 0.0, val powerSave: Double = 0.0,
+    val satisfactionBoost: Double = 0.0, val friendshipPenalty: Double = 0.0,
+    val repairReduce: Double = 0.0, val leakReduce: Double = 0.0,
+    val desc: String
+)
+
+val OUTSOURCE_PLANS: List<OutsourcePlan> = listOf(
+    // 智慧热网
+    OutsourcePlan("smart_basic", OutsourceType.SMART_NET, "云暖科技", "基础版", BillingMode.ANNUAL, monthlyFee = 800_000.0 / 12, quality = 78, heatSave = 0.010, powerSave = 0.05, satisfactionBoost = 1.0, desc = "平台基础监控，年费 80 万；节热 1%、电耗 -5%"),
+    OutsourcePlan("smart_pro", OutsourceType.SMART_NET, "云暖科技", "专业版", BillingMode.ANNUAL, monthlyFee = 2_000_000.0 / 12, quality = 88, heatSave = 0.025, powerSave = 0.10, satisfactionBoost = 2.0, desc = "全网平衡+故障预警，年费 200 万；节热 2.5%、电耗 -10%"),
+    OutsourcePlan("smart_flag", OutsourceType.SMART_NET, "华热数智", "旗舰版", BillingMode.ANNUAL, monthlyFee = 5_000_000.0 / 12, quality = 94, heatSave = 0.040, powerSave = 0.15, satisfactionBoost = 3.0, desc = "AI 调度+无人值守，年费 500 万；节热 4%、电耗 -15%"),
+    // 管网维保
+    OutsourcePlan("pipe_basic", OutsourceType.PIPE_MAINT, "恒通管网", "基础维保", BillingMode.AREA, perSqmYear = 0.5, quality = 76, repairReduce = 0.10, desc = "年度维保 0.5 元/㎡；维修费 -10%"),
+    OutsourcePlan("pipe_std", OutsourceType.PIPE_MAINT, "恒通管网", "标准维保", BillingMode.AREA, perSqmYear = 0.8, quality = 86, repairReduce = 0.18, leakReduce = 0.15, desc = "年度维保 0.8 元/㎡；维修费 -18%、热损 -15%"),
+    OutsourcePlan("pipe_prem", OutsourceType.PIPE_MAINT, "鲁安建设", "旗舰抢修", BillingMode.AREA, perSqmYear = 1.2, quality = 93, repairReduce = 0.28, leakReduce = 0.25, desc = "年度维保 1.2 元/㎡；30分钟到场、维修费 -28%"),
+    // 客服热线
+    OutsourcePlan("call_std", OutsourceType.CALL_CENTER, "声联客服", "标准坐席（2席）", BillingMode.MONTHLY, monthlyFee = 10_000.0, quality = 82, satisfactionBoost = 2.0, desc = "2 席，4500–6000 元/席·月；接通率≥90%"),
+    OutsourcePlan("call_prem", OutsourceType.CALL_CENTER, "声联客服", "高峰坐席（4席）", BillingMode.MONTHLY, monthlyFee = 18_000.0, quality = 90, satisfactionBoost = 4.0, desc = "4 席，供暖高峰专用；接通率≥95%"),
+    // 季节工
+    OutsourcePlan("seasonal_std", OutsourceType.SEASONAL, "暖冬劳务", "季节工 12 人", BillingMode.MONTHLY, monthlyFee = 54_000.0, quality = 72, satisfactionBoost = 1.0, desc = "12 人×4500 元/月，仅供暖季计费；缓解一线缺员"),
+    OutsourcePlan("seasonal_large", OutsourceType.SEASONAL, "暖冬劳务", "季节工 20 人", BillingMode.MONTHLY, monthlyFee = 90_000.0, quality = 75, satisfactionBoost = 2.0, desc = "20 人×4500 元/月，仅供暖季计费"),
+    // 督察外包：含按欠费户收费（电梯 0.30 / 步梯 0.50 / 独栋 0.80，封顶 0.8 元/户·次）
+    OutsourcePlan("inspect_household", OutsourceType.INSPECTION, "安盾督察", "按欠费户计费", BillingMode.PER_ARREARS_HOUSEHOLD, quality = 82, payBoost = 0.045, areaBoost = 0.05, friendshipPenalty = 3.0, desc = "按欠费户收费：电梯 0.30 元/户·次、步梯 0.50 元/户·次、独栋 0.80 元/户·次，最高不超过 0.8 元；上缴率 +4.5%"),
+    OutsourcePlan("inspect_monthly", OutsourceType.INSPECTION, "恒信督察", "标准督察（按月）", BillingMode.MONTHLY, monthlyFee = 18_000.0, quality = 88, payBoost = 0.055, areaBoost = 0.05, friendshipPenalty = 4.0, desc = "1.8 万元/月，每月 1–2 次全项检查；上缴率 +5.5%"),
+    OutsourcePlan("inspect_visit", OutsourceType.INSPECTION, "迅捷巡查", "基础巡查（按次）", BillingMode.PER_VISIT, perVisitFee = 1_200.0, quality = 75, payBoost = 0.030, areaBoost = 0.04, friendshipPenalty = 2.0, desc = "1200 元/小区·次；抽查 10–20% 户数，上缴率 +3%"),
+    OutsourcePlan("inspect_commission", OutsourceType.INSPECTION, "铁面稽查", "专项稽查（提成）", BillingMode.COMMISSION, commission = 0.20, quality = 90, payBoost = 0.080, areaBoost = 0.07, friendshipPenalty = 8.0, desc = "按追缴热费 20% 提成；上缴率 +8%，物业关系明显下降")
+)
+
+val OUTSOURCE_PLANS_BY_TYPE: Map<OutsourceType, List<OutsourcePlan>> = OUTSOURCE_PLANS.groupBy { it.type }
+
+// ─── 固定事件 ──────────────────────────────────────────────────
+
+data class EventTemplate(
+    val id: String, val month: Int, val day: Int, val title: String, val body: String,
+    val optA: String, val cashA: Double, val repA: Double, val codeA: String,
+    val optB: String, val cashB: Double, val repB: Double, val codeB: String
+)
+
+val EVENT_TEMPLATES: List<EventTemplate> = listOf(
+    EventTemplate(
+        "cold_snap", 11, 20, "寒潮预警",
+        "气象台发布寒潮蓝色预警，未来 5 天气温骤降 6–8℃，用热负荷将明显抬升，热源与管网面临考验。",
+        "启动调峰锅炉、加强巡检（支出 8 万，保供加分）", -80_000.0, 2.0, "COLD_PREP",
+        "维持现有调度（省下 8 万，但可能被投诉）", 0.0, -3.0, "NONE"
+    ),
+    EventTemplate(
+        "fuel_up", 12, 15, "煤价/气价上涨",
+        "上游煤价、天然气价格上行，热源企业提出下采暖季采购价上调 5%。",
+        "与热源共担成本并锁定长期协议（采购成本 +5%，口碑 +1）", 0.0, 1.0, "FUEL_UP",
+        "坚持压价，转向现货市场（本季现货价上浮，口碑 -2）", 0.0, -2.0, "FUEL_UP_SPOT"
+    ),
+    EventTemplate(
+        "pipe_burst", 1, 12, "一次网爆管",
+        "老城区一次网主管道突发泄漏，影响约 3 个小区供暖，抢修队需立即进场。",
+        "立即停暖抢修，承担抢修费 25 万", -250_000.0, 1.0, "NONE",
+        "带压堵漏、边供边修（支出 10 万，但投诉上升）", -100_000.0, -3.0, "NONE"
+    ),
+    EventTemplate(
+        "complaint", 2, 8, "业主投诉上热搜",
+        "部分小区业主反映室温不达标，短视频平台出现“供暖不热”话题，舆情正在发酵。",
+        "上门测温、公开道歉并对不达标户退费 12 万", -120_000.0, 3.0, "NONE",
+        "冷处理，等热度过去", 0.0, -6.0, "NONE"
+    ),
+    EventTemplate(
+        "subsidy", 3, 1, "清洁供热补贴申报",
+        "市发改委开展清洁供热与老旧管网改造补贴申报，需准备材料并接受审计。",
+        "安排专人申报（支出 2 万，预计获得补贴 60 万）", 580_000.0, 2.0, "NONE",
+        "放弃申报，专注经营", 0.0, 0.0, "NONE"
+    ),
+    EventTemplate(
+        "property_hold", 11, 25, "物业截留热费",
+        "多个未接管小区物业上缴热费不及时，部分小区上缴率低于 70%。",
+        "派督察队联合约谈、加密督察（支出 6 万，上缴率回升）", -60_000.0, 1.0, "PROPERTY_CRACK",
+        "对这些小区降低送热量（省热费，但投诉增加）", 0.0, -4.0, "PROPERTY_CUT"
+    )
+)
+
+// ─── 文本状态映射 ──────────────────────────────────────────────
+
+fun transferLabel(water: Int, elec: Int): String = when {
+    water == 0 && elec == 0 -> "水、电均未过户"
+    water == 1 && elec == 0 -> "水可过户"
+    water == 0 && elec == 1 -> "电可过户"
+    water == 1 && elec == 1 -> "水、电均可过户"
+    water == 2 && elec == 0 -> "水已过户"
+    water == 0 && elec == 2 -> "电已过户"
+    water == 2 && elec == 2 -> "水、电均已过户"
+    water == 2 && elec == 1 -> "水已过户、电可过户"
+    water == 1 && elec == 2 -> "电已过户、水可过户"
+    else -> "未知"
+}
+
+fun transferShort(water: Int, elec: Int): String {
+    fun one(v: Int): String = when (v) { 2 -> "已过户"; 1 -> "可过户"; else -> "未过户" }
+    return "水${one(water)}/电${one(elec)}"
+}

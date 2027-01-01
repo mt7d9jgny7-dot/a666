@@ -223,6 +223,7 @@ private fun MainMenuColumn(
         if (AccessPolicy.allows(level, LicenseFeature.GAME_ENTRY)) {
             SectionLabel("小游戏")
             RowEntry("供暖大冒险", "纯文字冒险 · 小区大地图 / 大楼小地图 / 一户一关 · 离线挂机") { nav.navigate("dev_game") }
+            RowEntry("热力公司模拟器", "纯文字经营 · 600 小区 / 10 片区 / 热源调度 · 自建与收购 · 离线挂机") { nav.navigate("dev_thermal") }
         }
 
         // 后台保活向导已移至「设置」页（内测及以上，OA 页里还有第二个入口）

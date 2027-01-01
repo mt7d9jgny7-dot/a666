@@ -1,0 +1,1032 @@
+package com.example.a666.game.thermal
+
+import kotlin.math.abs
+import kotlin.math.ceil
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+
+/** 单个小区的可变状态（只保存已签约/已触碰的小区；未签约小区直接用目录数据） */
+data class CommunityState(
+    var takeover: Int = 0,          // 0 未接管（物业代收代缴） 1 已接管（直接收费）
+    var water: Int = 0,             // 0 未过户 1 可过户 2 已过户
+    var elec: Int = 0,
+    var waterPrice: Double = 4.5,
+    var elecPrice: Double = 0.78,
+    var rebateRate: Double = 0.05,
+    var payRatio: Double = 0.80,    // 未接管：物业上缴热费比例
+    var collectionRate: Double = 0.92, // 已接管：热费收缴率
+    var areaVerify: Double = 0.88,  // 面积核验合格率
+    var friendliness: Double = 60.0,
+    var heatingRate: Double = 0.8,
+    var inspectSource: Int = 1,     // 0 自建督察 1 外包督察 2 不督察
+    var inspectFreq: Int = 1,       // 0 关闭 1 每月 2 每半月 3 每周
+    var nextInspectHour: Long = -1,
+    var waterPendingHour: Long = -1,
+    var elecPendingHour: Long = -1,
+    var hvUpgraded: Boolean = false,
+    var satisfied: Double = 90.0,
+    var complaints: Int = 0
+) {
+    val isTaken: Boolean get() = takeover == 1
+    val isUntaken: Boolean get() = takeover == 0
+}
+
+data class SourceState(
+    var contracted: Boolean = false,
+    var contractQtyGJ: Double = 0.0,
+    var contractPrice: Double = 0.0,
+    var lastSignYear: Int = 0
+)
+
+data class OwnedPlant(
+    val id: Int,
+    val cityIndex: Int,
+    val name: String,
+    val type: SourceType,
+    val capacityMW: Double,
+    val unitCost: Double,
+    val capex: Double,
+    val lifeYears: Int,
+    val builtHour: Long,
+    val acquired: Boolean
+)
+
+data class BuildProject(
+    val buildId: String,
+    val cityIndex: Int,
+    val name: String,
+    val startedHour: Long,
+    val finishHour: Long,
+    val capex: Double
+)
+
+data class AcquireOffer(
+    val id: Int,
+    val sourceName: String,
+    val type: SourceType,
+    val capacityMW: Double,
+    val unitCost: Double,
+    val price: Double,
+    val year: Int,
+    val cityIndex: Int
+)
+
+data class PendingEvent(
+    val eventId: String,
+    val year: Int,
+    val title: String,
+    val body: String,
+    val optA: String,
+    val optB: String
+)
+
+data class DayLedger(
+    val dayKey: String,
+    val gameDay: Long,
+    val income: Double,
+    val heatCost: Double,
+    val utility: Double,
+    val labor: Double,
+    val outsource: Double,
+    val repair: Double,
+    val depreciation: Double,
+    val tax: Double,
+    val interest: Double,
+    val other: Double,
+    val profit: Double
+)
+
+data class LogEntry(val gameHour: Long, val text: String)
+
+class TodayAcc {
+    var income: Double = 0.0
+    var heatCost: Double = 0.0
+    var utility: Double = 0.0
+    var labor: Double = 0.0
+    var outsource: Double = 0.0
+    var repair: Double = 0.0
+    var depreciation: Double = 0.0
+    var tax: Double = 0.0
+    var interest: Double = 0.0
+    var other: Double = 0.0
+    fun reset() {
+        income = 0.0; heatCost = 0.0; utility = 0.0; labor = 0.0; outsource = 0.0
+        repair = 0.0; depreciation = 0.0; tax = 0.0; interest = 0.0; other = 0.0
+    }
+}
+
+/** 热力公司模拟器全部可变状态（纯 Kotlin，可被保存/还原） */
+class ThermalSaveState {
+    var gameHour: Long = START_GAME_HOUR
+    var pendingRealMs: Long = 0L
+    var lastRealMs: Long = 0L
+    var cash: Double = 20_000_000.0
+    var debt: Double = 0.0
+    var creditLimit: Double = 50_000_000.0
+    var reputation: Double = 62.0
+    var welfareStage: Int = 0
+    var housingPct: Double = 6.0
+    var annuityPct: Double = 2.0
+    var cityCount: Int = 1
+    var fuelIndex: Double = 1.0
+    var fuelSpotIndex: Double = 1.0
+    var coldSnapUntilHour: Long = 0L
+    var coldSnapDrop: Double = 0.0
+    var coldPrepUntilHour: Long = 0L
+    var lastEventKey: String = ""
+    var pendingEvent: PendingEvent? = null
+    var communityStates: MutableMap<Int, CommunityState> = HashMap()
+    var sourceStates: MutableMap<Int, SourceState> = HashMap()
+    var ownedPlants: MutableList<OwnedPlant> = ArrayList()
+    var buildProjects: MutableList<BuildProject> = ArrayList()
+    var acquireOffers: MutableList<AcquireOffer> = ArrayList()
+    var staff: MutableMap<String, Int> = HashMap()
+    var outsource: MutableMap<String, String> = HashMap()
+    var ledger: MutableList<DayLedger> = ArrayList()
+    var logs: MutableList<LogEntry> = ArrayList()
+    var nextOwnedId: Int = 1
+    var nextOfferId: Int = 1
+    var today: TodayAcc = TodayAcc()
+    var seasonIncome: Double = 0.0
+    var seasonHeatCost: Double = 0.0
+    var seasonUtility: Double = 0.0
+    var seasonLabor: Double = 0.0
+    var seasonOutsource: Double = 0.0
+    var seasonRepair: Double = 0.0
+    var seasonDepreciation: Double = 0.0
+    var seasonTax: Double = 0.0
+    var seasonInterest: Double = 0.0
+    var seasonOther: Double = 0.0
+    var lastSeasonSummaryYear: Int = 0
+    var lastYearOffers: Int = 0
+    var lifetimeIncome: Double = 0.0
+    var lifetimeProfit: Double = 0.0
+    var offlineNote: String = ""
+}
+
+/** 热源调度选项（用于成本排序） */
+private data class SupplyOption(
+    val sourceId: Int?, val plantId: Int?, val name: String, val cost: Double,
+    val availableGJ: Double, val external: Boolean, val isSpot: Boolean = false
+)
+
+class ThermalEngine(
+    var catalog: ThermalCatalog,
+    val state: ThermalSaveState
+) {
+    private var inspecting = false
+
+    // ─── 基础查询 ─────────────────────────────────────────────────
+
+    val date: GameDate get() = dateOf(state.gameHour)
+    val temperature: Double get() = temperatureAt(state.gameHour / 24, date.hour, state.coldSnapUntilHour, state.coldSnapDrop)
+
+    fun activeIds(): List<Int> = state.communityStates.keys.toList()
+    fun activeCount(): Int = state.communityStates.size
+    fun signedUsableArea(): Double = activeIds().sumOf { catalog.community(it).heatingArea }
+    fun activeWarmArea(): Double = activeIds().sumOf { id ->
+        val d = catalog.community(id); val s = state.communityStates[id]!!
+        d.heatingArea * s.heatingRate
+    }
+    fun activeAreaWan(): Double = signedUsableArea() / 10_000.0
+
+    fun staffCount(): Int = state.staff.values.sum()
+    fun effectiveStaff(): Int = staffCount() + seasonalStaffCount()
+    fun seasonalStaffCount(): Int {
+        if (!date.isHeatingSeason) return 0
+        return when (state.outsource[OutsourceType.SEASONAL.key]) {
+            "seasonal_std" -> 12
+            "seasonal_large" -> 20
+            else -> 0
+        }
+    }
+    fun requiredStaff(): Double = 10.0 + activeAreaWan() / 30.0
+    fun staffingRatio(): Double = (effectiveStaff() / requiredStaff().coerceAtLeast(1.0)).coerceIn(0.0, 2.0)
+
+    fun outsourcePlan(type: OutsourceType): OutsourcePlan? {
+        val id = state.outsource[type.key] ?: return null
+        return OUTSOURCE_PLANS.firstOrNull { it.id == id }
+    }
+
+    fun planMonthlyCost(plan: OutsourcePlan): Double = when (plan.billing) {
+        BillingMode.MONTHLY, BillingMode.ANNUAL -> plan.monthlyFee
+        BillingMode.AREA -> signedUsableArea() * plan.perSqmYear / 12.0
+        BillingMode.PER_VISIT, BillingMode.COMMISSION, BillingMode.PER_ARREARS_HOUSEHOLD -> 0.0
+    }
+
+    /** 每天外包固定支出（按当前在供面积、季节计算） */
+    fun dailyOutsourceCost(isHeatingDay: Boolean = date.isHeatingSeason): Double {
+        var m = 0.0
+        for (t in OutsourceType.values()) {
+            val p = outsourcePlan(t) ?: continue
+            if (t == OutsourceType.SEASONAL && !isHeatingDay) continue
+            if (p.billing == BillingMode.PER_VISIT || p.billing == BillingMode.COMMISSION || p.billing == BillingMode.PER_ARREARS_HOUSEHOLD) continue
+            m += planMonthlyCost(p)
+        }
+        return m / 30.4
+    }
+
+    fun monthlyPayroll(): Double {
+        val base = state.staff.entries.sumOf { (k, n) ->
+            n.coerceAtLeast(0) * (POSITION_MAP[k]?.salary ?: 0.0)
+        }
+        val welfare = base * welfareContributionRate(state.welfareStage, state.housingPct, state.annuityPct)
+        val perks = staffCount() * 700.0
+        val overtime = if (date.isHeatingSeason) base * 0.15 else 0.0
+        return base + welfare + perks + overtime
+    }
+
+    fun dailyLaborCost(isHeatingDay: Boolean): Double {
+        val base = state.staff.entries.sumOf { (k, n) -> n.coerceAtLeast(0) * (POSITION_MAP[k]?.salary ?: 0.0) }
+        val welfare = base * welfareContributionRate(state.welfareStage, state.housingPct, state.annuityPct)
+        val perks = staffCount() * 700.0
+        val overtime = if (isHeatingDay) base * 0.15 else 0.0
+        return (base + welfare + perks + overtime) / 30.4
+    }
+
+    fun totalCapacityMW(): Double {
+        var c = 0.0
+        for (p in state.ownedPlants) c += p.capacityMW
+        for ((id, ss) in state.sourceStates) {
+            if (!ss.contracted) continue
+            val d = catalog.sources.firstOrNull { it.id == id } ?: continue
+            c += d.capacityMW * d.reliability
+        }
+        return c
+    }
+
+    fun peakDemandMW(weather: Double = weatherFactor(temperature)): Double {
+        var mw = 0.0
+        for (id in state.communityStates.keys) {
+            val d = catalog.community(id); val s = state.communityStates[id]!!
+            val warm = d.heatingArea * s.heatingRate
+            mw += warm * d.energyClass.heatLoadW * weather / 1_000_000.0
+        }
+        return mw
+    }
+
+    fun totalAssets(): Double {
+        val fixed = state.ownedPlants.sumOf { p -> p.capex * (1.0 - (state.gameHour - p.builtHour) / (p.lifeYears * 365.0 * 24)).coerceIn(0.0, 1.0) } +
+            state.buildProjects.sumOf { it.capex }
+        return state.cash + fixed
+    }
+
+    fun netWorth(): Double = totalAssets() - state.debt
+
+    // ─── 初始存档 ─────────────────────────────────────────────────
+
+    fun initNewGame() {
+        state.staff.clear()
+        for (p in POSITIONS) if (p.defaultCount > 0) state.staff[p.key] = p.defaultCount
+        state.sourceStates.clear()
+        // 南郊热电：18 万 GJ 起步合同
+        state.sourceStates[1] = SourceState(contracted = true, contractQtyGJ = 180_000.0, contractPrice = 36.0, lastSignYear = 2026)
+        state.outsource[OutsourceType.INSPECTION.key] = "inspect_household"
+        state.communityStates.clear()
+        // 开局 3 个小区（东城片区中型小区）
+        val initDefs = catalog.communities.filter { it.cityIndex == 0 && it.district == "东城" && it.sizeClass == SizeClass.MEDIUM }.take(3)
+        for ((idx, d) in initDefs.withIndex()) {
+            val s = defaultCommunityState(d)
+            when (idx) {
+                0 -> { s.takeover = 1; s.water = 2; s.elec = 0; s.collectionRate = 0.93 }
+                1 -> { s.takeover = 0; s.water = 0; s.elec = 0; s.inspectSource = 1 }
+                2 -> { s.takeover = 1; s.water = 1; s.elec = 1; s.collectionRate = 0.92; s.inspectSource = 0 }
+            }
+            s.payRatio = basePropertyPayRatio(d, s.friendliness)
+            s.nextInspectHour = state.gameHour
+            state.communityStates[d.id] = s
+        }
+        log("H 市永恒热力有限公司成立：开局接管 ${state.communityStates.size} 个小区，签约南郊热电 18 万 GJ。")
+        log("提示：未接管小区由物业代收代缴，需按上缴费用、户数、面积核定送热量并制定督察计划。")
+    }
+
+    private fun defaultCommunityState(d: CommunityDef): CommunityState = CommunityState(
+        takeover = 0, water = d.initWater, elec = d.initElec,
+        waterPrice = d.waterNegotiated, elecPrice = d.elecNegotiated,
+        rebateRate = 0.05, payRatio = basePropertyPayRatio(d, d.propertyFriendliness),
+        collectionRate = 0.92, areaVerify = 0.88, friendliness = d.propertyFriendliness,
+        heatingRate = d.heatingRate, inspectSource = 1, inspectFreq = 1,
+        nextInspectHour = state.gameHour, satisfied = 90.0, complaints = 0
+    )
+
+    fun basePropertyPayRatio(d: CommunityDef, friendliness: Double): Double =
+        (0.62 + friendliness / 100.0 * 0.22 + state.reputation / 100.0 * 0.04).coerceIn(0.55, 0.92)
+
+    fun log(text: String) {
+        state.logs.add(LogEntry(state.gameHour, text))
+        while (state.logs.size > 70) state.logs.removeAt(0)
+    }
+
+    // ─── 资金 ─────────────────────────────────────────────────────
+
+    fun availableCredit(): Double = (state.creditLimit - state.debt).coerceAtLeast(0.0)
+
+    /** 支付：现金不足自动动用授信；现金+授信仍不足返回 false */
+    fun pay(amount: Double): Boolean {
+        if (amount <= 0.0) return true
+        if (state.cash + availableCredit() < amount) return false
+        if (state.cash >= amount) {
+            state.cash -= amount
+        } else {
+            val draw = amount - state.cash
+            state.debt += draw
+            state.cash = 0.0
+        }
+        return true
+    }
+
+    fun drawLoan(amount: Double): Boolean {
+        if (amount <= 0 || state.debt + amount > state.creditLimit) return false
+        state.debt += amount; state.cash += amount
+        log("银行贷款到账 ${fmtMoney(amount)}，负债 ${fmtMoney(state.debt)}。")
+        return true
+    }
+
+    fun repayLoan(amount: Double): Boolean {
+        val amt = min(amount, state.debt).coerceAtLeast(0.0)
+        if (amt <= 0 || state.cash < amt) return false
+        state.cash -= amt; state.debt -= amt
+        log("归还银行贷款 ${fmtMoney(amt)}，负债 ${fmtMoney(state.debt)}。")
+        return true
+    }
+
+    // ─── 小区操作 ─────────────────────────────────────────────────
+
+    fun communityDef(id: Int): CommunityDef = catalog.community(id)
+    fun communityState(id: Int): CommunityState? = state.communityStates[id]
+    fun isSigned(id: Int): Boolean = state.communityStates.containsKey(id)
+
+    fun connectionFee(d: CommunityDef): Double = d.totalArea * 5.0
+    fun takeoverFee(d: CommunityDef): Double = d.totalArea * 10.0
+
+    fun signCommunity(id: Int): String {
+        val d = catalog.community(id)
+        if (state.communityStates.containsKey(id)) return "已签约"
+        val fee = connectionFee(d)
+        if (!pay(fee)) return "资金不足：接入改造费需 ${fmtMoney(fee)}"
+        val s = defaultCommunityState(d)
+        s.payRatio = basePropertyPayRatio(d, s.friendliness)
+        s.nextInspectHour = state.gameHour
+        state.communityStates[id] = s
+        log("签约接入 ${d.name}（${fmtArea(d.totalArea)}），接入改造费 ${fmtMoney(fee)}。")
+        return "已签约 ${d.name}"
+    }
+
+    fun takeoverCommunity(id: Int): String {
+        val d = catalog.community(id)
+        val s = state.communityStates[id] ?: return "尚未签约"
+        if (s.isTaken) return "已是已接管状态"
+        val fee = takeoverFee(d)
+        if (!pay(fee)) return "资金不足：协商接管需 ${fmtMoney(fee)}"
+        s.takeover = 1
+        s.collectionRate = max(s.collectionRate, 0.89 + state.reputation / 100.0 * 0.05)
+        log("${d.name} 完成接管：热费改为直接上缴公司，水电按过户状态由公司承担。")
+        return "已接管 ${d.name}"
+    }
+
+    fun waterTransferCost(d: CommunityDef): Double = 50_000.0 + d.totalArea * 0.15
+    fun elecTransferCost(d: CommunityDef): Double = 30_000.0 + d.totalArea * 0.08
+    fun transferDays(d: CommunityDef): Int = (20 + d.sizeClass.ordinal * 10).coerceIn(15, 60)
+
+    fun startWaterTransfer(id: Int): String {
+        val d = catalog.community(id); val s = state.communityStates[id] ?: return "尚未签约"
+        if (s.water != 1) return if (s.water == 2) "水已过户" else "水暂不可过户"
+        if (s.waterPendingHour > 0) return "水过户正在办理中"
+        val cost = waterTransferCost(d)
+        if (!pay(cost)) return "资金不足：水过户需 ${fmtMoney(cost)}"
+        val days = transferDays(d)
+        s.waterPendingHour = state.gameHour + days * 24L
+        log("${d.name} 启动水过户谈判：费用 ${fmtMoney(cost)}，预计 $days 天完成。")
+        return "水过户办理中（$days 天）"
+    }
+
+    fun startElecTransfer(id: Int): String {
+        val d = catalog.community(id); val s = state.communityStates[id] ?: return "尚未签约"
+        if (s.elec != 1) return if (s.elec == 2) "电已过户" else "电暂不可过户"
+        if (s.elecPendingHour > 0) return "电过户正在办理中"
+        val cost = elecTransferCost(d)
+        if (!pay(cost)) return "资金不足：电过户需 ${fmtMoney(cost)}"
+        val days = transferDays(d)
+        s.elecPendingHour = state.gameHour + days * 24L
+        log("${d.name} 启动电过户谈判：费用 ${fmtMoney(cost)}，预计 $days 天完成。")
+        return "电过户办理中（$days 天）"
+    }
+
+    fun upgradeVoltage(id: Int): String {
+        val d = catalog.community(id); val s = state.communityStates[id] ?: return "尚未签约"
+        if (s.elec != 2) return "需先完成电过户"
+        if (s.hvUpgraded) return "已增容至 1kV 以上"
+        val cost = 200_000.0
+        if (!pay(cost)) return "资金不足：变压器增容需 ${fmtMoney(cost)}"
+        s.hvUpgraded = true
+        log("${d.name} 变压器增容完成，执行山东居民合表电价 1kV 及以上 0.5010 元/kWh。")
+        return "已增容，电价 0.5010 元/kWh"
+    }
+
+    fun currentWaterPrice(s: CommunityState): Double = if (s.water == 2) WATER_PRICE_RESIDENT else s.waterPrice
+    fun currentElecPrice(s: CommunityState): Double = when {
+        s.elec == 2 && s.hvUpgraded -> ELEC_PRICE_RESIDENT_HV
+        s.elec == 2 -> ELEC_PRICE_RESIDENT
+        else -> s.elecPrice
+    }
+
+    /** 未接管小区核定送热系数 k */
+    fun planHeatFactor(s: CommunityState): Double {
+        if (s.isTaken) return 1.0
+        return (0.8 * s.payRatio + 0.2 * s.areaVerify).coerceIn(0.35, 1.05)
+    }
+
+    fun inspectFreqDays(freq: Int): Int = when (freq) { 1 -> 30; 2 -> 14; 3 -> 7; else -> 0 }
+    fun inspectFreqLabel(freq: Int): String = when (freq) { 0 -> "关闭"; 1 -> "每月"; 2 -> "每半月"; 3 -> "每周"; else -> "关闭" }
+    fun inspectSourceLabel(src: Int): String = when (src) { 0 -> "自建督察"; 1 -> "外包督察"; 2 -> "不督察"; else -> "外包督察" }
+    fun cycleInspectSource(id: Int): String {
+        val s = state.communityStates[id] ?: return "尚未签约"
+        s.inspectSource = (s.inspectSource + 1) % 3
+        log("${catalog.community(id).name} 督察来源改为：${inspectSourceLabel(s.inspectSource)}。")
+        return inspectSourceLabel(s.inspectSource)
+    }
+    fun cycleInspectFreq(id: Int): String {
+        val s = state.communityStates[id] ?: return "尚未签约"
+        s.inspectFreq = (s.inspectFreq + 1) % 4
+        log("${catalog.community(id).name} 督察频次改为：${inspectFreqLabel(s.inspectFreq)}。")
+        return inspectFreqLabel(s.inspectFreq)
+    }
+
+    /** 当前欠费户构成（电梯/步梯/独栋） */
+    fun arrearsCounts(d: CommunityDef, s: CommunityState): Triple<Int, Int, Int> {
+        val unpaid = (1.0 - (if (s.isUntaken) s.payRatio else s.collectionRate)).coerceIn(0.0, 1.0)
+        return Triple(
+            ceil(d.elevatorHouseholds * unpaid).toInt().coerceAtLeast(0),
+            ceil(d.walkupHouseholds * unpaid).toInt().coerceAtLeast(0),
+            ceil(d.detachedHouseholds * unpaid).toInt().coerceAtLeast(0)
+        )
+    }
+
+    fun communityWarmArea(d: CommunityDef, s: CommunityState): Double = d.heatingArea * s.heatingRate
+    fun communityReceivable(d: CommunityDef, s: CommunityState): Double =
+        d.heatingArea * s.heatingRate * d.blendedHeatPrice
+
+    /** 立即/手动督察：返回结果文本；auto 时由引擎调用 */
+    fun inspectCommunity(id: Int, manual: Boolean = false): String {
+        val d = catalog.community(id)
+        val s = state.communityStates[id] ?: return "尚未签约"
+        if (!manual && inspecting) return ""
+        if (manual && s.inspectSource != 2 && s.inspectFreq > 0 && s.nextInspectHour > state.gameHour) {
+            val days = ceil((s.nextInspectHour - state.gameHour) / 24.0).toInt()
+            return "距下次督察还有 $days 天（可调高督察频次缩短周期）"
+        }
+        if (s.inspectSource == 2) return "该小区已关闭督察"
+        inspecting = true
+        try {
+            val plan = outsourcePlan(OutsourceType.INSPECTION)
+            val useOutsource = s.inspectSource == 1 && plan != null
+            val (e, w, dt) = arrearsCounts(d, s)
+            val arrearsFee = inspectionArrearsFee(e, w, dt)
+            val receivable = communityReceivable(d, s)
+            val boost = if (useOutsource) plan!!.payBoost else 0.025
+            val areaBoost = if (useOutsource) plan!!.areaBoost else 0.02
+            val friendPenalty = when {
+                !useOutsource -> 0.5
+                plan!!.friendshipPenalty > 0 -> plan.friendshipPenalty
+                else -> 1.0
+            }
+            val beforeRate = if (s.isUntaken) s.payRatio else s.collectionRate
+            val newRate = min(0.985, beforeRate + boost)
+            val recovered = (newRate - beforeRate).coerceAtLeast(0.0) * receivable
+            var fee = 0.0
+            var feeNote = ""
+            if (useOutsource) {
+                when (plan!!.billing) {
+                    BillingMode.PER_ARREARS_HOUSEHOLD -> {
+                        fee = arrearsFee
+                        feeNote = "电梯$e×0.30 + 步梯$w×0.50 + 独栋$dt×0.80 = ${String.format("%.2f", fee)}元"
+                    }
+                    BillingMode.PER_VISIT -> { fee = plan.perVisitFee; feeNote = "按次 ${fmtMoney(fee)}" }
+                    BillingMode.MONTHLY, BillingMode.ANNUAL, BillingMode.AREA -> { fee = 0.0; feeNote = "已含在固定服务费" }
+                    BillingMode.COMMISSION -> { fee = recovered * plan.commission; feeNote = "追缴 ${fmtMoney(recovered)} 提成 ${(plan.commission * 100).roundToInt()}% = ${fmtMoney(fee)}" }
+                }
+            } else {
+                fee = d.totalArea * 0.06
+                feeNote = "自建督察成本 ${fmtMoney(fee)}"
+            }
+            if (useOutsource && fee > 0) {
+                pay(fee)
+                state.today.outsource += fee
+                state.seasonOutsource += fee
+            } else if (!useOutsource) {
+                pay(fee)
+                state.today.other += fee
+                state.seasonOther += fee
+            }
+            if (s.isUntaken) s.payRatio = newRate else s.collectionRate = newRate
+            s.areaVerify = min(1.0, s.areaVerify + areaBoost)
+            s.friendliness = max(5.0, s.friendliness - friendPenalty)
+            s.satisfied = min(100.0, s.satisfied + 0.5)
+            s.nextInspectHour = state.gameHour + inspectFreqDays(s.inspectFreq).coerceAtLeast(1) * 24L
+            val mode = if (useOutsource) "外包·${plan!!.planName}" else "自建"
+            val txt = "督察 ${d.name}（$mode）：${if (s.isUntaken) "上缴率" else "收缴率"} ${(beforeRate * 100).roundToInt()}%→${(newRate * 100).roundToInt()}%，追缴 ${fmtMoney(recovered)}，费用 ${feeNote}。"
+            log(txt)
+            return txt
+        } finally {
+            inspecting = false
+        }
+    }
+
+    fun collectArrears(): String {
+        val cost = 50_000.0
+        if (!pay(cost)) return "资金不足"
+        state.today.other += cost; state.seasonOther += cost
+        var changed = 0
+        for ((id, s) in state.communityStates) {
+            if (s.isUntaken) {
+                s.payRatio = min(0.95, s.payRatio + 0.02); changed++
+            } else {
+                s.collectionRate = min(0.985, s.collectionRate + 0.015); changed++
+            }
+        }
+        log("全员催收：支出 5 万元，$changed 个小区上缴/收缴率提升 1.5–2 个百分点。")
+        return "催收完成"
+    }
+
+    // ─── 热源操作 ─────────────────────────────────────────────────
+
+    val sourceTiersGJ = doubleArrayOf(100_000.0, 300_000.0, 800_000.0)
+    fun quoteSourcePrice(sourceId: Int, qtyGJ: Double): Double {
+        val d = catalog.source(sourceId)
+        val base = d.listPrice * state.fuelIndex
+        val qtyBonus = when {
+            qtyGJ >= 800_000 -> 0.07
+            qtyGJ >= 300_000 -> 0.05
+            else -> 0.03
+        }
+        val discount = (0.86 + (1.0 - state.reputation / 100.0) * 0.10 - qtyBonus).coerceIn(0.72, 0.94)
+        val raw = max(d.floorPrice * state.fuelIndex, base * discount)
+        return (raw * 10.0).roundToInt() / 10.0
+    }
+
+    fun signSource(sourceId: Int, qtyGJ: Double): String {
+        val d = catalog.source(sourceId)
+        val price = quoteSourcePrice(sourceId, qtyGJ)
+        val ss = state.sourceStates.getOrPut(sourceId) { SourceState() }
+        val oldQty = ss.contractQtyGJ
+        val oldPrice = ss.contractPrice
+        ss.contractQtyGJ = oldQty + qtyGJ
+        ss.contractPrice = if (oldQty > 0) (oldQty * oldPrice + qtyGJ * price) / (oldQty + qtyGJ) else price
+        ss.contracted = true
+        ss.lastSignYear = date.year
+        log("签约热源 ${d.name}：+${fmtGJ(qtyGJ)}，协商价 ${String.format("%.1f", price)} 元/GJ（均价 ${String.format("%.1f", ss.contractPrice)} 元/GJ）。")
+        return "已签 ${d.name} ${fmtGJ(qtyGJ)} @ ${String.format("%.1f", price)} 元/GJ"
+    }
+
+    fun buildUnlockReason(b: BuildType): String? {
+        if (state.reputation < b.minReputation) return "需口碑≥${b.minReputation}"
+        if (activeAreaWan() < b.minAreaWan) return "需在供面积≥${b.minAreaWan}万㎡"
+        return null
+    }
+
+    fun startBuild(buildId: String, cityIndex: Int = 0): String {
+        val b = BUILD_TYPES.firstOrNull { it.id == buildId } ?: return "无此类型"
+        if (state.buildProjects.any { it.buildId == buildId && it.cityIndex == cityIndex }) return "该热源已在建设中"
+        val reason = buildUnlockReason(b)
+        if (reason != null) return "尚未解锁：$reason"
+        if (state.cash + availableCredit() < b.capex) return "资金不足：需 ${fmtMoney(b.capex)}（现金+授信不足）"
+        pay(b.capex)
+        val finish = state.gameHour + b.days * 24L
+        val cityName = catalog.cities.firstOrNull { it.index == cityIndex }?.name ?: "H市"
+        state.buildProjects.add(BuildProject(buildId, cityIndex, "${cityName}自建·${b.name}", state.gameHour, finish, b.capex))
+        log("立项自建 ${b.name}（${cityName}）：投资 ${fmtMoney(b.capex)}，工期 ${b.days} 天，单位成本约 ${b.unitCost} 元/GJ。")
+        return "已立项：${b.name}，工期 ${b.days} 天"
+    }
+
+    fun generateAcquireOffers(year: Int) {
+        state.acquireOffers.removeAll { it.year < year }
+        if (state.lastYearOffers == year) return
+        state.lastYearOffers = year
+        val hSources = catalog.sourcesOfCity(0)
+        if (hSources.isEmpty()) return
+        val picks = hSources.sortedBy { ((it.id * 37 + year * 13) % 97) }.take(2)
+        for (d in picks) {
+            val bt = BUILD_TYPES.firstOrNull { it.type == d.type }
+            val resetCapex = if (bt != null) bt.capex * (d.capacityMW / bt.capacityMW) else 200_000_000.0
+            val factor = 0.48 + ((d.id * 7 + year) % 17) / 100.0
+            val price = (resetCapex * factor / 100_000.0).roundToInt() * 100_000.0
+            state.acquireOffers.add(AcquireOffer(state.nextOfferId++, "${d.name}（收购标的）", d.type, d.capacityMW, d.unitCost, price, year, 0))
+        }
+        log("${year} 年热源收购市场：新增 ${state.acquireOffers.count { it.year == year }} 个收购标的。")
+    }
+
+    fun buyOffer(offerId: Int): String {
+        val o = state.acquireOffers.firstOrNull { it.id == offerId } ?: return "标的不存在"
+        if (state.cash + availableCredit() < o.price) return "资金不足：需 ${fmtMoney(o.price)}"
+        pay(o.price)
+        val capexReset = BUILD_TYPES.firstOrNull { it.type == o.type }?.let { it.capex * (o.capacityMW / it.capacityMW) } ?: (o.price * 2)
+        val life = BUILD_TYPES.firstOrNull { it.type == o.type }?.lifeYears ?: 25
+        val p = OwnedPlant(state.nextOwnedId++, o.cityIndex, "收购·" + o.sourceName, o.type, o.capacityMW, o.unitCost, capexReset, life, state.gameHour, true)
+        state.ownedPlants.add(p)
+        state.acquireOffers.remove(o)
+        log("收购成功：${o.sourceName}，作价 ${fmtMoney(o.price)}，新增自有供热能力 ${o.capacityMW.toInt()}MW。")
+        return "收购成功：${o.sourceName}"
+    }
+
+    // ─── 外包 / 员工 / 福利 ───────────────────────────────────────
+
+    fun signOutsource(planId: String): String {
+        val p = OUTSOURCE_PLANS.firstOrNull { it.id == planId } ?: return "无此方案"
+        state.outsource[p.type.key] = p.id
+        log("外包签约：${p.type.label} · ${p.vendor}「${p.planName}」。")
+        return "已签约 ${p.type.label}：${p.vendor}·${p.planName}"
+    }
+
+    fun cancelOutsource(typeKey: String): String {
+        val removed = state.outsource.remove(typeKey)
+        return if (removed != null) "已取消外包" else "当前无外包"
+    }
+
+    fun hire(positionKey: String): String {
+        val p = POSITION_MAP[positionKey] ?: return "无此岗位"
+        val fee = 2_000.0
+        if (!pay(fee)) return "资金不足"
+        state.staff[positionKey] = (state.staff[positionKey] ?: 0) + 1
+        state.today.other += fee; state.seasonOther += fee
+        log("招聘 ${p.dept}·${p.title} 1 人，招募费 ${fmtMoney(fee)}。")
+        return "已招聘 ${p.title}"
+    }
+
+    fun fire(positionKey: String): String {
+        val p = POSITION_MAP[positionKey] ?: return "无此岗位"
+        val n = state.staff[positionKey] ?: 0
+        if (n <= 0) return "无人在岗"
+        val severance = p.salary * 1.0
+        pay(severance)
+        state.today.other += severance; state.seasonOther += severance
+        state.staff[positionKey] = n - 1
+        log("裁员/离职补偿：${p.title} 1 人，补偿 ${fmtMoney(severance)}。")
+        return "已减员 ${p.title}"
+    }
+
+    fun welfareUpgradeReason(): String? {
+        val n = staffCount()
+        val area = activeAreaWan()
+        return when (state.welfareStage) {
+            0 -> if (n >= 25) null else "需员工≥25人（当前${n}人）"
+            1 -> if (n >= 45 && area >= 120.0) null else "需员工≥45人且在供面积≥120万㎡（当前${n}人/${String.format("%.0f", area)}万㎡）"
+            2 -> if (n >= 70 && area >= 400.0 && state.reputation >= 70.0) null else "需员工≥70人、在供≥400万㎡、口碑≥70"
+            else -> "已达最高档"
+        }
+    }
+
+    fun upgradeWelfare(): String {
+        val reason = welfareUpgradeReason()
+        if (reason != null) return reason
+        state.welfareStage++
+        log("福利升级为「${WELFARE_STAGES[state.welfareStage].name}」，企业缴费比例提升至 ${String.format("%.1f", welfareContributionRate(state.welfareStage, state.housingPct, state.annuityPct) * 100)}%。")
+        return "福利升级：${WELFARE_STAGES[state.welfareStage].name}"
+    }
+
+    fun setHousingPct(v: Double): String {
+        if (state.welfareStage < 2) return "需先升级到六险一金"
+        state.housingPct = v.coerceIn(5.0, 12.0)
+        return "公积金调整为 ${state.housingPct.toInt()}%"
+    }
+    fun setAnnuityPct(v: Double): String {
+        if (state.welfareStage < 3) return "需先升级到六险二金"
+        state.annuityPct = v.coerceIn(2.0, 8.0)
+        return "企业年金调整为 ${state.annuityPct.toInt()}%"
+    }
+
+    // ─── 扩城 ─────────────────────────────────────────────────────
+
+    fun nextCityName(): String? = if (state.cityCount >= 4) null else EXTRA_CITY_NAMES.getOrNull(state.cityCount - 1)
+    fun expandCost(): Double = EXTRA_CITY_EXPAND_COST.getOrElse(state.cityCount - 1) { 0.0 }
+
+    fun expandCity(): String {
+        val nm = nextCityName() ?: return "暂无可入驻城市"
+        val cost = expandCost()
+        if (state.cash + availableCredit() < cost) return "资金不足：入驻 $nm 需 ${fmtMoney(cost)}"
+        pay(cost)
+        state.cityCount++
+        catalog = ThermalCatalog.generate(state.cityCount)
+        log("公司入驻 $nm：新增 8 片区 480 个小区与 6 个热源，投资 ${fmtMoney(cost)}。")
+        return "已入驻 $nm"
+    }
+
+    // ─── 事件 ─────────────────────────────────────────────────────
+
+    fun resolveEvent(choiceA: Boolean): String {
+        val pe = state.pendingEvent ?: return "当前无待处理事件"
+        val tpl = EVENT_TEMPLATES.firstOrNull { it.id == pe.eventId } ?: return "事件不存在"
+        val cashDelta = if (choiceA) tpl.cashA else tpl.cashB
+        val repDelta = if (choiceA) tpl.repA else tpl.repB
+        val code = if (choiceA) tpl.codeA else tpl.codeB
+        val now = state.gameHour
+        if (cashDelta > 0) state.cash += cashDelta else if (cashDelta < 0) pay(-cashDelta)
+        state.reputation = (state.reputation + repDelta).coerceIn(0.0, 100.0)
+        when (code) {
+            "COLD_PREP" -> { state.coldPrepUntilHour = now + 7 * 24; state.coldSnapUntilHour = max(state.coldSnapUntilHour, now + 6 * 24) }
+            "FUEL_UP" -> state.fuelIndex += 0.05
+            "FUEL_UP_SPOT" -> { state.fuelIndex += 0.02; state.fuelSpotIndex += 0.08 }
+            "PROPERTY_CRACK" -> for ((id, s) in state.communityStates) if (s.isUntaken) s.payRatio = min(0.95, s.payRatio + 0.04)
+            "PROPERTY_CUT" -> for ((id, s) in state.communityStates) if (s.isUntaken) { s.payRatio = max(0.4, s.payRatio - 0.03); s.satisfied = max(40.0, s.satisfied - 4) }
+        }
+        state.lastEventKey = "${tpl.id}-${pe.year}"
+        state.pendingEvent = null
+        val choiceText = if (choiceA) tpl.optA else tpl.optB
+        log("事件「${tpl.title}」处理：$choiceText；现金 ${if (cashDelta >= 0) "+" else ""}${fmtMoney(cashDelta)}，口碑 ${if (repDelta >= 0) "+" else ""}${repDelta.toInt()}。")
+        return "已处理：${tpl.title}"
+    }
+
+    // ─── 时间推进 ─────────────────────────────────────────────────
+
+    /** 真实时间推进：1 秒 = 0.2 游戏小时；离线封顶 24 真实小时 */
+    fun advanceReal(nowMs: Long, applyOffline: Boolean = true) {
+        if (state.lastRealMs == 0L) { state.lastRealMs = nowMs; return }
+        val elapsed = (nowMs - state.lastRealMs).coerceAtLeast(0L)
+        state.lastRealMs = nowMs
+        if (!applyOffline) return
+        var ms = state.pendingRealMs + elapsed
+        val cap = OFFLINE_CAP_REAL_MS
+        var capped = false
+        if (ms > cap) { ms = cap; capped = true }
+        val hours = (ms / 5000.0).toLong()
+        val rem = ms - hours * 5000L
+        state.pendingRealMs = rem
+        if (hours > 0) {
+            val before = state.gameHour
+            advanceHours(hours)
+            if (capped && elapsed > cap) {
+                state.offlineNote = "离线超过 24 小时，按上限结算 ${hours} 游戏小时（${hours / 24} 天）。"
+            } else if (elapsed > 60_000L) {
+                state.offlineNote = "离线结算 ${hours} 游戏小时（${"%.1f".format(hours / 24.0)} 天）。"
+            }
+        }
+    }
+
+    fun advanceHours(hours: Long) {
+        var left = hours.coerceAtLeast(0L)
+        var guard = 0
+        while (left > 0 && guard < 20_000) {
+            guard++
+            val d = dateOf(state.gameHour)
+            handleCalendar(d)
+            if (d.isHeatingSeason) {
+                val t = temperatureAt(state.gameHour / 24, d.hour, state.coldSnapUntilHour, state.coldSnapDrop)
+                simulateHeatingHour(d, t)
+            }
+            state.gameHour += 1
+            left--
+            if (state.gameHour % 24L == 0L) {
+                closeDay(state.gameHour / 24L - 1L)
+            }
+        }
+    }
+
+    private fun handleCalendar(d: GameDate) {
+        val now = state.gameHour
+        // 办理中的水电过户
+        for ((id, s) in state.communityStates) {
+            if (s.waterPendingHour > 0 && now >= s.waterPendingHour) {
+                s.water = 2; s.waterPendingHour = -1
+                log("${catalog.community(id).name} 水过户完成，执行菏泽居民水价 3.90 元/m³。")
+            }
+            if (s.elecPendingHour > 0 && now >= s.elecPendingHour) {
+                s.elec = 2; s.elecPendingHour = -1
+                log("${catalog.community(id).name} 电过户完成，执行山东居民合表电价 0.5550 元/kWh。")
+            }
+        }
+        // 自建热源完工
+        if (state.buildProjects.isNotEmpty()) {
+            val done = state.buildProjects.filter { now >= it.finishHour }
+            for (p in done) {
+                val b = BUILD_TYPES.firstOrNull { it.id == p.buildId } ?: continue
+                val plant = OwnedPlant(state.nextOwnedId++, p.cityIndex, p.name, b.type, b.capacityMW, b.unitCost, p.capex, b.lifeYears, now, false)
+                state.ownedPlants.add(plant)
+                state.buildProjects.remove(p)
+                log("自建热源投产：${p.name}，新增 ${b.capacityMW.toInt()}MW 供热能力。")
+            }
+        }
+        if (d.hour != 0) {
+            if (d.hour == 9) triggerEventIfAny(d)
+            return
+        }
+        // 寒潮：每年 11 月 20 日
+        if (d.month == 11 && d.day == 20) {
+            state.coldSnapUntilHour = now + 5 * 24
+            state.coldSnapDrop = 5.0
+            log("寒潮来袭：H 市气温骤降 5℃，持续约 5 天，需热负荷大幅上升。")
+        }
+        // 供暖季开始 11/15
+        if (d.month == 11 && d.day == 15) {
+            state.seasonIncome = 0.0; state.seasonHeatCost = 0.0; state.seasonUtility = 0.0; state.seasonLabor = 0.0
+            state.seasonOutsource = 0.0; state.seasonRepair = 0.0; state.seasonDepreciation = 0.0; state.seasonTax = 0.0
+            state.seasonInterest = 0.0; state.seasonOther = 0.0
+            for ((id, s) in state.communityStates) {
+                val def = catalog.community(id)
+                if (s.isUntaken) s.payRatio = basePropertyPayRatio(def, s.friendliness)
+                else s.collectionRate = (0.90 + state.reputation / 100.0 * 0.05).coerceIn(0.82, 0.98)
+                s.areaVerify = 0.88
+                s.heatingRate = (def.heatingRate + (state.reputation - 60) * 0.001).coerceIn(0.5, 0.97)
+                s.complaints = 0
+                s.nextInspectHour = now + 24
+            }
+            log("${date.year}-${date.year + 1} 供暖季开始（11/15–3/15，共 121 天），在供 ${state.communityStates.size} 个小区。")
+        }
+        // 供暖季结束 3/16
+        if (d.month == 3 && d.day == 16 && state.lastSeasonSummaryYear != d.year) {
+            state.lastSeasonSummaryYear = d.year
+            val profit = state.seasonIncome - state.seasonHeatCost - state.seasonUtility - state.seasonLabor -
+                state.seasonOutsource - state.seasonRepair - state.seasonDepreciation - state.seasonTax - state.seasonInterest - state.seasonOther
+            log("供暖季结束：收入 ${fmtMoney(state.seasonIncome)}，购热 ${fmtMoney(state.seasonHeatCost)}，利润 ${fmtMoney(profit)}。")
+        }
+        // 每月 1 日固定费用
+        if (d.day == 1) {
+            val depr = state.ownedPlants.sumOf { it.capex / (it.lifeYears * 12.0) }
+            val ownedMaint = state.ownedPlants.sumOf { it.capex * 0.03 / 12.0 }
+            val interest = state.debt * 0.05 / 12.0
+            state.today.depreciation += depr
+            state.today.repair += ownedMaint
+            state.today.interest += interest
+            if (d.month == 1) {
+                generateAcquireOffers(d.year)
+            }
+        }
+    }
+
+    private fun triggerEventIfAny(d: GameDate) {
+        if (state.pendingEvent != null) return
+        val t = EVENT_TEMPLATES.firstOrNull { it.month == d.month && it.day == d.day } ?: return
+        val key = "${t.id}-${d.year}"
+        if (state.lastEventKey == key) return
+        state.pendingEvent = PendingEvent(t.id, d.year, t.title, t.body, t.optA, t.optB)
+        log("突发事件：${t.title}，等待总经理决策。")
+    }
+
+    private fun supplyOptions(): List<SupplyOption> {
+        val list = ArrayList<SupplyOption>()
+        for (p in state.ownedPlants) {
+            list.add(SupplyOption(null, p.id, p.name, p.unitCost, Double.MAX_VALUE, false))
+        }
+        for ((id, ss) in state.sourceStates) {
+            if (!ss.contracted) continue
+            val d = catalog.sources.firstOrNull { it.id == id } ?: continue
+            if (ss.contractQtyGJ > 0) {
+                list.add(SupplyOption(id, null, d.name, ss.contractPrice, ss.contractQtyGJ, true))
+            }
+            val spot = d.listPrice * state.fuelSpotIndex * 1.15
+            list.add(SupplyOption(id, null, d.name + "（现货）", spot, Double.MAX_VALUE, true, true))
+        }
+        list.sortBy { it.cost }
+        return list
+    }
+
+    private fun simulateHeatingHour(d: GameDate, temp: Double) {
+        val now = state.gameHour
+        val wf = weatherFactor(temp)
+        val supply = supplyOptions()
+        val capMW = totalCapacityMW()
+        val demandMW = peakDemandMW(wf)
+        val suppliedFraction = if (demandMW <= 0.0) 1.0 else (capMW / demandMW).coerceIn(0.0, 1.0)
+        val smart = outsourcePlan(OutsourceType.SMART_NET)
+        val pipe = outsourcePlan(OutsourceType.PIPE_MAINT)
+        val call = outsourcePlan(OutsourceType.CALL_CENTER)
+        val heatSave = smart?.heatSave ?: 0.0
+        val powerSave = smart?.powerSave ?: 0.0
+        val leakReduce = pipe?.leakReduce ?: 0.0
+        val staffPenalty = ((1.0 - staffingRatio()).coerceIn(0.0, 1.0)) * 15.0
+        val prepBonus = if (now < state.coldPrepUntilHour) 3.0 else 0.0
+
+        var totalHeatToBuy = 0.0
+        for ((id, s) in state.communityStates) {
+            val def = catalog.community(id)
+            // 自动督察
+            if (s.inspectFreq > 0 && s.inspectSource != 2 && s.nextInspectHour > 0 && now >= s.nextInspectHour) {
+                inspectCommunity(id, manual = false)
+            }
+            val warm = def.heatingArea * s.heatingRate
+            val demandGJ = warm * def.energyClass.heatGJ / (121.0 * 24.0) * wf
+            val k = planHeatFactor(s)
+            val planHeat = demandGJ * k
+            val lossFactor = (1.0 + def.energyClass.baseLoss * (1.0 - leakReduce) - heatSave).coerceAtLeast(1.01)
+            val purchasedFull = planHeat * lossFactor
+            val deliveredGJ = planHeat * suppliedFraction
+            // 收入
+            val hourlyReceivable = warm * def.blendedHeatPrice / (121.0 * 24.0) * suppliedFraction
+            val income = if (s.isUntaken) hourlyReceivable * s.payRatio * (1.0 - s.rebateRate) else hourlyReceivable * s.collectionRate
+            state.today.income += income
+            state.today.tax += income * 0.03
+            // 已接管小区水电成本
+            if (s.isTaken) {
+                val waterPerGJ = 0.02 + def.energyClass.baseLoss * 0.25
+                val elecPerGJ = (3.5 + if (def.energyClass == EnergyClass.OLD) 0.8 else 0.0) * (1.0 - powerSave)
+                val waterCost = purchasedFull * suppliedFraction * waterPerGJ * currentWaterPrice(s)
+                val elecCost = purchasedFull * suppliedFraction * elecPerGJ * currentElecPrice(s)
+                state.today.utility += waterCost + elecCost
+            }
+            totalHeatToBuy += purchasedFull * suppliedFraction
+            // 满意度：向目标舒适度缓慢靠拢
+            val baseComfort = (96.0 - (1.0 - suppliedFraction) * 30.0 - (if (s.isUntaken) (1.0 - k.coerceAtMost(1.0)) * 18.0 else 0.0) -
+                staffPenalty + (smart?.satisfactionBoost ?: 0.0) + (call?.satisfactionBoost ?: 0.0) + prepBonus).coerceIn(30.0, 100.0)
+            s.satisfied += (baseComfort - s.satisfied) * 0.004
+        }
+        // 热源调度（按成本从低到高）
+        var remaining = totalHeatToBuy
+        var cost = 0.0
+        for (opt in supply) {
+            if (remaining <= 0.0) break
+            val take = if (opt.availableGJ >= remaining) remaining else opt.availableGJ
+            cost += take * opt.cost
+            if (opt.external && !opt.isSpot) {
+                val ss = opt.sourceId?.let { state.sourceStates[it] }
+                if (ss != null) {
+                    ss.contractQtyGJ = (ss.contractQtyGJ - take).coerceAtLeast(0.0)
+                    if (ss.contractQtyGJ <= 0.0) ss.contracted = true // 保留容量，超出部分走现货
+                }
+            }
+            remaining -= take
+        }
+        state.today.heatCost += cost
+    }
+
+    private fun closeDay(endedDayIndex: Long) {
+        val dayDate = dateOf(endedDayIndex * 24)
+        val heatingDay = dateOf(endedDayIndex * 24 + 12).isHeatingSeason
+        val labor = dailyLaborCost(heatingDay)
+        val outsrc = dailyOutsourceCost(heatingDay)
+        val pipe = outsourcePlan(OutsourceType.PIPE_MAINT)
+        val repairReduce = pipe?.repairReduce ?: 0.0
+        var repairDaily = 0.0
+        for ((id, s) in state.communityStates) {
+            val d = catalog.community(id)
+            val ageFactor = if (d.stationAge > 18) 1.3 else 1.0
+            repairDaily += d.totalArea * 1.0 * ageFactor * (1.0 - repairReduce) / 365.0
+        }
+        val t = state.today
+        t.labor += labor; t.outsource += outsrc; t.repair += repairDaily
+        val profit = t.income - t.heatCost - t.utility - t.labor - t.outsource - t.repair - t.depreciation - t.tax - t.interest - t.other
+        state.cash += profit
+        if (state.cash < 0 && state.debt < state.creditLimit) {
+            val draw = min(-state.cash, state.creditLimit - state.debt)
+            state.debt += draw
+            state.cash += draw
+        }
+        state.ledger.add(DayLedger(dayDate.dateText, endedDayIndex, t.income, t.heatCost, t.utility, t.labor, t.outsource, t.repair, t.depreciation, t.tax, t.interest, t.other, profit))
+        while (state.ledger.size > 400) state.ledger.removeAt(0)
+        state.seasonIncome += t.income; state.seasonHeatCost += t.heatCost; state.seasonUtility += t.utility
+        state.seasonLabor += t.labor; state.seasonOutsource += t.outsource; state.seasonRepair += t.repair
+        state.seasonDepreciation += t.depreciation; state.seasonTax += t.tax; state.seasonInterest += t.interest; state.seasonOther += t.other
+        state.lifetimeIncome += t.income; state.lifetimeProfit += profit
+        t.reset()
+        // 满意度与口碑、物业上缴率的日级变化
+        if (state.communityStates.isNotEmpty()) {
+            var satSum = 0.0
+            for ((id, s) in state.communityStates) {
+                val d = catalog.community(id)
+                satSum += s.satisfied
+                if (s.satisfied < 88.0) s.complaints += ((88.0 - s.satisfied) / 4.0).roundToInt().coerceAtLeast(1)
+                if (heatingDay) {
+                    if (s.isUntaken) {
+                        val target = basePropertyPayRatio(d, s.friendliness)
+                        s.payRatio += (target - s.payRatio) * 0.004
+                        s.payRatio = s.payRatio.coerceIn(0.40, 0.96)
+                    } else {
+                        val target = (0.89 + state.reputation / 100.0 * 0.05 + s.satisfied / 100.0 * 0.03).coerceIn(0.80, 0.99)
+                        s.collectionRate += (target - s.collectionRate) * 0.006
+                        s.collectionRate = s.collectionRate.coerceIn(0.78, 0.99)
+                    }
+                }
+            }
+            val avgSat = satSum / state.communityStates.size
+            state.reputation = (state.reputation + ((avgSat - 85.0) * 0.002).coerceIn(-0.05, 0.05)).coerceIn(0.0, 100.0)
+        }
+    }
+
+    // ─── 报表辅助 ─────────────────────────────────────────────────
+
+    fun seasonProfit(): Double = state.seasonIncome - state.seasonHeatCost - state.seasonUtility - state.seasonLabor -
+        state.seasonOutsource - state.seasonRepair - state.seasonDepreciation - state.seasonTax - state.seasonInterest - state.seasonOther
+
+    fun ledgerBetween(fromDay: Long, toDay: Long): List<DayLedger> = state.ledger.filter { it.gameDay in fromDay..toDay }
+
+    fun achievements(): List<Pair<String, Boolean>> {
+        val n = activeCount()
+        val area = activeAreaWan()
+        val hasBuild = state.ownedPlants.any { !it.acquired }
+        val hasAcquire = state.ownedPlants.any { it.acquired }
+        return listOf(
+            "签约 10 个小区" to (n >= 10),
+            "签约 50 个小区" to (n >= 50),
+            "签约 100 个小区" to (n >= 100),
+            "签约 200 个小区" to (n >= 200),
+            "签约 400 个小区" to (n >= 400),
+            "全城 600 小区在供" to (n >= 600),
+            "在供面积 100 万㎡" to (area >= 100.0),
+            "在供面积 500 万㎡" to (area >= 500.0),
+            "在供面积 2000 万㎡" to (area >= 2000.0),
+            "首座自建热源" to hasBuild,
+            "首次收购热源" to hasAcquire,
+            "福利升至六险二金" to (state.welfareStage >= 3),
+            "入驻第二座城市" to (state.cityCount >= 2),
+            "累计利润 1 亿元" to (state.lifetimeProfit >= 100_000_000.0)
+        )
+    }
+}

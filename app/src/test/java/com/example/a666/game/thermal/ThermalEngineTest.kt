@@ -1,0 +1,144 @@
+package com.example.a666.game.thermal
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/** 《热力公司模拟器》纯 Kotlin 引擎自检。 */
+class ThermalEngineTest {
+
+    @Test
+    fun catalogHas600CommunitiesAnd10Sources() {
+        val c = ThermalCatalog.generate(1)
+        assertEquals(600, c.communities.size)
+        assertEquals(600, c.communities.map { it.id }.toSet().size)
+        assertEquals(600, c.communities.map { it.name }.toSet().size)
+        assertEquals(10, c.cities[0].districts.size)
+        assertEquals(10, c.sources.size)
+        assertTrue(c.communities.all { it.totalArea > 0 && it.heatingArea > 0 && it.heatingArea < it.totalArea })
+        assertTrue(c.communities.any { it.initWater == 1 || it.initWater == 2 })
+        assertTrue(c.communities.any { it.initElec >= 1 })
+        assertEquals(60, c.communities.count { it.district == c.cities[0].districts[0] })
+        assertTrue(c.communities.all { it.households >= 60 && it.elevatorHouseholds + it.walkupHouseholds + it.detachedHouseholds == it.households })
+        val c2 = ThermalCatalog.generate(2)
+        assertEquals(1080, c2.communities.size)
+        assertEquals(1080, c2.communities.map { it.id }.toSet().size)
+    }
+
+    @Test
+    fun newGameAndWaterElecRules() {
+        val e = ThermalEngine(ThermalCatalog.generate(1), ThermalSaveState())
+        e.initNewGame()
+        assertEquals(600, e.catalog.communities.size)
+        assertTrue(e.state.cash > 0)
+        // 开局自带 3 个小区与南郊热电 18 万 GJ 起步合同
+        assertEquals(3, e.activeCount())
+        assertTrue(e.state.sourceStates[1]?.contracted == true)
+        val first = e.catalog.community(0)
+        if (e.isSigned(first.id)) {
+            // 开局小区之一，取一个未签约的
+        }
+        val unsig = e.catalog.communities.first { !e.isSigned(it.id) && e.communityState(it.id) == null }
+        val fee = e.connectionFee(unsig)
+        val cash0 = e.state.cash
+        val msg = e.signCommunity(unsig.id)
+        assertTrue(msg, e.isSigned(unsig.id))
+        assertTrue(e.state.cash <= cash0 - fee + 1.0)
+        val cs = e.communityState(unsig.id)!!
+        assertTrue(cs.isUntaken)
+        // 水已过户执行 3.90；未过户执行协商价
+        cs.waterPrice = 4.2
+        cs.water = 1
+        assertEquals(4.2, e.currentWaterPrice(cs), 1e-9)
+        cs.water = 2
+        assertEquals(3.90, e.currentWaterPrice(cs), 1e-9)
+        // 电已过户且未增容 0.5550；增容后 0.5010
+        cs.elec = 2; cs.hvUpgraded = false
+        assertEquals(0.5550, e.currentElecPrice(cs), 1e-9)
+        cs.hvUpgraded = true
+        assertEquals(0.5010, e.currentElecPrice(cs), 1e-9)
+    }
+
+    @Test
+    fun inspectionArrearsFeeCapsAtPointEight() {
+        // 按欠费户收费：电梯 0.30、步梯 0.50、独栋 0.80，最高不超 0.8 元/户·次
+        assertEquals(0.30, inspectionArrearsFee(1, 0, 0), 1e-9)
+        assertEquals(0.50, inspectionArrearsFee(0, 1, 0), 1e-9)
+        assertEquals(0.80, inspectionArrearsFee(0, 0, 1), 1e-9)
+        assertEquals(1.60, inspectionArrearsFee(1, 1, 1), 1e-9)
+        assertTrue(OUTSOURCE_PLANS.filter { it.billing == BillingMode.PER_ARREARS_HOUSEHOLD }.all { it.type == OutsourceType.INSPECTION })
+        assertTrue(OUTSOURCE_PLANS_BY_TYPE[OutsourceType.INSPECTION]!!.any { it.billing == BillingMode.PER_ARREARS_HOUSEHOLD })
+    }
+
+    @Test
+    fun sourceSignBuildAcquireAndOutsource() {
+        val e = ThermalEngine(ThermalCatalog.generate(1), ThermalSaveState())
+        e.initNewGame()
+        e.state.cash = 5_000_000_000.0
+        val src = e.catalog.sources[0]
+        val price = e.quoteSourcePrice(src.id, 100_000.0)
+        assertTrue(price >= src.floorPrice && price <= src.listPrice + 1e-9)
+        val r = e.signSource(src.id, 100_000.0)
+        assertTrue(r, e.state.sourceStates[src.id]!!.contracted)
+        // 自建燃煤热电：开局受口碑/面积门槛限制，达到条件后可立项
+        val coal = BUILD_TYPES.first { it.type == SourceType.COAL_CHP }
+        assertNotNull(e.buildUnlockReason(coal))
+        e.state.reputation = 90.0
+        for (d in e.catalog.communities) {
+            if (e.activeAreaWan() >= 320.0) break
+            if (!e.isSigned(d.id)) e.signCommunity(d.id)
+        }
+        assertTrue(e.activeAreaWan() >= 320.0)
+        assertNull(e.buildUnlockReason(coal))
+        val bmsg = e.startBuild(coal.id, 0)
+        assertTrue(bmsg, e.state.buildProjects.isNotEmpty())
+        e.advanceHours(coal.days * 24L + 1)
+        assertTrue(e.state.ownedPlants.any { it.name.contains(coal.name) })
+        // 生成并收购
+        e.generateAcquireOffers(2027)
+        val offer = e.state.acquireOffers.firstOrNull()
+        assertNotNull(offer)
+        val amsg = e.buyOffer(offer!!.id)
+        assertTrue(amsg, e.state.ownedPlants.any { it.acquired })
+        // 督察外包按欠费户方案
+        val plan = OUTSOURCE_PLANS.first { it.billing == BillingMode.PER_ARREARS_HOUSEHOLD }
+        val omsg = e.signOutsource(plan.id)
+        assertTrue(omsg, e.outsourcePlan(OutsourceType.INSPECTION)?.id == plan.id)
+    }
+
+    @Test
+    fun fullYearSimulationDoesNotCrashAndShowsProfit() {
+        val e = ThermalEngine(ThermalCatalog.generate(1), ThermalSaveState())
+        e.initNewGame()
+        // 接入 30 个小区并签热源/外包，模拟一个完整自然年（8760 小时）
+        for (d in e.catalog.communities.take(30)) {
+            e.signCommunity(d.id)
+        }
+        for (s in e.catalog.sources.take(5)) {
+            e.signSource(s.id, 800_000.0)
+        }
+        for (p in OUTSOURCE_PLANS_BY_TYPE[OutsourceType.INSPECTION]!!.filter { it.billing == BillingMode.PER_ARREARS_HOUSEHOLD }) {
+            e.signOutsource(p.id)
+        }
+        e.signOutsource(OUTSOURCE_PLANS_BY_TYPE[OutsourceType.CALL_CENTER]!!.first().id)
+        e.advanceHours(8760)
+        assertTrue(e.state.ledger.isNotEmpty())
+        assertTrue(e.state.lifetimeIncome > 0)
+        assertTrue(e.state.gameHour >= 8760)
+        assertNotNull(e.seasonProfit())
+    }
+
+    @Test
+    fun expandCityAddsDistrictsAndSources() {
+        val e = ThermalEngine(ThermalCatalog.generate(1), ThermalSaveState())
+        e.initNewGame()
+        e.state.cash = 500_000_000.0
+        val msg = e.expandCity()
+        assertTrue(msg, e.state.cityCount == 2)
+        assertEquals(1080, e.catalog.communities.size)
+        assertTrue(e.catalog.cities.size == 2)
+        assertEquals(8, e.catalog.cities[1].districts.size)
+    }
+}

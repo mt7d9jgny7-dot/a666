@@ -213,6 +213,7 @@ fun AppNavigation(prefsManager: PrefsManager) {
             composable("dev_mock_map") { Gate(LicenseFeature.LAB_MOCK, nav) { com.example.a666.dev.mock.MockMapScreen(nav) } }
             // 供暖大冒险（实验室，内测及以上）：地图与怪物读本机用户库，只读不写
             composable("dev_game") { Gate(LicenseFeature.GAME_ENTRY, nav) { com.example.a666.game.GameScreen(nav) } }
+            composable("dev_thermal") { Gate(LicenseFeature.GAME_ENTRY, nav) { com.example.a666.game.thermal.ThermalScreen(nav) } }
 
 
             // OA（实验室，开发者及以上）：总页 + 自动打卡 + 账号管理 + 围栏 + 外出上报
