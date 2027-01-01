@@ -104,6 +104,8 @@ enum class LicenseFeature(val min: LicenseLevel) {
     LAB_MOCK(LicenseLevel.INSIDER),
     /** 供暖大冒险：纯文字冒险 + 放置增量，地图/怪物全部取自本机用户库；主页入口，基础级即可见 */
     GAME_ENTRY(LicenseLevel.BASIC),
+    /** 热力公司模拟器：纯文字经营放置游戏，标准级及以上可见 */
+    THERMAL_ENTRY(LicenseLevel.STANDARD),
     // 后台保活向导（内测及以上）：主页实验室下方 + OA 页「OA 账号管理」下方两个入口
     BG_GUIDE(LicenseLevel.INSIDER),
 

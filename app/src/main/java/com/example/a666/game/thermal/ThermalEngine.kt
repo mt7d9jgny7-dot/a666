@@ -336,6 +336,15 @@ class ThermalEngine(
         return true
     }
 
+    /** 当天尚未结算的经营性支出（日终统一扣款入账，避免重复扣减） */
+    fun pendingTodayExpense(): Double = state.today.heatCost + state.today.utility + state.today.labor +
+        state.today.outsource + state.today.repair + state.today.depreciation + state.today.tax +
+        state.today.interest + state.today.other
+
+    /** 经营性支出可用额度：现金 + 剩余授信 - 今日已挂账未结算支出 */
+    fun canAffordOperating(amount: Double): Boolean =
+        amount <= 0.0 || state.cash + availableCredit() - pendingTodayExpense() >= amount
+
     fun drawLoan(amount: Double): Boolean {
         if (amount <= 0 || state.debt + amount > state.creditLimit) return false
         state.debt += amount; state.cash += amount
@@ -387,7 +396,68 @@ class ThermalEngine(
 
     fun waterTransferCost(d: CommunityDef): Double = 50_000.0 + d.totalArea * 0.15
     fun elecTransferCost(d: CommunityDef): Double = 30_000.0 + d.totalArea * 0.08
+    fun negotiateWaterCost(d: CommunityDef): Double = 60_000.0 + d.totalArea * 0.03
+    fun negotiateElecCost(d: CommunityDef): Double = 40_000.0 + d.totalArea * 0.02
     fun transferDays(d: CommunityDef): Int = (20 + d.sizeClass.ordinal * 10).coerceIn(15, 60)
+
+    /** 与物业协商水过户资格：水未过户（0）→ 水可过户（1） */
+    fun negotiateWaterEligibility(id: Int): String {
+        val d = catalog.community(id); val s = state.communityStates[id] ?: return "尚未签约"
+        if (s.water >= 1) return if (s.water == 2) "水已过户" else "已具备水过户条件"
+        val cost = negotiateWaterCost(d)
+        if (!pay(cost)) return "资金不足：协商水过户需 ${fmtMoney(cost)}"
+        s.water = 1
+        s.friendliness = max(5.0, s.friendliness - 2.0)
+        log("${d.name} 与物业达成水过户改造意向（水可过户），协商费用 ${fmtMoney(cost)}。")
+        return "已谈妥：水可过户（${fmtMoney(cost)}）"
+    }
+
+    /** 与物业协商电过户资格：电未过户（0）→ 电可过户（1） */
+    fun negotiateElecEligibility(id: Int): String {
+        val d = catalog.community(id); val s = state.communityStates[id] ?: return "尚未签约"
+        if (s.elec >= 1) return if (s.elec == 2) "电已过户" else "已具备电过户条件"
+        val cost = negotiateElecCost(d)
+        if (!pay(cost)) return "资金不足：协商电过户需 ${fmtMoney(cost)}"
+        s.elec = 1
+        s.friendliness = max(5.0, s.friendliness - 2.0)
+        log("${d.name} 与物业达成电过户改造意向（电可过户），协商费用 ${fmtMoney(cost)}。")
+        return "已谈妥：电可过户（${fmtMoney(cost)}）"
+    }
+
+    /** 未过户水站与物业压价：每次 -0.1 元/m³，底价 3.20，友好度 -1 */
+    fun bargainWaterPrice(id: Int): String {
+        val s = state.communityStates[id] ?: return "尚未签约"
+        if (s.water == 2) return "已过户执行菏泽居民水价 3.90 元/m³，无需协商"
+        if (s.waterPrice <= 3.2 + 1e-6) return "水价已到协商底价 3.20 元/m³"
+        s.waterPrice = (max(3.2, s.waterPrice - 0.1) * 100).roundToInt() / 100.0
+        s.friendliness = max(5.0, s.friendliness - 1.0)
+        log("${catalog.community(id).name} 水价协商为 ${String.format("%.2f", s.waterPrice)} 元/m³（物业友好度 -1）。")
+        return "协商后水价 ${String.format("%.2f", s.waterPrice)} 元/m³"
+    }
+
+    /** 未过户电站与物业压价：每次 -0.02 元/kWh，底价 0.60，友好度 -1 */
+    fun bargainElecPrice(id: Int): String {
+        val s = state.communityStates[id] ?: return "尚未签约"
+        if (s.elec == 2) return "已过户执行山东省居民电价，无需协商"
+        if (s.elecPrice <= 0.60 + 1e-6) return "电价已到协商底价 0.60 元/kWh"
+        s.elecPrice = (max(0.60, s.elecPrice - 0.02) * 100).roundToInt() / 100.0
+        s.friendliness = max(5.0, s.friendliness - 1.0)
+        log("${catalog.community(id).name} 电价协商为 ${String.format("%.2f", s.elecPrice)} 元/kWh（物业友好度 -1）。")
+        return "协商后电价 ${String.format("%.2f", s.elecPrice)} 元/kWh"
+    }
+
+    /** 未接管小区管理返还比例协商：3%–10%，调高返还换友好度，调低返还省成本 */
+    fun adjustRebate(id: Int, delta: Double): String {
+        val s = state.communityStates[id] ?: return "尚未签约"
+        if (!s.isUntaken) return "已接管小区无管理返还"
+        val old = s.rebateRate
+        s.rebateRate = (old + delta).coerceIn(0.03, 0.10)
+        if (s.rebateRate == old) return if (delta > 0) "管理返还已达上限 10%" else "管理返还已达下限 3%"
+        val d = s.rebateRate - old
+        s.friendliness = (s.friendliness + d * 50.0).coerceIn(5.0, 100.0)
+        log("${catalog.community(id).name} 管理返还比例 ${(old * 100).roundToInt()}% → ${(s.rebateRate * 100).roundToInt()}%。")
+        return "管理返还调整为 ${(s.rebateRate * 100).roundToInt()}%（物业友好度 ${if (d > 0) "上升" else "下降"}）"
+    }
 
     fun startWaterTransfer(id: Int): String {
         val d = catalog.community(id); val s = state.communityStates[id] ?: return "尚未签约"
@@ -510,14 +580,16 @@ class ThermalEngine(
                 fee = d.totalArea * 0.06
                 feeNote = "自建督察成本 ${fmtMoney(fee)}"
             }
+            if (!canAffordOperating(fee)) return "资金不足：督察费用需 ${fmtMoney(fee)}"
             if (useOutsource && fee > 0) {
-                pay(fee)
                 state.today.outsource += fee
-                state.seasonOutsource += fee
-            } else if (!useOutsource) {
-                pay(fee)
+            } else if (!useOutsource && fee > 0) {
                 state.today.other += fee
-                state.seasonOther += fee
+            }
+            if (recovered > 0) {
+                // 追缴回款计入当日收入与税费，由日终 closeDay 统一结算入账
+                state.today.income += recovered
+                state.today.tax += recovered * 0.03
             }
             if (s.isUntaken) s.payRatio = newRate else s.collectionRate = newRate
             s.areaVerify = min(1.0, s.areaVerify + areaBoost)
@@ -525,7 +597,7 @@ class ThermalEngine(
             s.satisfied = min(100.0, s.satisfied + 0.5)
             s.nextInspectHour = state.gameHour + inspectFreqDays(s.inspectFreq).coerceAtLeast(1) * 24L
             val mode = if (useOutsource) "外包·${plan!!.planName}" else "自建"
-            val txt = "督察 ${d.name}（$mode）：${if (s.isUntaken) "上缴率" else "收缴率"} ${(beforeRate * 100).roundToInt()}%→${(newRate * 100).roundToInt()}%，追缴 ${fmtMoney(recovered)}，费用 ${feeNote}。"
+            val txt = "督察 ${d.name}（$mode）：${if (s.isUntaken) "上缴率" else "收缴率"} ${(beforeRate * 100).roundToInt()}%→${(newRate * 100).roundToInt()}%，追缴入账 ${fmtMoney(recovered)}，费用 ${feeNote}（日终结算）。"
             log(txt)
             return txt
         } finally {
@@ -535,8 +607,8 @@ class ThermalEngine(
 
     fun collectArrears(): String {
         val cost = 50_000.0
-        if (!pay(cost)) return "资金不足"
-        state.today.other += cost; state.seasonOther += cost
+        if (!canAffordOperating(cost)) return "资金不足"
+        state.today.other += cost
         var changed = 0
         for ((id, s) in state.communityStates) {
             if (s.isUntaken) {
@@ -545,7 +617,7 @@ class ThermalEngine(
                 s.collectionRate = min(0.985, s.collectionRate + 0.015); changed++
             }
         }
-        log("全员催收：支出 5 万元，$changed 个小区上缴/收缴率提升 1.5–2 个百分点。")
+        log("全员催收：支出 5 万元（日终结算），$changed 个小区上缴/收缴率提升 1.5–2 个百分点。")
         return "催收完成"
     }
 
@@ -646,9 +718,9 @@ class ThermalEngine(
     fun hire(positionKey: String): String {
         val p = POSITION_MAP[positionKey] ?: return "无此岗位"
         val fee = 2_000.0
-        if (!pay(fee)) return "资金不足"
+        if (!canAffordOperating(fee)) return "资金不足"
         state.staff[positionKey] = (state.staff[positionKey] ?: 0) + 1
-        state.today.other += fee; state.seasonOther += fee
+        state.today.other += fee
         log("招聘 ${p.dept}·${p.title} 1 人，招募费 ${fmtMoney(fee)}。")
         return "已招聘 ${p.title}"
     }
@@ -658,8 +730,8 @@ class ThermalEngine(
         val n = state.staff[positionKey] ?: 0
         if (n <= 0) return "无人在岗"
         val severance = p.salary * 1.0
-        pay(severance)
-        state.today.other += severance; state.seasonOther += severance
+        if (!canAffordOperating(severance)) return "资金不足：离职补偿需 ${fmtMoney(severance)}"
+        state.today.other += severance
         state.staff[positionKey] = n - 1
         log("裁员/离职补偿：${p.title} 1 人，补偿 ${fmtMoney(severance)}。")
         return "已减员 ${p.title}"
@@ -720,7 +792,12 @@ class ThermalEngine(
         val repDelta = if (choiceA) tpl.repA else tpl.repB
         val code = if (choiceA) tpl.codeA else tpl.codeB
         val now = state.gameHour
-        if (cashDelta > 0) state.cash += cashDelta else if (cashDelta < 0) pay(-cashDelta)
+        if (cashDelta > 0) {
+            state.cash += cashDelta
+            state.today.income += cashDelta
+        } else if (cashDelta < 0) {
+            state.today.other += -cashDelta
+        }
         state.reputation = (state.reputation + repDelta).coerceIn(0.0, 100.0)
         when (code) {
             "COLD_PREP" -> { state.coldPrepUntilHour = now + 7 * 24; state.coldSnapUntilHour = max(state.coldSnapUntilHour, now + 6 * 24) }

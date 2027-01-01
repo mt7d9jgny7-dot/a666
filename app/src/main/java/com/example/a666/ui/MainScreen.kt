@@ -219,11 +219,17 @@ private fun MainMenuColumn(
         }
         // Token 库已移至「设置」页（专业及以上可见）
 
-        // 小游戏：位于工具分类下方，基础级即可见（小区大地图 / 大楼小地图 / 一户一关）
-        if (AccessPolicy.allows(level, LicenseFeature.GAME_ENTRY)) {
+        // 小游戏：位于工具分类下方；供暖大冒险基础级可见，热力公司模拟器标准级及以上可见
+        val showAdventure = AccessPolicy.allows(level, LicenseFeature.GAME_ENTRY)
+        val showThermal = AccessPolicy.allows(level, LicenseFeature.THERMAL_ENTRY)
+        if (showAdventure || showThermal) {
             SectionLabel("小游戏")
-            RowEntry("供暖大冒险", "纯文字冒险 · 小区大地图 / 大楼小地图 / 一户一关 · 离线挂机") { nav.navigate("dev_game") }
-            RowEntry("热力公司模拟器", "纯文字经营 · 600 小区 / 10 片区 / 热源调度 · 自建与收购 · 离线挂机") { nav.navigate("dev_thermal") }
+            if (showAdventure) {
+                RowEntry("供暖大冒险", "纯文字冒险 · 小区大地图 / 大楼小地图 / 一户一关 · 离线挂机") { nav.navigate("dev_game") }
+            }
+            if (showThermal) {
+                RowEntry("热力公司模拟器", "纯文字经营 · 600 小区 / 10 片区 / 热源调度 · 自建与收购 · 离线挂机") { nav.navigate("dev_thermal") }
+            }
         }
 
         // 后台保活向导已移至「设置」页（内测及以上，OA 页里还有第二个入口）

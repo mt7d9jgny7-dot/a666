@@ -1,5 +1,8 @@
 package com.example.a666.game.thermal
 
+import com.example.a666.license.AccessPolicy
+import com.example.a666.license.LicenseFeature
+import com.example.a666.license.LicenseLevel
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -140,5 +143,95 @@ class ThermalEngineTest {
         assertEquals(1080, e.catalog.communities.size)
         assertTrue(e.catalog.cities.size == 2)
         assertEquals(8, e.catalog.cities[1].districts.size)
+    }
+
+    @Test
+    fun operatingFeesSettleOnceAndInspectionRecoveryCredited() {
+        val e = ThermalEngine(ThermalCatalog.generate(1), ThermalSaveState())
+        e.initNewGame()
+        // 招聘费只挂当日账，不立即扣现金、不重复累计进赛季
+        val cash0 = e.state.cash
+        val hireMsg = e.hire(POSITIONS.first().key)
+        assertTrue(hireMsg, (e.state.staff[POSITIONS.first().key] ?: 0) >= 1)
+        assertEquals(cash0, e.state.cash, 1e-6)
+        assertEquals(2_000.0, e.state.today.other, 1e-6)
+        assertEquals(0.0, e.state.seasonOther, 1e-6)
+
+        // 督察：追缴回款计入当日收入，费用只挂账一次
+        val plan = OUTSOURCE_PLANS_BY_TYPE[OutsourceType.INSPECTION]!!
+            .first { it.billing == BillingMode.PER_ARREARS_HOUSEHOLD }
+        e.signOutsource(plan.id)
+        assertEquals(plan.id, e.outsourcePlan(OutsourceType.INSPECTION)?.id)
+        val id = e.state.communityStates.entries.first { it.value.isUntaken }.key
+        val s = e.state.communityStates[id]!!
+        s.payRatio = 0.70; s.nextInspectHour = e.state.gameHour
+        val recv = e.communityReceivable(e.catalog.community(id), s)
+        val incomeBefore = e.state.today.income
+        val outBefore = e.state.today.outsource
+        val inspectMsg = e.inspectCommunity(id, manual = true)
+        assertTrue(inspectMsg, s.payRatio > 0.70)
+        val recovered = e.state.today.income - incomeBefore
+        assertTrue("追缴应计入当日收入", recovered > 0.0 && recovered <= recv * 0.3 + 1e-6)
+        assertTrue(e.state.today.outsource > outBefore)
+        assertEquals(0.0, e.state.seasonOutsource, 1e-6)
+
+        // 过日终：招聘费与督察费各只入账一次，赛季账与当日账一致
+        e.advanceHours(16)
+        assertEquals(1, e.state.ledger.size)
+        val day = e.state.ledger.last()
+        assertTrue("督察回款应进入当日收入", day.income >= recovered - 1e-6)
+        assertEquals(2_000.0, day.other, 1e-6)
+        assertEquals(day.outsource, e.state.seasonOutsource, 1e-6)
+        assertEquals(day.income, e.state.seasonIncome, 1e-6)
+        assertEquals(1, e.state.ledger.size)
+    }
+
+    @Test
+    fun negotiateEligibilityPriceAndRebate() {
+        val e = ThermalEngine(ThermalCatalog.generate(1), ThermalSaveState())
+        e.initNewGame()
+        e.state.cash = 100_000_000.0
+        val id = e.state.communityStates.keys.first()
+        val s = e.state.communityStates[id]!!
+        val d = e.catalog.community(id)
+        // 已接管小区才能体现水电价格（这里直接切为已接管）
+        s.takeover = 1
+        s.water = 0; s.elec = 0; s.waterPrice = 4.0; s.elecPrice = 0.80
+        val wmsg = e.negotiateWaterEligibility(id)
+        assertTrue(wmsg, s.water == 1)
+        val emsg = e.negotiateElecEligibility(id)
+        assertTrue(emsg, s.elec == 1)
+        assertTrue(e.negotiateWaterEligibility(id).isNotEmpty())
+        // 价格协商有底价
+        repeat(20) { e.bargainWaterPrice(id) }
+        assertEquals(3.2, s.waterPrice, 1e-6)
+        repeat(20) { e.bargainElecPrice(id) }
+        assertEquals(0.60, s.elecPrice, 1e-6)
+        // 过户办理
+        val wt = e.startWaterTransfer(id)
+        assertTrue(wt, s.waterPendingHour > 0)
+        val et = e.startElecTransfer(id)
+        assertTrue(et, s.elecPendingHour > 0)
+        e.advanceHours(e.transferDays(d) * 24L + 1)
+        assertEquals(2, s.water)
+        assertEquals(2, s.elec)
+        // 管理返还 3%–10% 边界
+        val untakenId = e.state.communityStates.keys.firstOrNull { e.state.communityStates[it]?.isUntaken == true }
+        if (untakenId != null) {
+            val u = e.state.communityStates[untakenId]!!
+            repeat(20) { e.adjustRebate(untakenId, 0.01) }
+            assertEquals(0.10, u.rebateRate, 1e-9)
+            repeat(20) { e.adjustRebate(untakenId, -0.01) }
+            assertEquals(0.03, u.rebateRate, 1e-9)
+        }
+    }
+
+    @Test
+    fun thermalEntryRequiresStandardLicense() {
+        assertTrue(AccessPolicy.allows(LicenseLevel.STANDARD, LicenseFeature.THERMAL_ENTRY))
+        assertTrue(AccessPolicy.allows(LicenseLevel.PRO, LicenseFeature.THERMAL_ENTRY))
+        assertTrue(AccessPolicy.allows(LicenseLevel.DEVELOPER, LicenseFeature.THERMAL_ENTRY))
+        assertTrue(AccessPolicy.allows(LicenseLevel.OWNER, LicenseFeature.THERMAL_ENTRY))
+        assertTrue(!AccessPolicy.allows(LicenseLevel.BASIC, LicenseFeature.THERMAL_ENTRY))
     }
 }

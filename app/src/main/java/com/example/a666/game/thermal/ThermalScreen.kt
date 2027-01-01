@@ -266,7 +266,13 @@ private fun OperationTab(engine: ThermalEngine, rev: Int, ctx: android.content.C
             val need = engine.peakDemandMW()
             val cap = engine.totalCapacityMW()
             TRow("在供", "${engine.activeCount()} 个小区 · 计费面积 ${fmtArea(engine.activeWarmArea())}")
-            TRow("热负荷", "需热 ${String.format("%.1f", need)} MW / 可供 ${String.format("%.1f", cap)} MW" + if (cap < need && need > 0) "（缺口 ${String.format("%.0f", (1 - cap / need) * 100)}%）" else "（余量 ${if (need > 0) String.format("%.0f", (cap / need - 1) * 100) else "充足"}%）")
+            val heatBalance = when {
+                need <= 0.0 -> "可供 ${String.format("%.1f", cap)} MW"
+                cap < need -> "缺口 ${String.format("%.0f", (1 - cap / need) * 100)}%"
+                cap / need >= 3.0 -> "余量充足（约 ${String.format("%.0f", cap / need)} 倍）"
+                else -> "余量 ${String.format("%.0f", (cap / need - 1) * 100)}%"
+            }
+            TRow("热负荷", "需热 ${String.format("%.1f", need)} MW / 可供 ${String.format("%.1f", cap)} MW（$heatBalance）")
             TRow("员工", "${engine.staffCount()} 人 / 需要 ${String.format("%.1f", engine.requiredStaff())} 人 · 季节工 ${engine.seasonalStaffCount()} 人 · 福利 ${WELFARE_STAGES[st.welfareStage].name}")
             TRow("财务报表（供暖季）", "收入 ${fmtMoney(st.seasonIncome)} · 利润 ${fmtMoney(engine.seasonProfit())}")
             val todayProfit = st.today.income - st.today.heatCost - st.today.utility - st.today.labor - st.today.outsource - st.today.repair - st.today.depreciation - st.today.tax - st.today.interest - st.today.other
@@ -297,10 +303,10 @@ private fun OperationTab(engine: ThermalEngine, rev: Int, ctx: android.content.C
         }
         Spacer(Modifier.height(7.dp))
         TCard("待办与提醒") {
-            val dueInspect = st.communityStates.count { (id, s) -> s.inspectSource != 2 && s.inspectFreq > 0 && s.nextInspectHour > 0 && s.nextInspectHour <= st.gameHour }
+            val dueInspect = if (d.isHeatingSeason) st.communityStates.count { (_, s) -> s.inspectSource != 2 && s.inspectFreq > 0 && s.nextInspectHour > 0 && s.nextInspectHour <= st.gameHour } else 0
             val unread = st.communityStates.count { it.value.satisfied < 86.0 }
             val pendingBuild = st.buildProjects
-            TRow("待督察", "$dueInspect 个小区到期（到期后供暖季自动督察）")
+            TRow("待督察", if (d.isHeatingSeason) "$dueInspect 个小区到期（到期后供暖小时自动督察）" else "非供暖季不自动督察，进入供暖季后按计划执行")
             TRow("满意度预警", "$unread 个小区满意度低于 86")
             if (pendingBuild.isNotEmpty()) {
                 for (p in pendingBuild) {
@@ -424,7 +430,9 @@ private fun CommunityDetail(engine: ThermalEngine, id: Int, rev: Int, onBack: ()
     if (rev < 0) return
     val d = engine.catalog.community(id)
     val s = engine.state.communityStates[id]
-    var msg by remember(id) { mutableStateOf("") }
+    var signMsg by remember(id) { mutableStateOf("") }
+    var opsMsg by remember(id) { mutableStateOf("") }
+    var inspectMsg by remember(id) { mutableStateOf("") }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().clickable { onBack() }.padding(vertical = 4.dp)) {
             Text("‹ 返回小区列表", fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
@@ -439,7 +447,7 @@ private fun CommunityDetail(engine: ThermalEngine, id: Int, rev: Int, onBack: ()
             TRow("建筑/收费", "${d.energyClass.label} · 非居民 ${(d.nonResRatio * 100).roundToInt()}% · 低保 ${(d.lowIncomeRatio * 100).roundToInt()}%")
             TRow("入住/基础用暖率", "${(d.occupancy * 100).roundToInt()}% / ${(d.heatingRate * 100).roundToInt()}%")
             TRow("换热站/管网", "站龄 ${d.stationAge} 年 · 一次网 ${d.pipeLengthKm} km")
-            TRow("物业友好度", d.propertyFriendliness.roundToInt().toString() + if (s != null) " → 当前 ${s.friendliness.roundToInt()}" else "")
+            TRow("物业友好度", (s?.friendliness ?: d.propertyFriendliness).roundToInt().toString() + " / 100")
         }
         Spacer(Modifier.height(7.dp))
         if (s == null) {
@@ -449,8 +457,8 @@ private fun CommunityDetail(engine: ThermalEngine, id: Int, rev: Int, onBack: ()
                 TRow("签约后默认", "未接管（物业代收代缴）· ${transferLabel(d.initWater, d.initElec)}")
                 TRow("首个供暖季应收", fmtMoney(d.heatingArea * d.heatingRate * d.blendedHeatPrice))
                 Spacer(Modifier.height(5.dp))
-                ActionButton("签约接入（${fmtMoney(fee)}）", Modifier.fillMaxWidth()) { msg = engine.signCommunity(id) }
-                if (msg.isNotEmpty()) Text(msg, fontSize = 11.sp, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = 5.dp))
+                ActionButton("签约接入（${fmtMoney(fee)}）", Modifier.fillMaxWidth()) { signMsg = engine.signCommunity(id) }
+                if (signMsg.isNotEmpty()) Text(signMsg, fontSize = 11.sp, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = 5.dp))
             }
         } else {
             TCard("接管与收费方式") {
@@ -461,30 +469,63 @@ private fun CommunityDetail(engine: ThermalEngine, id: Int, rev: Int, onBack: ()
                     val (e, w, dt) = engine.arrearsCounts(d, s)
                     TRow("物业上缴率", "${(s.payRatio * 100).roundToInt()}%")
                     TRow("核定送热系数", String.format("%.2f", k) + "（0.8×上缴率 + 0.2×面积核验 ${(s.areaVerify * 100).roundToInt()}%）")
-                    TRow("管理返还", "上缴热费 × ${(s.rebateRate * 100).roundToInt()}%（协商 3–10%）")
+                    TRow("管理返还", "上缴热费 × ${(s.rebateRate * 100).roundToInt()}%（协商范围 3%–10%）")
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
+                        ActionButton("返还 -1%", Modifier.weight(1f), enabled = s.rebateRate > 0.0301) { opsMsg = engine.adjustRebate(id, -0.01) }
+                        ActionButton("返还 +1%", Modifier.weight(1f), enabled = s.rebateRate < 0.0999) { opsMsg = engine.adjustRebate(id, 0.01) }
+                    }
                     TRow("水电承担", "物业承担 · ${transferLabel(s.water, s.elec)}")
                     TRow("欠费户构成", "电梯 $e 户 · 步梯 $w 户 · 独栋 $dt 户")
                     TRow("按欠费户督察费", "电梯 $e×0.30 + 步梯 $w×0.50 + 独栋 $dt×0.80 = ${String.format("%.2f", inspectionArrearsFee(e, w, dt))} 元/轮（最高 0.8 元/户·次）")
                     TRow("年度应收热费", fmtMoney(engine.communityReceivable(d, s)))
                     Spacer(Modifier.height(5.dp))
-                    ActionButton("协商接管（${fmtMoney(engine.takeoverFee(d))}）", Modifier.fillMaxWidth()) { msg = engine.takeoverCommunity(id) }
+                    ActionButton("协商接管（${fmtMoney(engine.takeoverFee(d))}）", Modifier.fillMaxWidth()) { opsMsg = engine.takeoverCommunity(id) }
                 } else {
                     TRow("热费收缴率", "${(s.collectionRate * 100).roundToInt()}%")
-                    TRow("水价", "${String.format("%.2f", engine.currentWaterPrice(s))} 元/m³ · ${if (s.water == 2) "已过户（菏泽居民价 3.90）" else "未过户（与物业协商）"}")
-                    TRow("电价", "${String.format("%.3f", engine.currentElecPrice(s))} 元/kWh · ${if (s.elec == 2) (if (s.hvUpgraded) "已过户·1kV+ 合表" else "已过户·居民合表") else "未过户（与物业协商）"}")
+                    TRow("水价", "${String.format("%.2f", engine.currentWaterPrice(s))} 元/m³ · " + when (s.water) {
+                        2 -> "已过户（菏泽居民价 3.90）"
+                        1 -> "未过户（可办理过户）"
+                        else -> "未过户（需先与物业协商）"
+                    })
+                    TRow("电价", "${String.format("%.3f", engine.currentElecPrice(s))} 元/kWh · " + when (s.elec) {
+                        2 -> if (s.hvUpgraded) "已过户·1kV+ 合表" else "已过户·居民合表"
+                        1 -> "未过户（可办理过户）"
+                        else -> "未过户（需先与物业协商）"
+                    })
                     TRow("水电过户状态", transferLabel(s.water, s.elec))
                     if (s.waterPendingHour > 0) TRow("水过户办理中", "剩余 ${ceil((s.waterPendingHour - engine.state.gameHour) / 24.0).toInt().coerceAtLeast(0)} 天")
                     if (s.elecPendingHour > 0) TRow("电过户办理中", "剩余 ${ceil((s.elecPendingHour - engine.state.gameHour) / 24.0).toInt().coerceAtLeast(0)} 天")
                     TRow("年度应收热费", fmtMoney(engine.communityReceivable(d, s)))
                     Spacer(Modifier.height(5.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                        ActionButton("办理水过户\n${fmtMoney(engine.waterTransferCost(d))}", Modifier.weight(1f), enabled = s.water == 1 && s.waterPendingHour <= 0) { msg = engine.startWaterTransfer(id) }
-                        ActionButton("办理电过户\n${fmtMoney(engine.elecTransferCost(d))}", Modifier.weight(1f), enabled = s.elec == 1 && s.elecPendingHour <= 0) { msg = engine.startElecTransfer(id) }
+                        val waterText = when {
+                            s.water == 2 -> "水已过户"
+                            s.waterPendingHour > 0 -> "水过户办理中"
+                            s.water == 0 -> "协商水过户资格\n${fmtMoney(engine.negotiateWaterCost(d))}"
+                            else -> "办理水过户\n${fmtMoney(engine.waterTransferCost(d))}"
+                        }
+                        ActionButton(waterText, Modifier.weight(1f), enabled = s.water < 2 && s.waterPendingHour <= 0) {
+                            opsMsg = if (s.water == 0) engine.negotiateWaterEligibility(id) else engine.startWaterTransfer(id)
+                        }
+                        val elecText = when {
+                            s.elec == 2 -> "电已过户"
+                            s.elecPendingHour > 0 -> "电过户办理中"
+                            s.elec == 0 -> "协商电过户资格\n${fmtMoney(engine.negotiateElecCost(d))}"
+                            else -> "办理电过户\n${fmtMoney(engine.elecTransferCost(d))}"
+                        }
+                        ActionButton(elecText, Modifier.weight(1f), enabled = s.elec < 2 && s.elecPendingHour <= 0) {
+                            opsMsg = if (s.elec == 0) engine.negotiateElecEligibility(id) else engine.startElecTransfer(id)
+                        }
                     }
                     Spacer(Modifier.height(5.dp))
-                    ActionButton("变压器增容至 1kV 以上（20 万，电价 0.5010 元/kWh）", Modifier.fillMaxWidth(), enabled = s.elec == 2 && !s.hvUpgraded) { msg = engine.upgradeVoltage(id) }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                        ActionButton("水价协商 -0.10", Modifier.weight(1f), enabled = s.water < 2 && s.waterPrice > 3.2 + 1e-6) { opsMsg = engine.bargainWaterPrice(id) }
+                        ActionButton("电价协商 -0.02", Modifier.weight(1f), enabled = s.elec < 2 && s.elecPrice > 0.60 + 1e-6) { opsMsg = engine.bargainElecPrice(id) }
+                    }
+                    Spacer(Modifier.height(5.dp))
+                    ActionButton("变压器增容至 1kV 以上（20 万，电价 0.5010 元/kWh）", Modifier.fillMaxWidth(), enabled = s.elec == 2 && !s.hvUpgraded) { opsMsg = engine.upgradeVoltage(id) }
                 }
-                if (msg.isNotEmpty()) Text(msg, fontSize = 11.sp, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = 5.dp))
+                if (opsMsg.isNotEmpty()) Text(opsMsg, fontSize = 11.sp, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = 5.dp))
             }
             Spacer(Modifier.height(7.dp))
             TCard("督察计划") {
@@ -492,20 +533,24 @@ private fun CommunityDetail(engine: ThermalEngine, id: Int, rev: Int, onBack: ()
                 TRow("督察来源", engine.inspectSourceLabel(s.inspectSource) + "（点击切换）")
                 TRow("督察频次", engine.inspectFreqLabel(s.inspectFreq) + "（点击切换）")
                 TRow("外包方案", plan?.let { "${it.vendor}·${it.planName}" } ?: "未签督察外包，外包督察时自动转为自建督察")
-                val nextTxt = if (s.inspectSource == 2 || s.inspectFreq == 0) "未启用" else {
-                    val left = ceil((s.nextInspectHour - engine.state.gameHour) / 24.0).toInt()
-                    if (left <= 0) "已到期，下次供暖小时自动执行" else "约 $left 天后"
+                val nextTxt = when {
+                    s.inspectSource == 2 || s.inspectFreq == 0 -> "未启用"
+                    !engine.date.isHeatingSeason -> "非供暖季不自动督察（进入供暖季后按计划执行）"
+                    else -> {
+                        val left = ceil((s.nextInspectHour - engine.state.gameHour) / 24.0).toInt()
+                        if (left <= 0) "已到期，下次供暖小时自动执行" else "约 $left 天后"
+                    }
                 }
                 TRow("下次督察", nextTxt)
                 TRow("效果", "上缴/收缴率提升、面积核验提升；物业友好度可能下降")
                 Spacer(Modifier.height(5.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                    ActionButton("来源：${engine.inspectSourceLabel(s.inspectSource)}", Modifier.weight(1f)) { msg = engine.cycleInspectSource(id) }
-                    ActionButton("频次：${engine.inspectFreqLabel(s.inspectFreq)}", Modifier.weight(1f)) { msg = engine.cycleInspectFreq(id) }
+                    ActionButton("来源：${engine.inspectSourceLabel(s.inspectSource)}", Modifier.weight(1f)) { inspectMsg = engine.cycleInspectSource(id) }
+                    ActionButton("频次：${engine.inspectFreqLabel(s.inspectFreq)}", Modifier.weight(1f)) { inspectMsg = engine.cycleInspectFreq(id) }
                 }
                 Spacer(Modifier.height(5.dp))
-                ActionButton("立即督察", Modifier.fillMaxWidth(), enabled = s.inspectSource != 2) { msg = engine.inspectCommunity(id, manual = true) }
-                if (msg.isNotEmpty()) Text(msg, fontSize = 11.sp, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = 5.dp))
+                ActionButton("立即督察", Modifier.fillMaxWidth(), enabled = s.inspectSource != 2) { inspectMsg = engine.inspectCommunity(id, manual = true) }
+                if (inspectMsg.isNotEmpty()) Text(inspectMsg, fontSize = 11.sp, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = 5.dp))
             }
             Spacer(Modifier.height(7.dp))
             TCard("运行指标") {
@@ -942,7 +987,7 @@ private fun ReportTab(engine: ThermalEngine, rev: Int, onReset: () -> Unit) {
         }
         Spacer(Modifier.height(7.dp))
         TCard("存档") {
-            TRow("存档槽位", "按授权 Key 姓名隔离（${GameSave.slotOf("").take(4)}…）")
+            TRow("存档槽位", "按授权 Key 姓名隔离：${ThermalGame.slotSummary()}")
             TRow("时间规则", "5 实际秒 = 1 游戏小时；离线封顶 24 小时")
             Spacer(Modifier.height(4.dp))
             ActionButton("清空本游戏存档", Modifier.fillMaxWidth()) { confirmReset = true }

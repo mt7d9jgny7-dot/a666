@@ -194,6 +194,13 @@ object ThermalGame {
     @Volatile private var shared: ThermalEngine? = null
     private var appCtx: Context? = null
     private var slot: String = "default"
+    private var slotName: String = "无名氏"
+
+    /** 当前存档槽位对应的授权 Key 名称（无 Key 为「无名氏」） */
+    fun slotLabel(): String = slotName
+
+    /** 当前存档槽位摘要，用于存档页展示 */
+    fun slotSummary(): String = "${slotName}（${slot.take(8)}…）"
 
     fun get(ctx: Context): ThermalEngine {
         shared?.let { return it }
@@ -204,6 +211,7 @@ object ThermalGame {
             val lic = LicenseStore.state.value
             val name = if (!lic.hasKey) "无名氏" else lic.name.trim().ifBlank { "无名氏" }
             slot = GameSave.slotOf(name)
+            slotName = name
             val loaded = ThermalSaveCodec.loadState(app, slot)
             val isNew = loaded.logs.isEmpty() && loaded.communityStates.isEmpty()
             val catalog = ThermalCatalog.generate(loaded.cityCount)
