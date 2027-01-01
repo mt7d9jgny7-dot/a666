@@ -732,10 +732,14 @@ private fun SourceTab(engine: ThermalEngine, rev: Int) {
     if (rev < 0) return
     var selected by remember { mutableStateOf<Int?>(null) }
     var showBuild by remember { mutableStateOf(false) }
+    var showOffers by remember { mutableStateOf(false) }
     var msg by remember { mutableStateOf("") }
     if (showBuild) {
         BuildScreen(engine, rev) { showBuild = false }
         return
+    }
+    if (showOffers) {
+        AcquireOffersDialog(engine, rev, onDismiss = { showOffers = false })
     }
     val sel = selected
     if (sel != null) {
@@ -755,7 +759,7 @@ private fun SourceTab(engine: ThermalEngine, rev: Int) {
             Spacer(Modifier.height(5.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
                 ActionButton("自建热源（全部类型）", Modifier.weight(1f)) { showBuild = true }
-                ActionButton("收购标的 ${st.acquireOffers.size}", Modifier.weight(1f)) { msg = "收购标的见下方列表" }
+                ActionButton("收购标的 ${st.acquireOffers.size}", Modifier.weight(1f)) { showOffers = true }
             }
         }
         Spacer(Modifier.height(7.dp))
@@ -819,6 +823,47 @@ private fun SourceTab(engine: ThermalEngine, rev: Int) {
 
 private fun catalogCityName(engine: ThermalEngine, cityIndex: Int): String =
     engine.catalog.cities.firstOrNull { it.index == cityIndex }?.name ?: "H市"
+
+@Composable
+private fun AcquireOffersDialog(engine: ThermalEngine, rev: Int, onDismiss: () -> Unit) {
+    if (rev < 0) return
+    var msg by remember { mutableStateOf("") }
+    val offers = engine.state.acquireOffers
+    Dialog(onDismissRequest = { onDismiss() }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Card(shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth().padding(12.dp)) {
+            Column(Modifier.padding(12.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("收购标的（${offers.size}）", fontSize = 14.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                    ActionButton("关闭") { onDismiss() }
+                }
+                Spacer(Modifier.height(4.dp))
+                Text("每年 1 月发布当年收购标的，当年有效；收购款一次性从现金（含可用授信）扣除，成交后成为自有热源并按单位成本计燃料支出。", fontSize = 10.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(Modifier.height(6.dp))
+                Column(Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState())) {
+                    if (offers.isEmpty()) {
+                        Text("当前没有可收购的标的，请等待次年 1 月发布。", fontSize = 11.5.sp, color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(vertical = 6.dp))
+                    }
+                    for (o in offers) {
+                        Card(shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp)) {
+                            Column(Modifier.padding(9.dp)) {
+                                Text(o.sourceName, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                                Spacer(Modifier.height(2.dp))
+                                Text("${o.type.label} · ${o.capacityMW.roundToInt()}MW · 成本 ${o.unitCost} 元/GJ · ${o.year}年标的", fontSize = 10.5.sp, color = MaterialTheme.colorScheme.outline)
+                                Text("作价 ${fmtMoney(o.price)}", fontSize = 11.sp, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = 3.dp))
+                                Spacer(Modifier.height(5.dp))
+                                ActionButton("收购 ${fmtMoney(o.price)}", Modifier.fillMaxWidth()) { msg = engine.buyOffer(o.id) }
+                            }
+                        }
+                    }
+                }
+                if (msg.isNotEmpty()) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(msg, fontSize = 11.sp, color = MaterialTheme.colorScheme.primary)
+                }
+            }
+        }
+    }
+}
 
 @Composable
 private fun SourceDetail(engine: ThermalEngine, sourceId: Int, rev: Int, onBack: () -> Unit) {
