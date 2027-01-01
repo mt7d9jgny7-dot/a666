@@ -234,10 +234,10 @@ class ThermalEngineTest {
         val peak = (14..34).sumOf { PAYMENT_DAILY_WEIGHTS[it] }
         val dec = (35..60).sumOf { PAYMENT_DAILY_WEIGHTS[it] }
         val jan = (61..91).sumOf { PAYMENT_DAILY_WEIGHTS[it] }
-        assertTrue("供暖前半月约 24%：$pre", pre in 0.23..0.26)
-        assertTrue("供暖初期三周约 50%：$peak", peak in 0.49..0.52)
-        assertTrue("12 月减缓约 14%：$dec", dec in 0.13..0.16)
-        assertTrue("1 月零星约 11%：$jan", jan in 0.10..0.12)
+        assertTrue("供暖前半月 34.0%：$pre", pre in 0.339..0.341)
+        assertTrue("供暖初期三周 60.0%：$peak", peak in 0.599..0.601)
+        assertTrue("12 月减缓 4.8%：$dec", dec in 0.047..0.049)
+        assertTrue("1 月零星 1.2%：$jan", jan in 0.011..0.013)
         assertEquals(0.0, paymentDailyWeight(GameDate(2026, 10, 31, 12)), 1e-12)
         assertTrue(paymentDailyWeight(GameDate(2026, 11, 1, 0)) > 0.0)
         assertTrue(paymentDailyWeight(GameDate(2026, 11, 15, 0)) > paymentDailyWeight(GameDate(2026, 11, 1, 0)))
@@ -249,6 +249,57 @@ class ThermalEngineTest {
         assertTrue(paymentStageLabel(GameDate(2026, 11, 20, 0)).contains("集中缴费"))
         assertTrue(paymentStageLabel(GameDate(2026, 12, 20, 0)).contains("减缓"))
         assertTrue(paymentStageLabel(GameDate(2027, 1, 20, 0)).contains("零星"))
+    }
+
+    @Test
+    fun paymentDailyRandomnessPreservesStageShares() {
+        fun dateAt(i: Int): GameDate = when {
+            i < 30 -> GameDate(2026, 11, i + 1, 12)
+            i < 61 -> GameDate(2026, 12, i - 29, 12)
+            else -> GameDate(2027, 1, i - 60, 12)
+        }
+        val actual = (0..91).map { paymentDailyWeight(dateAt(it)) }
+        assertEquals(1.0, actual.sum(), 1e-9)
+        assertEquals(0.340, actual.subList(0, 14).sum(), 1e-9)
+        assertEquals(0.600, actual.subList(14, 35).sum(), 1e-9)
+        assertEquals(0.048, actual.subList(35, 61).sum(), 1e-9)
+        assertEquals(0.012, actual.subList(61, 92).sum(), 1e-9)
+        // 同一日期重复计算结果一致，但不再等于固定斜率/平台
+        assertEquals(actual[20], paymentDailyWeight(dateAt(20)), 0.0)
+        var changed = 0
+        for (i in 0..91) if (kotlin.math.abs(actual[i] - PAYMENT_DAILY_WEIGHTS[i]) > 1e-7) changed++
+        assertTrue("绝大多数日期应有随机起伏：$changed", changed > 80)
+        val peak = actual.subList(14, 35)
+        assertTrue("集中期每日也应有波动", peak.maxOrNull()!! > peak.minOrNull()!! * 1.08)
+        val pre = actual.subList(0, 14)
+        assertTrue("预收期随机起伏后总趋势仍向上", pre.last() > pre.first() * 2.0)
+        // 不同供暖季的随机序列不同
+        assertTrue(paymentDailyWeight(GameDate(2027, 11, 5, 12)) != paymentDailyWeight(GameDate(2026, 11, 5, 12)))
+    }
+
+    @Test
+    fun paymentHourlySharesFollowDayEveningNightAndVary() {
+        val dates = listOf(
+            GameDate(2026, 11, 1, 0),
+            GameDate(2026, 11, 15, 0),
+            GameDate(2026, 12, 20, 0),
+            GameDate(2027, 1, 15, 0)
+        )
+        for (d in dates) {
+            val shares = (0..23).map { paymentHourlyFraction(d, it) }
+            assertEquals(1.0, shares.sum(), 1e-9)
+            assertEquals("白天 6–18 点应占 88%", 0.88, shares.subList(6, 18).sum(), 1e-9)
+            assertEquals("上半夜 18–24 点应占 11%", 0.11, shares.subList(18, 24).sum(), 1e-9)
+            assertEquals("后半夜 0–6 点应占 1%", 0.01, shares.subList(0, 6).sum(), 1e-9)
+            assertTrue("白天各小时应有随机差异", shares.subList(6, 18).maxOrNull()!! > shares.subList(6, 18).minOrNull()!! * 1.15)
+            assertTrue("上半夜各小时应有随机差异", shares.subList(18, 24).maxOrNull()!! > shares.subList(18, 24).minOrNull()!! * 1.15)
+            assertTrue("后半夜各小时应有随机差异", shares.subList(0, 6).maxOrNull()!! > shares.subList(0, 6).minOrNull()!! * 1.15)
+        }
+        val a = (0..23).map { paymentHourlyFraction(dates[0], it) }
+        val b = (0..23).map { paymentHourlyFraction(dates[1], it) }
+        assertTrue("不同日期的每小时分布不应完全相同", a.indices.any { kotlin.math.abs(a[it] - b[it]) > 1e-7 })
+        assertEquals(0.0, paymentHourlyFraction(GameDate(2026, 10, 31, 12), 12), 1e-12)
+        assertEquals(0.0, paymentHourlyFraction(GameDate(2027, 2, 1, 12), 12), 1e-12)
     }
 
     @Test

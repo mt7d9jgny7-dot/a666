@@ -81,10 +81,12 @@ fun dateOf(gameHour: Long): GameDate {
 
 /**
  * 热费缴纳节奏：11/1–1/31 共 92 天，权重合计 1。
- * 11/1–11/14 供暖前半月集中预收（约 24.5%，逐日抬升）；
- * 11/15–12/5 供暖开始后前三周集中缴费（约 50.5%）；
- * 12/6–12/31 明显减缓（约 14.2%）；
- * 1/1–1/31 零星缴费至截止（约 10.8%）。
+ * 11/1–11/14 供暖前半月集中预收（34.0%，逐日抬升）；
+ * 11/15–12/5 供暖开始后前三周集中缴费（60.0%）；
+ * 12/6–12/31 明显减缓（4.8%，逐日回落）；
+ * 1/1–1/31 零星缴费至截止（1.2%，逐日回落）。
+ * 注：1 月由约 10.8% 下调至 1.2%、12 月由 14.2% 下调至 4.8%，两次让出的份额均平均加到
+ * 预收期与集中缴费期（两阶段各累计 +9.5%）。
  */
 const val PAYMENT_WINDOW_DAYS = 92
 val PAYMENT_DAILY_WEIGHTS: DoubleArray = run {
@@ -93,8 +95,16 @@ val PAYMENT_DAILY_WEIGHTS: DoubleArray = run {
     for (i in 14..34) raw[i] = 2.2
     for (i in 35..60) raw[i] = 0.85 - 0.70 * (i - 35) / 25.0
     for (i in 61..91) raw[i] = 0.42 - 0.18 * (i - 61) / 30.0
-    val sum = raw.sum()
-    for (i in raw.indices) raw[i] = raw[i] / sum
+    val segments = arrayOf(
+        (0..13) to 0.340,
+        (14..34) to 0.600,
+        (35..60) to 0.048,
+        (61..91) to 0.012
+    )
+    for ((range, target) in segments) {
+        val sum = range.sumOf { raw[it] }
+        for (i in range) raw[i] = raw[i] / sum * target
+    }
     raw
 }
 fun paymentDayIndex(date: GameDate): Int = when (date.month) {
@@ -103,10 +113,74 @@ fun paymentDayIndex(date: GameDate): Int = when (date.month) {
     1 -> 61 + date.day - 1
     else -> -1
 }.let { if (it in 0 until PAYMENT_WINDOW_DAYS) it else -1 }
+
+/** 每天收费的随机起伏幅度：±15%，按缴费阶段归一化，保证四阶段总占比不变 */
+private const val PAYMENT_DAILY_JITTER = 0.15
+/** 每小时随机起伏幅度：±30%，按 白天/上半夜/后半夜 三组分别归一化，保证 88%/11%/1% 不变 */
+private const val PAYMENT_HOURLY_JITTER = 0.30
+const val PAYMENT_DAY_HOURS_SHARE = 0.88
+const val PAYMENT_EVENING_HOURS_SHARE = 0.11
+const val PAYMENT_NIGHT_HOURS_SHARE = 0.01
+
+/** 用供暖季年份+日期索引+场景盐生成确定性伪随机数，同一存档重算结果一致 */
+private fun paymentRandom01(seasonYear: Int, dayIndex: Int, salt: Int): Double {
+    val seed = seasonYear.toLong() * 1_000_003L + dayIndex.toLong() * 97_409L + salt.toLong() * 7_919L
+    return java.util.Random(seed).nextDouble()
+}
+
+private val paymentSeasonWeightCache = java.util.concurrent.ConcurrentHashMap<Int, DoubleArray>()
+
+/** 按供暖季生成带随机起伏、但各阶段总占比严格不变的每日缴费权重 */
+private fun paymentSeasonWeights(seasonYear: Int): DoubleArray =
+    paymentSeasonWeightCache.getOrPut(seasonYear) {
+        val out = DoubleArray(PAYMENT_WINDOW_DAYS)
+        val stages = arrayOf(0..13 to 0.340, 14..34 to 0.600, 35..60 to 0.048, 61..91 to 0.012)
+        for ((range, target) in stages) {
+            var sum = 0.0
+            for (i in range) {
+                val jitter = 1.0 - PAYMENT_DAILY_JITTER + 2.0 * PAYMENT_DAILY_JITTER * paymentRandom01(seasonYear, i, 11)
+                out[i] = PAYMENT_DAILY_WEIGHTS[i] * jitter
+                sum += out[i]
+            }
+            for (i in range) out[i] = out[i] / sum * target
+        }
+        out
+    }
+
 fun paymentDailyWeight(date: GameDate): Double {
     val i = paymentDayIndex(date)
-    return if (i >= 0) PAYMENT_DAILY_WEIGHTS[i] else 0.0
+    if (i < 0) return 0.0
+    return paymentSeasonWeights(date.heatingSeasonYear)[i]
 }
+
+/**
+ * 某天某小时占当天缴费户数的比例。
+ * 白天 6:00–17:59 合计 88%，上半夜 18:00–23:59 合计 11%，后半夜 0:00–5:59 合计 1%；
+ * 每组内各小时在 ±30% 范围内随机后归一到组占比，因此每天比例严格成立、各小时又不均匀。
+ */
+fun paymentHourlyFraction(date: GameDate, hour: Int = date.hour): Double {
+    val dayIndex = paymentDayIndex(date)
+    if (dayIndex < 0) return 0.0
+    val h = hour.coerceIn(0, 23)
+    val start: Int
+    val end: Int
+    val target: Double
+    when (h) {
+        in 6..17 -> { start = 6; end = 17; target = PAYMENT_DAY_HOURS_SHARE }
+        in 18..23 -> { start = 18; end = 23; target = PAYMENT_EVENING_HOURS_SHARE }
+        else -> { start = 0; end = 5; target = PAYMENT_NIGHT_HOURS_SHARE }
+    }
+    val seasonYear = date.heatingSeasonYear
+    var sum = 0.0
+    var raw = 0.0
+    for (x in start..end) {
+        val r = 1.0 - PAYMENT_HOURLY_JITTER + 2.0 * PAYMENT_HOURLY_JITTER * paymentRandom01(seasonYear, dayIndex, 1000 + x)
+        if (x == h) raw = r
+        sum += r
+    }
+    return raw / sum * target
+}
+
 fun paymentCumulativeProgress(date: GameDate): Double {
     val i = paymentDayIndex(date)
     if (i < 0) return 0.0

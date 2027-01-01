@@ -909,7 +909,7 @@ class ThermalEngine(
             state.seasonOutsource = 0.0; state.seasonRepair = 0.0; state.seasonDepreciation = 0.0; state.seasonTax = 0.0
             state.seasonInterest = 0.0; state.seasonOther = 0.0
             for (s in state.communityStates.values) s.collectedThisSeason = 0.0
-            log("新供暖季缴费期开始（11/1–1/31）：供暖前半月集中预收，供暖开始后三周集中缴费，12 月起减缓、1 月零星缴纳。")
+            log("新供暖季缴费期开始（11/1–1/31）：供暖前半月集中预收，供暖开始后三周集中缴费，12 月起减缓、1 月零星缴纳；每日与每小时均有随机波动，白天占 88%、上半夜 11%、后半夜 1%。")
         }
         // 供暖季开始 11/15
         if (d.month == 11 && d.day == 15) {
@@ -973,13 +973,16 @@ class ThermalEngine(
     }
 
     /**
-     * 热费按时点缴纳：11/1–1/31 按 [PAYMENT_DAILY_WEIGHTS] 节奏逐时确认收入。
-     * 供暖前半月集中预收，供暖初期三周集中缴费，12 月减缓、1 月零星缴纳至截止；
+     * 热费按时点缴纳：11/1–1/31 按 [PAYMENT_DAILY_WEIGHTS] 节奏确认收入。
+     * 每日户数带 ±15% 随机起伏（阶段内归一，四阶段占比 34%/60%/4.8%/1.2% 不变）；
+     * 每天内按 白天 88% / 上半夜 11% / 后半夜 1% 分布，各小时 ±30% 随机（组内归一）。
      * 非供暖日不扣供热达标系数，供暖季内按可供/需热比例折算；每季累计不超过应收×实际回款比例。
      */
     private fun simulatePaymentCollection(d: GameDate, temp: Double) {
         val w = paymentDailyWeight(d)
         if (w <= 0.0) return
+        val hourFraction = paymentHourlyFraction(d, d.hour)
+        if (hourFraction <= 0.0) return
         val suppliedFraction = if (d.isHeatingSeason) {
             val need = peakDemandMW(weatherFactor(temp))
             val capMW = totalCapacityMW()
@@ -993,7 +996,7 @@ class ThermalEngine(
             val cap = annual * rate
             val remain = cap - s.collectedThisSeason
             if (remain <= 0.0) continue
-            val due = annual * rate * w / 24.0 * suppliedFraction
+            val due = annual * rate * w * hourFraction * suppliedFraction
             val paid = min(due, remain).coerceAtLeast(0.0)
             if (paid > 0.0) {
                 s.collectedThisSeason += paid
