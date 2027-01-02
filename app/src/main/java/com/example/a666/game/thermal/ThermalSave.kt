@@ -35,7 +35,7 @@ object ThermalSaveCodec {
         put("gh", s.gameHour); put("prm", s.pendingRealMs); put("lr", s.lastRealMs); put("spd", s.speed)
         put("cash", s.cash); put("debt", s.debt); put("credit", s.creditLimit)
         put("rep", s.reputation); put("ws", s.welfareStage); put("hp", s.housingPct); put("ap", s.annuityPct)
-        put("cc", s.cityCount); put("fi", s.fuelIndex); put("fsi", s.fuelSpotIndex); put("hrv", s.heatingRateVersion)
+        put("cc", s.cityCount); put("fi", s.fuelIndex); put("fsi", s.fuelSpotIndex); put("hrv", s.heatingRateVersion); put("rtm", s.roomTempMin)
         put("csuh", s.coldSnapUntilHour); put("csd", s.coldSnapDrop); put("cpuh", s.coldPrepUntilHour)
         put("lek", s.lastEventKey); put("lso", s.lastSeasonSummaryYear); put("lyo", s.lastYearOffers)
         put("no", s.nextOwnedId); put("nof", s.nextOfferId)
@@ -63,6 +63,8 @@ object ThermalSaveCodec {
                 put("is", c.inspectSource); put("ifq", c.inspectFreq); put("ni", c.nextInspectHour)
                 put("wpnd", c.waterPendingHour); put("epnd", c.elecPendingHour); put("hv", c.hvUpgraded)
                 put("sat", c.satisfied); put("cmp", c.complaints); put("col", c.collectedThisSeason)
+                put("heff", c.heatingEffectOffset); put("sts", c.seasonTempSum); put("shh", c.seasonHeatHours)
+                put("lsat", c.lastSeasonAvgTemp); put("lsrd", c.lastSeasonRateDelta)
             })
         })
         put("src", JSONObject().apply {
@@ -112,6 +114,7 @@ object ThermalSaveCodec {
         s.reputation = o.optDouble("rep", 62.0); s.welfareStage = o.optInt("ws", 0); s.housingPct = o.optDouble("hp", 6.0); s.annuityPct = o.optDouble("ap", 2.0)
         s.cityCount = o.optInt("cc", 1).coerceIn(1, 4); s.fuelIndex = o.optDouble("fi", 1.0); s.fuelSpotIndex = o.optDouble("fsi", 1.0)
         s.heatingRateVersion = o.optInt("hrv", 0)
+        s.roomTempMin = clampRoomTempMin(o.optDouble("rtm", ROOM_TEMP_MIN_DEFAULT))
         s.coldSnapUntilHour = o.optLong("csuh", 0L); s.coldSnapDrop = o.optDouble("csd", 0.0); s.coldPrepUntilHour = o.optLong("cpuh", 0L)
         s.lastEventKey = o.optString("lek", ""); s.lastSeasonSummaryYear = o.optInt("lso", 0); s.lastYearOffers = o.optInt("lyo", 0)
         s.nextOwnedId = o.optInt("no", 1); s.nextOfferId = o.optInt("nof", 1)
@@ -142,7 +145,12 @@ object ThermalSaveCodec {
                     inspectSource = x.optInt("is", 1), inspectFreq = x.optInt("ifq", 1), nextInspectHour = x.optLong("ni", -1L),
                     waterPendingHour = x.optLong("wpnd", -1L), elecPendingHour = x.optLong("epnd", -1L), hvUpgraded = x.optBoolean("hv", false),
                     satisfied = x.optDouble("sat", 90.0), complaints = x.optInt("cmp", 0),
-                    collectedThisSeason = x.optDouble("col", 0.0)
+                    collectedThisSeason = x.optDouble("col", 0.0),
+                    heatingEffectOffset = x.optDouble("heff", 0.0),
+                    seasonTempSum = x.optDouble("sts", 0.0),
+                    seasonHeatHours = x.optInt("shh", 0),
+                    lastSeasonAvgTemp = x.optDouble("lsat", 0.0),
+                    lastSeasonRateDelta = x.optDouble("lsrd", 0.0)
                 )
             }
         }

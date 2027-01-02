@@ -271,6 +271,34 @@ const val WATER_PRICE_RESIDENT = 3.90
 const val ELEC_PRICE_RESIDENT = 0.5550
 const val ELEC_PRICE_RESIDENT_HV = 0.5010
 
+// ─── 供暖调控与用暖率年度反馈 ─────────────────────────────────
+/** 室温下限默认 18℃；可调范围 12.0–28.0℃，步进 0.1℃ */
+const val ROOM_TEMP_MIN_DEFAULT = 18.0
+const val ROOM_TEMP_MIN_LOW = 12.0
+const val ROOM_TEMP_MIN_HIGH = 28.0
+const val ROOM_TEMP_MIN_STEP = 0.1
+/** 室温下限相对 18℃ 每 ±1℃，热负荷系数 ±4% */
+const val ROOM_TEMP_HEAT_LOAD_PER_DEG = 0.04
+/** 满供时实际室温比室温下限高 1℃ */
+const val ROOM_TEMP_FULL_SUPPLY_MARGIN = 1.0
+/** 有效供热比例每缺 100%，实际室温下降 8℃ */
+const val ROOM_TEMP_SUPPLY_DROP_C = 8.0
+/** 舒适度基准：19℃ 对应 95 分，每 ±1℃ 约 ±4 分 */
+const val ROOM_TEMP_COMFORT_REF = 19.0
+const val ROOM_TEMP_COMFORT_BASE = 95.0
+const val ROOM_TEMP_COMFORT_PER_DEG = 4.0
+/** 年度用暖率调整：季均温相对 19℃ 每 ±1℃ 调整 ±1 个百分点，每年最多 ±3 个百分点 */
+const val HEATING_RATE_NEUTRAL_TEMP = 19.0
+const val HEATING_RATE_MAX_DELTA_PP = 3.0
+/** 累计供暖不足 30 天（720 小时）不参与年度用暖率调整 */
+const val HEATING_RATE_EVAL_MIN_HOURS = 30 * 24
+
+fun clampRoomTempMin(v: Double): Double =
+    (v.coerceIn(ROOM_TEMP_MIN_LOW, ROOM_TEMP_MIN_HIGH) * 10.0).roundToInt() / 10.0
+
+fun roomTempHeatFactor(tempMin: Double): Double =
+    1.0 + (tempMin - 18.0) * ROOM_TEMP_HEAT_LOAD_PER_DEG
+
 const val INSPECT_PRICE_ELEVATOR = 0.30
 const val INSPECT_PRICE_WALKUP = 0.50
 const val INSPECT_PRICE_DETACHED = 0.80

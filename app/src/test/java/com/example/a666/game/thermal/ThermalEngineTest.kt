@@ -54,11 +54,180 @@ class ThermalEngineTest {
         val e = ThermalEngine(c, st)
         val expected = (target.heatingRate + (80.0 - 60.0) * 0.001).coerceIn(0.05, 1.0)
         assertEquals(expected, e.state.communityStates[target.id]!!.heatingRate, 1e-9)
-        assertEquals(1, e.state.heatingRateVersion)
+        assertEquals(2, e.state.heatingRateVersion)
+        assertEquals(0.0, e.state.communityStates[target.id]!!.heatingEffectOffset, 1e-9)
         // 迁移只执行一次：之后存档中的用暖率被保留，不会因重启反复重算
         e.state.communityStates[target.id]!!.heatingRate = 0.777
         val e2 = ThermalEngine(c, e.state)
         assertEquals(0.777, e2.state.communityStates[target.id]!!.heatingRate, 1e-9)
+    }
+
+    @Test
+    fun v1SavePreservesHeatingRateAsCumulativeOffset() {
+        val c = ThermalCatalog.generate(1)
+        val target = c.communities[10]
+        val st = ThermalSaveState()
+        st.reputation = 62.0
+        st.heatingRateVersion = 1
+        st.communityStates[target.id] = CommunityState(heatingRate = 0.333)
+        val e = ThermalEngine(c, st)
+        val s = e.state.communityStates[target.id]!!
+        assertEquals(0.333, s.heatingRate, 1e-9)
+        val expectedOffset = (0.333 - (target.heatingRate + (62.0 - 60.0) * 0.001)).coerceIn(-0.95, 0.95)
+        assertEquals(expectedOffset, s.heatingEffectOffset, 1e-9)
+        assertEquals(2, e.state.heatingRateVersion)
+        // v2 存档再次加载不重复迁移
+        val e2 = ThermalEngine(c, e.state)
+        assertEquals(expectedOffset, e2.state.communityStates[target.id]!!.heatingEffectOffset, 1e-9)
+        assertEquals(0.333, e2.state.communityStates[target.id]!!.heatingRate, 1e-9)
+    }
+
+    @Test
+    fun roomTempMinBoundsRoundingAndHeatFactor() {
+        val e = ThermalEngine(ThermalCatalog.generate(1), ThermalSaveState())
+        assertEquals(18.0, e.state.roomTempMin, 1e-9)
+        assertEquals(1.0, e.roomTempHeatFactor(), 1e-9)
+        val msg = e.setRoomTempMin(21.34)
+        assertEquals(21.3, e.state.roomTempMin, 1e-9)
+        assertTrue(msg.contains("21.3"))
+        assertEquals(1.0 + (21.3 - 18.0) * 0.04, e.roomTempHeatFactor(), 1e-9)
+
+        e.setRoomTempMin(12.0)
+        assertEquals(12.0, e.state.roomTempMin, 1e-9)
+        assertEquals(0.76, e.roomTempHeatFactor(), 1e-9)
+        e.setRoomTempMin(28.0)
+        assertEquals(28.0, e.state.roomTempMin, 1e-9)
+        assertEquals(1.40, e.roomTempHeatFactor(), 1e-9)
+
+        val lowMsg = e.setRoomTempMin(5.0)
+        assertEquals(12.0, e.state.roomTempMin, 1e-9)
+        assertTrue(lowMsg.contains("下限"))
+        val highMsg = e.setRoomTempMin(35.0)
+        assertEquals(28.0, e.state.roomTempMin, 1e-9)
+        assertTrue(highMsg.contains("上限"))
+    }
+
+    @Test
+    fun heatDemandScalesWithRoomTempMin() {
+        val e = ThermalEngine(ThermalCatalog.generate(1), ThermalSaveState())
+        e.initNewGame()
+        val base = e.peakDemandMW(1.0)
+        e.setRoomTempMin(20.0)
+        assertEquals(base * 1.08, e.peakDemandMW(1.0), 1e-6)
+        e.setRoomTempMin(12.0)
+        assertEquals(base * 0.76, e.peakDemandMW(1.0), 1e-6)
+    }
+
+    @Test
+    fun actualRoomTempUsesSupplyAndTakeoverState() {
+        val e = ThermalEngine(ThermalCatalog.generate(1), ThermalSaveState())
+        e.initNewGame()
+        val takenId = e.state.communityStates.entries.first { !it.value.isUntaken }.key
+        val takenDef = e.catalog.community(takenId)
+        val taken = e.state.communityStates[takenId]!!
+        assertTrue(e.totalCapacityMW() >= e.peakDemandMW())
+        assertEquals(19.0, e.communityRoomTemp(takenDef, taken), 1e-6)
+        e.setRoomTempMin(21.0)
+        assertTrue(e.totalCapacityMW() >= e.peakDemandMW())
+        assertEquals(22.0, e.communityRoomTemp(takenDef, taken), 1e-6)
+
+        // 未接管小区在满供时还受核定送热系数 k 影响：k=0.5 → 室温下降 4℃
+        val untakenId = e.state.communityStates.entries.first { it.value.isUntaken }.key
+        val untakenDef = e.catalog.community(untakenId)
+        val untaken = e.state.communityStates[untakenId]!!
+        untaken.payRatio = 0.5; untaken.areaVerify = 0.5
+        assertEquals(0.5, e.planHeatFactor(untaken), 1e-9)
+        assertEquals(18.0, e.communityRoomTemp(untakenDef, untaken), 1e-6)
+
+        // 热源能力为 0 时，已接管小区有效供热 0 → 21+1-8 = 14℃
+        e.state.sourceStates.clear()
+        e.state.ownedPlants.clear()
+        assertEquals(14.0, e.communityRoomTemp(takenDef, taken), 1e-6)
+    }
+
+    @Test
+    fun satisfactionTracksActualRoomTempWithNewFormula() {
+        fun satAfterOneHeatingHour(tempMin: Double): Double {
+            val e = ThermalEngine(ThermalCatalog.generate(1), ThermalSaveState())
+            e.initNewGame()
+            e.setRoomTempMin(tempMin)
+            e.state.gameHour = (ordinalOf(2026, 11, 15) - BASE_ORDINAL_SEP1) * 24L
+            val id = e.state.communityStates.keys.first()
+            val before = e.state.communityStates[id]!!.satisfied
+            e.advanceHours(1)
+            return e.state.communityStates[id]!!.satisfied - before
+        }
+        // 16℃満供 → 实际 17℃，舒适目标 87；18℃满供 → 实际 19℃，舒适目标 95；单小时变化差 8*0.004=0.032
+        val cold = satAfterOneHeatingHour(16.0)
+        val normal = satAfterOneHeatingHour(18.0)
+        assertEquals(0.032, normal - cold, 1e-6)
+        assertTrue("降低室温下限应降低满意度", normal > cold)
+    }
+
+    @Test
+    fun annualRateAdjustmentUsesSeasonAverageTempAndThirtyDayThreshold() {
+        val e = ThermalEngine(ThermalCatalog.generate(1), ThermalSaveState())
+        e.initNewGame()
+        e.state.reputation = 60.0
+        val ids = e.state.communityStates.keys.toList()
+        val plus = e.state.communityStates[ids[0]]!!
+        val minus = e.state.communityStates[ids[1]]!!
+        val short = e.state.communityStates[ids[2]]!!
+        plus.heatingEffectOffset = 0.0; plus.seasonHeatHours = 720; plus.seasonTempSum = 720 * 21.0
+        minus.heatingEffectOffset = 0.0; minus.seasonHeatHours = 800; minus.seasonTempSum = 800 * 16.0
+        short.heatingEffectOffset = 0.0; short.seasonHeatHours = 719; short.seasonTempSum = 719 * 25.0
+        e.state.gameHour = (ordinalOf(2026, 11, 15) - BASE_ORDINAL_SEP1) * 24L
+        e.advanceHours(1)
+
+        assertEquals(0.02, plus.heatingEffectOffset, 1e-9)
+        assertEquals(0.02, plus.lastSeasonRateDelta, 1e-9)
+        assertEquals(21.0, plus.lastSeasonAvgTemp, 1e-9)
+        val plusDef = e.catalog.community(ids[0])
+        assertEquals((plusDef.heatingRate + 0.02).coerceIn(0.05, 1.0), plus.heatingRate, 1e-9)
+        assertEquals(1, plus.seasonHeatHours) // 11/15 结算清零后已开始累计新一季首个供暖小时
+
+        assertEquals(-0.03, minus.heatingEffectOffset, 1e-9)
+        assertEquals(-0.03, minus.lastSeasonRateDelta, 1e-9)
+        assertEquals(16.0, minus.lastSeasonAvgTemp, 1e-9)
+        val minusDef = e.catalog.community(ids[1])
+        assertEquals((minusDef.heatingRate - 0.03).coerceIn(0.05, 1.0), minus.heatingRate, 1e-9)
+
+        // 不足 720 小时不参与年度调整，但清零本季累计
+        assertEquals(0.0, short.heatingEffectOffset, 1e-9)
+        assertEquals(0.0, short.lastSeasonRateDelta, 1e-9)
+        assertEquals(25.0, short.lastSeasonAvgTemp, 1e-9)
+        assertEquals(1, short.seasonHeatHours)
+    }
+
+    @Test
+    fun annualRateDeltaClampsAtThreePointsAndRateClampsAtFiveToHundred() {
+        val c = ThermalCatalog.generate(1)
+        val target = c.communities[10]
+        val st = ThermalSaveState()
+        st.reputation = 60.0; st.heatingRateVersion = 2
+        st.communityStates[target.id] = CommunityState(
+            heatingRate = 0.5, heatingEffectOffset = 0.94, seasonHeatHours = 720, seasonTempSum = 720 * 25.0
+        )
+        val e = ThermalEngine(c, st)
+        assertEquals(3.0, e.rateDeltaPpForTemp(25.0), 1e-9)
+        assertEquals(-3.0, e.rateDeltaPpForTemp(15.0), 1e-9)
+        e.state.gameHour = (ordinalOf(2026, 11, 15) - BASE_ORDINAL_SEP1) * 24L
+        e.advanceHours(1)
+        val high = e.state.communityStates[target.id]!!
+        assertEquals(0.95, high.heatingEffectOffset, 1e-9)
+        assertEquals(1.0, high.heatingRate, 1e-9)
+
+        val st2 = ThermalSaveState()
+        st2.reputation = 60.0; st2.heatingRateVersion = 2
+        st2.communityStates[target.id] = CommunityState(
+            heatingRate = 0.5, heatingEffectOffset = -0.94, seasonHeatHours = 720, seasonTempSum = 720 * 15.0
+        )
+        val e2 = ThermalEngine(c, st2)
+        e2.state.gameHour = (ordinalOf(2026, 11, 15) - BASE_ORDINAL_SEP1) * 24L
+        e2.advanceHours(1)
+        val low = e2.state.communityStates[target.id]!!
+        assertEquals(-0.95, low.heatingEffectOffset, 1e-9)
+        assertEquals(0.05, low.heatingRate, 1e-9)
     }
 
     @Test

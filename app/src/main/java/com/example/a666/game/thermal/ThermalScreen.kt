@@ -24,6 +24,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -34,7 +35,9 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
@@ -52,6 +55,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -63,6 +67,7 @@ import com.example.a666.game.GameSave
 import com.example.a666.license.LicenseStore
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -724,6 +729,21 @@ private fun CommunityDetail(engine: ThermalEngine, id: Int, rev: Int, onBack: ()
             Spacer(Modifier.height(7.dp))
             TCard("运行指标") {
                 TRow("当前用暖率", "${(s.heatingRate * 100).roundToInt()}%")
+                if (engine.date.isHeatingSeason) {
+                    TRow("当前实际室温", String.format("%.1f", engine.communityRoomTemp(d, s)) + "℃")
+                } else {
+                    TRow("满供目标室温", String.format("%.1f", engine.state.roomTempMin + ROOM_TEMP_FULL_SUPPLY_MARGIN) + "℃（非供暖季）")
+                }
+                if (s.seasonHeatHours > 0) {
+                    TRow("本季平均室温", String.format("%.1f", s.seasonTempSum / s.seasonHeatHours) + "℃（累计 ${s.seasonHeatHours} 小时）")
+                }
+                if (s.lastSeasonAvgTemp > 0) {
+                    val deltaPp = s.lastSeasonRateDelta * 100.0
+                    val deltaTxt = if (abs(deltaPp) < 0.05) "0.0" else String.format("%+.1f", deltaPp)
+                    TRow("上季暖气效果", "均温 ${String.format("%.1f", s.lastSeasonAvgTemp)}℃ · 用暖率 ${deltaTxt} 个百分点")
+                } else {
+                    TRow("上季暖气效果", "暂无完整供暖季记录（累计满 30 天后次年结算）")
+                }
                 TRow("满意度", String.format("%.1f", s.satisfied) + " / 100")
                 TRow("本季投诉", "${s.complaints} 件")
             }
@@ -975,6 +995,13 @@ private fun CompanyTab(engine: ThermalEngine, rev: Int, ctx: android.content.Con
     var msg by remember { mutableStateOf("") }
     var pickType by remember { mutableStateOf<OutsourceType?>(null) }
     var expandedDept by remember { mutableStateOf<String?>(null) }
+    var roomDraft by remember { mutableStateOf(st.roomTempMin) }
+    var roomInput by remember { mutableStateOf(String.format("%.1f", st.roomTempMin)) }
+    var roomMsg by remember { mutableStateOf("") }
+    LaunchedEffect(st.roomTempMin) {
+        roomDraft = st.roomTempMin
+        roomInput = String.format("%.1f", st.roomTempMin)
+    }
 
     val level = when {
         engine.activeAreaWan() >= 4000 -> "上市能源集团"
@@ -1024,6 +1051,72 @@ private fun CompanyTab(engine: ThermalEngine, rev: Int, ctx: android.content.Con
                 msg = engine.upgradeWelfare()
             }
             Text("福利升级会提高企业缴费负担，但能提升士气、招聘吸引力与稳定性。", fontSize = 10.5.sp, color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(top = 4.dp))
+        }
+        Spacer(Modifier.height(7.dp))
+        TCard("供暖调控") {
+            TRow("当前生效", String.format("%.1f", st.roomTempMin) + "℃（室温下限，可调 12.0–28.0℃，步进 0.1℃）")
+            TRow("热负荷系数", String.format("%.3f", engine.roomTempHeatFactor()) + "（18℃ 基准，每 ±1℃ 约 ±4%）")
+            val avgRoom = engine.seasonAvgRoomTemp()
+            if (avgRoom != null) {
+                TRow("本季平均室温", String.format("%.1f", avgRoom) + "℃")
+                val estPp = engine.rateDeltaPpForTemp(avgRoom)
+                val estTxt = if (abs(estPp) < 0.05) "0.0" else String.format("%+.1f", estPp)
+                TRow("年度调整预估", "约 ${estTxt} 个百分点/年")
+            } else {
+                TRow("本季平均室温", "暂无供暖累计（11/15 起统计）")
+            }
+            SmallDivider()
+            TRow("应用后预览", String.format("%.1f", roomDraft) + "℃ · 热负荷系数 " + String.format("%.3f", roomTempHeatFactor(roomDraft)) +
+                " · 满供室温 " + String.format("%.1f", roomDraft + ROOM_TEMP_FULL_SUPPLY_MARGIN) + "℃")
+            Slider(
+                value = roomDraft.toFloat(),
+                onValueChange = { raw ->
+                    roomDraft = clampRoomTempMin((raw * 10f).roundToInt() / 10.0)
+                    roomInput = String.format("%.1f", roomDraft)
+                    roomMsg = ""
+                },
+                valueRange = ROOM_TEMP_MIN_LOW.toFloat()..ROOM_TEMP_MIN_HIGH.toFloat(),
+                steps = 159,
+                modifier = Modifier.fillMaxWidth()
+            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                OutlinedTextField(
+                    value = roomInput,
+                    onValueChange = { raw ->
+                        val t = raw.trim()
+                        if (t.isEmpty() || t.matches(Regex("^\\d{0,3}(\\.\\d*)?$"))) {
+                            roomInput = t
+                            val v = t.toDoubleOrNull()
+                            if (v != null) roomDraft = clampRoomTempMin(v)
+                            roomMsg = ""
+                        }
+                    },
+                    modifier = Modifier.weight(1f),
+                    singleLine = true,
+                    label = { Text("室温下限（℃）", fontSize = 11.sp) },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal)
+                )
+                ActionButton("应用", Modifier.width(78.dp).height(56.dp)) {
+                    val v = roomInput.toDoubleOrNull()
+                    if (v == null) {
+                        roomMsg = "请输入 12.0–28.0 之间的数值"
+                    } else {
+                        val res = engine.setRoomTempMin(v)
+                        roomDraft = clampRoomTempMin(v)
+                        roomInput = String.format("%.1f", roomDraft)
+                        roomMsg = res
+                        ThermalGame.persist(ctx)
+                    }
+                }
+            }
+            if (roomMsg.isNotEmpty()) {
+                Text(roomMsg, fontSize = 11.sp, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = 4.dp))
+            }
+            Text("调整说明：提高室温下限会提升室温与满意度、利于用暖率逐年上调，但购热与供热能力压力增大；降低下限可省热，但室温偏低会降低满意度、增加投诉并使用暖率逐年下调。拖动或输入后需点击「应用」才生效，仅影响之后的供暖小时，不回算已发生小时。每季累计满 30 天后，按季均室温相对 19℃ 每 ±1℃ 调整次年用暖率 ±1 个百分点，每年最多 ±3 个百分点。", fontSize = 10.5.sp, color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(top = 4.dp))
         }
         Spacer(Modifier.height(7.dp))
         TCard("组织架构与岗位（点击部门展开）") {

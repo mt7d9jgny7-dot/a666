@@ -27,7 +27,12 @@ data class CommunityState(
     var hvUpgraded: Boolean = false,
     var satisfied: Double = 90.0,
     var complaints: Int = 0,
-    var collectedThisSeason: Double = 0.0 // 本季已收热费（按缴费节奏逐时入账 + 督察追缴）
+    var collectedThisSeason: Double = 0.0, // 本季已收热费（按缴费节奏逐时入账 + 督察追缴）
+    var heatingEffectOffset: Double = 0.0, // 历年暖气效果累计偏移（小数，如 +0.02 = +2 个百分点）
+    var seasonTempSum: Double = 0.0,       // 本季供暖小时实际室温累计
+    var seasonHeatHours: Int = 0,          // 本季累计供暖小时数
+    var lastSeasonAvgTemp: Double = 0.0,   // 上一季平均室温（0 表示无数据）
+    var lastSeasonRateDelta: Double = 0.0  // 上一季结算带来的用暖率年度调整（小数）
 ) {
     val isTaken: Boolean get() = takeover == 1
     val isUntaken: Boolean get() = takeover == 0
@@ -137,13 +142,15 @@ class ThermalSaveState {
     var cityCount: Int = 1
     var fuelIndex: Double = 1.0
     var fuelSpotIndex: Double = 1.0
+    /** 全公司供暖调控：室温下限（12.0–28.0℃，步进 0.1℃） */
+    var roomTempMin: Double = ROOM_TEMP_MIN_DEFAULT
     var coldSnapUntilHour: Long = 0L
     var coldSnapDrop: Double = 0.0
     var coldPrepUntilHour: Long = 0L
     var lastEventKey: String = ""
     var pendingEvent: PendingEvent? = null
     var communityStates: MutableMap<Int, CommunityState> = HashMap()
-    /** 用暖率口径版本：0=旧 60%–93%，1=新 15%–95%（旧档加载时一次性重算已签约小区） */
+    /** 用暖率口径版本：0=旧 60%–93%，1=15%–95%，2=暖气效果年度反馈 + 累计偏移 */
     var heatingRateVersion: Int = 0
     var sourceStates: MutableMap<Int, SourceState> = HashMap()
     var ownedPlants: MutableList<OwnedPlant> = ArrayList()
@@ -211,14 +218,90 @@ class ThermalEngine(
         }
     }
 
-    /** 旧档用暖率一次性迁移：按新基础区间（15%–95%）与当前口碑重算已签约小区 */
+    /** 旧档用暖率迁移：
+     *  v0→v1：按新基础区间（15%–95%）与当前口碑重算已签约小区；
+     *  v1→v2：保留当前用暖率，换算为暖气效果累计偏移（年度反馈新口径）。 */
     private fun syncHeatingRateVersion() {
-        if (state.heatingRateVersion >= 1) return
-        for ((id, s) in state.communityStates) {
-            val d = catalog.community(id)
-            s.heatingRate = (d.heatingRate + (state.reputation - 60.0) * 0.001).coerceIn(0.05, 1.0)
+        if (state.heatingRateVersion >= 2) return
+        if (state.heatingRateVersion < 1) {
+            for ((id, s) in state.communityStates) {
+                val d = catalog.community(id)
+                s.heatingEffectOffset = 0.0
+                s.heatingRate = (d.heatingRate + (state.reputation - 60.0) * 0.001).coerceIn(0.05, 1.0)
+            }
+        } else {
+            for ((id, s) in state.communityStates) {
+                val d = catalog.community(id)
+                val baseRate = d.heatingRate + (state.reputation - 60.0) * 0.001
+                s.heatingEffectOffset = (s.heatingRate - baseRate).coerceIn(-0.95, 0.95)
+            }
         }
-        state.heatingRateVersion = 1
+        state.heatingRateVersion = 2
+    }
+
+    /** 全公司热负荷系数：室温下限相对 18℃ 每 ±1℃，热负荷 ±4% */
+    fun roomTempHeatFactor(): Double = roomTempHeatFactor(state.roomTempMin)
+
+    /** 设置室温下限：统一夹取 12.0–28.0℃ 并按 0.1℃ 取整 */
+    fun setRoomTempMin(value: Double): String {
+        val clamped = clampRoomTempMin(value)
+        val changed = abs(clamped - state.roomTempMin) > 1e-9
+        state.roomTempMin = clamped
+        if (changed) {
+            log("室温下限调整为 ${String.format("%.1f", clamped)}℃（热负荷系数 ${String.format("%.3f", roomTempHeatFactor())}，满供目标室温 ${String.format("%.1f", clamped + ROOM_TEMP_FULL_SUPPLY_MARGIN)}℃）。")
+        }
+        val boundNote = when {
+            value < ROOM_TEMP_MIN_LOW - 1e-9 -> "（已按 ${String.format("%.1f", ROOM_TEMP_MIN_LOW)}℃ 下限调整）"
+            value > ROOM_TEMP_MIN_HIGH + 1e-9 -> "（已按 ${String.format("%.1f", ROOM_TEMP_MIN_HIGH)}℃ 上限调整）"
+            else -> ""
+        }
+        return "室温下限已应用为 ${String.format("%.1f", clamped)}℃$boundNote"
+    }
+
+    /** 单小区实际室温：有效供热 = 全系统可供比例 ×（未接管再乘核定送热系数 k） */
+    private fun roomTempFor(s: CommunityState, k: Double, suppliedFraction: Double): Double {
+        val effective = (suppliedFraction * (if (s.isUntaken) k else 1.0)).coerceIn(0.0, 1.0)
+        return state.roomTempMin + ROOM_TEMP_FULL_SUPPLY_MARGIN - (1.0 - effective) * ROOM_TEMP_SUPPLY_DROP_C
+    }
+
+    /** 界面展示用：按当前天气/热源能力估算该小区实际室温 */
+    fun communityRoomTemp(d: CommunityDef, s: CommunityState): Double {
+        val need = peakDemandMW()
+        val cap = totalCapacityMW()
+        val suppliedFraction = if (need <= 0.0) 1.0 else (cap / need).coerceIn(0.0, 1.0)
+        return roomTempFor(s, planHeatFactor(s), suppliedFraction)
+    }
+
+    /** 年度用暖率调整（百分点）：季均温相对 19℃ 每 ±1℃ 调整 ±1 个百分点，最多 ±3 */
+    fun rateDeltaPpForTemp(avgTemp: Double): Double =
+        (avgTemp - HEATING_RATE_NEUTRAL_TEMP).coerceIn(-HEATING_RATE_MAX_DELTA_PP, HEATING_RATE_MAX_DELTA_PP)
+
+    /** 界面展示用：已签约小区本季累计平均室温（无数据返回 null） */
+    fun seasonAvgRoomTemp(): Double? {
+        var sum = 0.0
+        var hours = 0
+        for (s in state.communityStates.values) {
+            sum += s.seasonTempSum
+            hours += s.seasonHeatHours
+        }
+        return if (hours > 0) sum / hours else null
+    }
+
+    /** 11/15 年度结算：按上一季平均室温累计调整用暖率，并清零本季累计数据 */
+    private fun rollHeatingRateForNewSeason(d: CommunityDef, s: CommunityState) {
+        val avgTemp = if (s.seasonHeatHours > 0) s.seasonTempSum / s.seasonHeatHours else 0.0
+        if (s.seasonHeatHours >= HEATING_RATE_EVAL_MIN_HOURS) {
+            val deltaPp = rateDeltaPpForTemp(avgTemp)
+            s.heatingEffectOffset = (s.heatingEffectOffset + deltaPp / 100.0).coerceIn(-0.95, 0.95)
+            s.lastSeasonAvgTemp = avgTemp
+            s.lastSeasonRateDelta = deltaPp / 100.0
+        } else {
+            s.lastSeasonAvgTemp = avgTemp
+            s.lastSeasonRateDelta = 0.0
+        }
+        s.heatingRate = (d.heatingRate + (state.reputation - 60.0) * 0.001 + s.heatingEffectOffset).coerceIn(0.05, 1.0)
+        s.seasonTempSum = 0.0
+        s.seasonHeatHours = 0
     }
 
     // ─── 基础查询 ─────────────────────────────────────────────────
@@ -353,10 +436,11 @@ class ThermalEngine(
 
     fun peakDemandMW(weather: Double = weatherFactor(temperature)): Double {
         var mw = 0.0
+        val tempFactor = roomTempHeatFactor()
         for (id in state.communityStates.keys) {
             val d = catalog.community(id); val s = state.communityStates[id]!!
             val warm = d.heatingArea * s.heatingRate
-            mw += warm * d.energyClass.heatLoadW * weather / 1_000_000.0
+            mw += warm * d.energyClass.heatLoadW * weather * tempFactor / 1_000_000.0
         }
         return mw
     }
@@ -1025,23 +1109,27 @@ class ThermalEngine(
         }
         // 供暖季开始 11/15
         if (d.month == 11 && d.day == 15) {
+            var rateAdjusted = 0
             for ((id, s) in state.communityStates) {
                 val def = catalog.community(id)
                 if (s.isUntaken) s.payRatio = basePropertyPayRatio(def, s.friendliness)
                 else s.collectionRate = (0.90 + state.reputation / 100.0 * 0.05).coerceIn(0.82, 0.98)
                 s.areaVerify = 0.88
-                s.heatingRate = (def.heatingRate + (state.reputation - 60) * 0.001).coerceIn(0.05, 1.0)
+                rollHeatingRateForNewSeason(def, s)
+                if (abs(s.lastSeasonRateDelta) > 1e-9) rateAdjusted++
                 s.complaints = 0
                 s.nextInspectHour = now + 24
             }
-            log("${date.year}-${date.year + 1} 供暖季开始（11/15–3/15，共 121 天），在供 ${state.communityStates.size} 个小区。")
+            log("${date.year}-${date.year + 1} 供暖季开始（11/15–3/15，共 121 天），在供 ${state.communityStates.size} 个小区；已按上季暖气效果调整 $rateAdjusted 个小区的用暖率。")
         }
         // 供暖季结束 3/16
         if (d.month == 3 && d.day == 16 && state.lastSeasonSummaryYear != d.year) {
             state.lastSeasonSummaryYear = d.year
             val profit = state.seasonIncome + state.seasonEnergySales - state.seasonHeatCost - state.seasonUtility - state.seasonLabor -
                 state.seasonOutsource - state.seasonRepair - state.seasonDepreciation - state.seasonTax - state.seasonInterest - state.seasonOther
-            log("供暖季结束：收入 ${fmtMoney(state.seasonIncome + state.seasonEnergySales)}（热费 ${fmtMoney(state.seasonIncome)} / 售电售汽 ${fmtMoney(state.seasonEnergySales)}），购热 ${fmtMoney(state.seasonHeatCost)}，利润 ${fmtMoney(profit)}。")
+            val avgRoom = seasonAvgRoomTemp()
+            val roomNote = if (avgRoom != null) "，累计平均室温 ${String.format("%.1f", avgRoom)}℃" else ""
+            log("供暖季结束：收入 ${fmtMoney(state.seasonIncome + state.seasonEnergySales)}（热费 ${fmtMoney(state.seasonIncome)} / 售电售汽 ${fmtMoney(state.seasonEnergySales)}），购热 ${fmtMoney(state.seasonHeatCost)}，利润 ${fmtMoney(profit)}$roomNote。")
         }
         // 每年 1 月 1 日生成收购标的（折旧/利息/自有热源维护已改为按小时实时计提）
         if (d.day == 1 && d.month == 1) generateAcquireOffers(d.year)
@@ -1177,12 +1265,15 @@ class ThermalEngine(
                 inspectCommunity(id, manual = false)
             }
             val warm = def.heatingArea * s.heatingRate
-            val demandGJ = warm * def.energyClass.heatGJ / (121.0 * 24.0) * wf
+            val demandGJ = warm * def.energyClass.heatGJ / (121.0 * 24.0) * wf * roomTempHeatFactor()
             val k = planHeatFactor(s)
             val planHeat = demandGJ * k
             val lossFactor = (1.0 + def.energyClass.baseLoss * (1.0 - leakReduce) - heatSave).coerceAtLeast(1.01)
             val purchasedFull = planHeat * lossFactor
             val deliveredGJ = planHeat * suppliedFraction
+            val roomTemp = roomTempFor(s, k, suppliedFraction)
+            s.seasonTempSum += roomTemp
+            s.seasonHeatHours += 1
             // 热费收入不再按供暖小时均匀确认，统一走 simulatePaymentCollection 的缴纳节奏（10/1–1/15）
             // 已接管小区水电成本
             if (s.isTaken) {
@@ -1193,8 +1284,8 @@ class ThermalEngine(
                 state.today.utility += (waterCost + elecCost) * (1.0 - utilitySave).coerceAtLeast(0.0)
             }
             totalHeatToBuy += purchasedFull * suppliedFraction
-            // 满意度：向目标舒适度缓慢靠拢
-            val baseComfort = (96.0 - (1.0 - suppliedFraction) * 30.0 - (if (s.isUntaken) (1.0 - k.coerceAtMost(1.0)) * 18.0 else 0.0) -
+            // 满意度：按实际室温向目标舒适度缓慢靠拢
+            val baseComfort = (ROOM_TEMP_COMFORT_BASE + (roomTemp - ROOM_TEMP_COMFORT_REF) * ROOM_TEMP_COMFORT_PER_DEG -
                 staffPenalty + staffSatBonus + (smart?.satisfactionBoost ?: 0.0) + (call?.satisfactionBoost ?: 0.0) + prepBonus).coerceIn(30.0, 100.0)
             s.satisfied += (baseComfort - s.satisfied) * 0.004
         }
