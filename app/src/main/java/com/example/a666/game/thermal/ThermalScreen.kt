@@ -30,6 +30,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Card
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -74,7 +75,7 @@ import kotlin.math.roundToInt
 
 /**
  * 《热力公司模拟器》：纯文字经营放置游戏。
- * 600 小区 / 10 片区 / 10 热源；未接管与已接管、水电过户状态、督察外包、自建/收购热源、扩城。
+ * 600 小区 / 10 片区 / 10 热源；未接管与已接管、水电过户状态、稽查外包、自建/收购热源、扩城。
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -255,7 +256,7 @@ private fun GameGuidePage() {
             "小区按片区和规模分布，接入需要缴纳并网/接管费用；小区分「未接管」与「已接管」：未接管由物业代收代缴，按物业上缴比例、户数与面积核定送热量；已接管由公司直接向居民收费，可享受更高收缴率，同时承担水电成本。",
             "水电：可办理水、电过户（需等待办理天数），过户后执行居民价格；也可与物业或供电/供水方协商价格、申请增容，价格存在底价下限。",
             "热费收入按缴纳节奏入账：10/1–11/10 预收约 40%，11/11–12/1 集中缴费约 55%，12/2–12/20 约 4%，12/21–1/15 约 1%，1 月 16 日后不再自动确认收入；每日、每小时带可复现随机起伏。",
-            "欠费可安排督察（按欠费户计费等方案）或使用总经理「全员催收」，提高收缴率与回款；满意度低会滋生投诉并拖累口碑。"
+            "欠费可安排稽查（按欠费户计费等方案）或使用总经理「全员催收」，提高收缴率与回款；满意度低会滋生投诉并拖累口碑。"
         )
         GuideSection(
             "四、热源与供热",
@@ -279,7 +280,7 @@ private fun GameGuidePage() {
         )
         GuideSection(
             "七、外包与资金",
-            "外包类型包括智慧热网、管网建设维修改造、二次网调平、客服热线、季节工和督察外包；外包可提供热损/水电节省、维修减费、满意度提升、追缴回款或临时用工，按固定月费、面积、按次、追缴佣金或欠费户计费。",
+            "外包类型包括智慧热网、管网建设维修改造、二次网调平、客服热线、季节工和稽查外包；外包可提供热损/水电节省、维修减费、满意度提升、追缴回款或临时用工，按固定月费、面积、按次、追缴佣金或欠费户计费。",
             "智慧热网签约后自动接入一次网水力调平，并按方案收取盈利分红：每日结算时仅在当日基础经营利润为正时按比例计提，计入当日外包支出；亏损不分红。二次网调平独立对购热量做节热折扣，电耗、维修费与满意度加成与其他外包叠加生效。",
             "客服热线除满意度加成外，还提供回访催缴加成：已接管小区加算到收缴率、未接管小区加算到上缴率（均封顶 98.5%，未接管再乘管理返还比例），按当年缴费节奏回款，季中签约按剩余缴费节奏兑现；客服共 5 家公司，其中联信呼叫、齐鲁热线、云听智能、民声管家各 3 档按面积计费方案，满意度已触顶时仍可靠催缴收益覆盖费用。",
             "资金不足时可使用银行授信（现金不足自动动用授信，产生负债与利息）；日终利润为负且现金不足时也会自动借款。可在公司页申请贷款、提前还款，关注现金、负债与净资产。",
@@ -478,7 +479,7 @@ private fun OperationTab(engine: ThermalEngine, rev: Int, ctx: android.content.C
                 "${paymentStageLabel(d)} · 理论进度 ${(paymentCumulativeProgress(d) * 100).roundToInt()}%"
             } else paymentStageLabel(d)
             TRow("热费缴纳", payStage)
-            TRow("待督察", if (d.isHeatingSeason) "$dueInspect 个小区到期（到期后供暖小时自动督察）" else "非供暖季不自动督察，进入供暖季后按计划执行")
+            TRow("待稽查", if (d.isHeatingSeason) "$dueInspect 个小区到期（到期后供暖小时自动稽查）" else "非供暖季不自动稽查，进入供暖季后按计划执行")
             TRow("满意度预警", "$unread 个小区满意度低于 86")
             if (pendingBuild.isNotEmpty()) {
                 for (p in pendingBuild) {
@@ -515,9 +516,11 @@ private fun OperationTab(engine: ThermalEngine, rev: Int, ctx: android.content.C
 private fun CommunityTab(engine: ThermalEngine, rev: Int) {
     if (rev < 0) return
     var selected by remember { mutableStateOf<Int?>(null) }
+    var showBatch by remember { mutableStateOf(false) }
     var cityFilter by remember { mutableStateOf(0) }
     var district by remember { mutableStateOf("全部") }
     var statusFilter by remember { mutableStateOf(0) } // 0全部 1在供 2未接管 3已接管 4未签约
+    val statusNames = listOf("全部", "在供", "未接管", "已接管", "未签约")
     val sel = selected
     if (sel != null) {
         CommunityDetail(engine, sel, rev) { selected = null }
@@ -556,13 +559,13 @@ private fun CommunityTab(engine: ThermalEngine, rev: Int) {
         }
         Spacer(Modifier.height(5.dp))
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-            val names = listOf("全部", "在供", "未接管", "已接管", "未签约")
-            names.forEachIndexed { i, n -> Pill(n, statusFilter == i) { statusFilter = i } }
+            statusNames.forEachIndexed { i, n -> Pill(n, statusFilter == i) { statusFilter = i } }
             Spacer(Modifier.width(2.dp))
+            Pill("批量操作", true) { showBatch = true }
         }
         Spacer(Modifier.height(6.dp))
         LazyColumn(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-            item { Text("共 ${list.size} 个 · 点击查看详情/签约/督察", fontSize = 10.5.sp, color = MaterialTheme.colorScheme.outline) }
+            item { Text("共 ${list.size} 个 · 点击查看详情/签约/稽查", fontSize = 10.5.sp, color = MaterialTheme.colorScheme.outline) }
             items(list, key = { it.id }) { d ->
                 val s = engine.state.communityStates[d.id]
                 Card(
@@ -593,6 +596,228 @@ private fun CommunityTab(engine: ThermalEngine, rev: Int) {
                 }
             }
             item { Spacer(Modifier.height(8.dp)) }
+        }
+    }
+    if (showBatch) {
+        CommunityBatchDialog(
+            engine, rev,
+            scopeIds = list.map { it.id },
+            scopeLabel = "${city.name} · ${if (district == "全部") "全部片区" else district + "片区"} · ${statusNames[statusFilter]}",
+            onDismiss = { showBatch = false }
+        )
+    }
+}
+
+private enum class BatchGroup(val label: String, val ops: List<CommunityBatchOp>) {
+    SIGN("签约", listOf(CommunityBatchOp.SIGN)),
+    TAKEOVER("接管", listOf(CommunityBatchOp.TAKEOVER)),
+    PRICE("调价", listOf(CommunityBatchOp.WATER_PRICE, CommunityBatchOp.ELEC_PRICE, CommunityBatchOp.REBATE)),
+    UTILITY("协商水电", listOf(CommunityBatchOp.WATER_ELIGIBILITY, CommunityBatchOp.ELEC_ELIGIBILITY, CommunityBatchOp.WATER_TRANSFER, CommunityBatchOp.ELEC_TRANSFER)),
+    VOLTAGE("变压器扩容", listOf(CommunityBatchOp.VOLTAGE)),
+    INSPECT("调整稽查方案", listOf(CommunityBatchOp.INSPECT_PLAN))
+}
+
+private fun batchOpRule(op: CommunityBatchOp, p: CommunityBatchParams): String = when (op) {
+    CommunityBatchOp.SIGN -> "仅未签约小区；接入改造费 = 5 元/㎡ × 总建筑面积，签约后默认未接管"
+    CommunityBatchOp.TAKEOVER -> "仅已签约且未接管小区；协商接管费 = 10 元/㎡ × 总建筑面积"
+    CommunityBatchOp.WATER_ELIGIBILITY -> "仅已签约且水未过户小区；费用 6 万 + 面积×0.03 元，物业友好度 -2"
+    CommunityBatchOp.ELEC_ELIGIBILITY -> "仅已签约且电未过户小区；费用 4 万 + 面积×0.02 元，物业友好度 -2"
+    CommunityBatchOp.WATER_TRANSFER -> "仅水已具备过户资格且未在办理中的小区；费用 5 万 + 面积×0.15 元"
+    CommunityBatchOp.ELEC_TRANSFER -> "仅电已具备过户资格且未在办理中的小区；费用 3 万 + 面积×0.08 元"
+    CommunityBatchOp.WATER_PRICE -> "仅水未过户小区；目标 ${String.format("%.2f", p.waterTarget)} 元/m³，每步 -0.10、最低 3.20，友好度 -1/步"
+    CommunityBatchOp.ELEC_PRICE -> "仅电未过户小区；目标 ${String.format("%.2f", p.elecTarget)} 元/kWh，每步 -0.02、最低 0.60，友好度 -1/步"
+    CommunityBatchOp.REBATE -> "仅未接管小区；目标 ${p.rebateTargetPct}%（范围 3%–10%），每 1% 物业友好度 ±0.5"
+    CommunityBatchOp.VOLTAGE -> "仅已电过户且未扩容小区；20 万元/个，扩容后电价 0.5010 元/kWh"
+    CommunityBatchOp.INSPECT_PLAN -> "仅已签约小区；只调整稽查来源/频次，不包含立即稽查；外包未签时自动按自建稽查"
+}
+
+@Composable
+private fun CommunityBatchDialog(
+    engine: ThermalEngine,
+    rev: Int,
+    scopeIds: List<Int>,
+    scopeLabel: String,
+    onDismiss: () -> Unit
+) {
+    if (rev < 0) return
+    val ctx = LocalContext.current
+    var group by remember { mutableStateOf(BatchGroup.SIGN) }
+    var op by remember { mutableStateOf(CommunityBatchOp.SIGN) }
+    var selected by remember { mutableStateOf(emptySet<Int>()) }
+    var waterTarget by remember { mutableStateOf(3.80) }
+    var elecTarget by remember { mutableStateOf(0.68) }
+    var rebatePct by remember { mutableStateOf(5) }
+    var inspectSource by remember { mutableStateOf<Int?>(null) }
+    var inspectFreq by remember { mutableStateOf<Int?>(null) }
+    var result by remember { mutableStateOf<CommunityBatchResult?>(null) }
+    val params = CommunityBatchParams(waterTarget, elecTarget, rebatePct, inspectSource, inspectFreq)
+    val skipReasons = scopeIds.associateWith { engine.batchSkipReason(op, it, params) }
+    val eligibleIds = scopeIds.filter { skipReasons[it] == null }
+    val selectedIds = scopeIds.filter { it in selected }
+    val selectedEligible = selectedIds.filter { skipReasons[it] == null }
+    val selectedSkipped = selectedIds.filter { skipReasons[it] != null }
+    val estCost = selectedEligible.sumOf { engine.batchCost(op, it, params) }
+    val funds = engine.state.cash + engine.availableCredit()
+    val short = estCost > funds + 1e-6
+    val skipSummary = selectedSkipped.groupingBy { skipReasons[it] ?: "不符合条件" }.eachCount()
+        .entries.joinToString("；") { "${it.key} ${it.value} 个" }
+    val scopeDefs = remember(scopeLabel, scopeIds.size) { scopeIds.map { engine.catalog.community(it) } }
+
+    Dialog(onDismissRequest = { onDismiss() }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Card(shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth().padding(10.dp)) {
+            Column(Modifier.padding(12.dp).verticalScroll(rememberScrollState())) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("小区批量操作", fontSize = 14.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                    ActionButton("关闭") { onDismiss() }
+                }
+                Text("范围：$scopeLabel（${scopeIds.size} 个小区）", fontSize = 10.5.sp, color = MaterialTheme.colorScheme.outline)
+
+                val r = result
+                if (r != null) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(if (r.ok) "执行完成" else "未执行", fontSize = 12.5.sp, fontWeight = FontWeight.Bold, color = if (r.ok) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error)
+                    Text(r.message, fontSize = 11.5.sp, color = if (r.ok) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.error, modifier = Modifier.padding(top = 4.dp))
+                    if (r.skipped.isNotEmpty()) {
+                        Spacer(Modifier.height(4.dp))
+                        Text("跳过的小区（${r.skipped.size} 个）", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.outline)
+                        val breakdown = r.skipped.groupingBy { it.second }.eachCount().entries.joinToString("；") { "${it.key} ${it.value} 个" }
+                        Text(breakdown, fontSize = 10.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 2.dp))
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                        if (!r.ok) ActionButton("返回修改", Modifier.weight(1f)) { result = null }
+                        ActionButton(if (r.ok) "完成" else "关闭", Modifier.weight(1f)) { onDismiss() }
+                    }
+                } else {
+                    Spacer(Modifier.height(5.dp))
+                    Text("① 选择操作类型", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
+                    Row(Modifier.horizontalScroll(rememberScrollState()).padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        BatchGroup.values().forEach { g ->
+                            Pill(g.label, group == g) {
+                                group = g; op = g.ops.first(); selected = emptySet()
+                            }
+                        }
+                    }
+                    if (group.ops.size > 1) {
+                        Row(Modifier.horizontalScroll(rememberScrollState()).padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            group.ops.forEach { o ->
+                                Pill(o.label, op == o) { op = o; selected = emptySet() }
+                            }
+                        }
+                    }
+                    Text(batchOpRule(op, params), fontSize = 10.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp))
+
+                    Spacer(Modifier.height(6.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("② 选择小区", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary, modifier = Modifier.weight(1f))
+                        Text("已选 ${selectedIds.size} 个", fontSize = 10.5.sp, color = MaterialTheme.colorScheme.outline)
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(5.dp), modifier = Modifier.fillMaxWidth().padding(top = 4.dp)) {
+                        ActionButton("全选本范围", Modifier.weight(1f)) { selected = scopeIds.toSet() }
+                        ActionButton("仅选符合条件", Modifier.weight(1f)) { selected = eligibleIds.toSet() }
+                        ActionButton("清空", Modifier.weight(1f)) { selected = emptySet() }
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    LazyColumn(Modifier.fillMaxWidth().height(166.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        items(scopeDefs, key = { it.id }) { d ->
+                            val checked = d.id in selected
+                            val reason = skipReasons[d.id]
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.fillMaxWidth()
+                                    .background(if (checked) MaterialTheme.colorScheme.primary.copy(alpha = 0.08f) else Color.Transparent, RoundedCornerShape(8.dp))
+                                    .clickable { selected = if (checked) selected - d.id else selected + d.id }
+                                    .padding(horizontal = 2.dp)
+                            ) {
+                                Checkbox(checked = checked, onCheckedChange = { selected = if (checked) selected - d.id else selected + d.id })
+                                Column(Modifier.weight(1f)) {
+                                    Text(d.name, fontSize = 11.5.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(
+                                        if (reason == null) "${d.district} · ${d.sizeClass.label} ${fmtArea(d.totalArea)}" else "不符合：$reason",
+                                        fontSize = 10.sp,
+                                        color = if (reason == null) MaterialTheme.colorScheme.outline else Color(0xFFD08A2E),
+                                        maxLines = 1, overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (op == CommunityBatchOp.WATER_PRICE || op == CommunityBatchOp.ELEC_PRICE ||
+                        op == CommunityBatchOp.REBATE || op == CommunityBatchOp.INSPECT_PLAN) {
+                        Spacer(Modifier.height(5.dp))
+                        Text("③ 设置参数", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
+                        when (op) {
+                            CommunityBatchOp.WATER_PRICE -> {
+                                Text("目标水价：${String.format("%.2f", waterTarget)} 元/m³（3.20–4.50，步进 0.10）", fontSize = 10.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 2.dp))
+                                Slider(
+                                    value = waterTarget.toFloat(),
+                                    onValueChange = { raw -> waterTarget = ((raw * 10).roundToInt() / 10.0).coerceIn(3.20, 4.50) },
+                                    valueRange = 3.20f..4.50f, steps = 12, modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                            CommunityBatchOp.ELEC_PRICE -> {
+                                Text("目标电价：${String.format("%.2f", elecTarget)} 元/kWh（0.60–0.78，步进 0.02）", fontSize = 10.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 2.dp))
+                                Slider(
+                                    value = elecTarget.toFloat(),
+                                    onValueChange = { raw -> elecTarget = ((raw * 50).roundToInt() / 50.0).coerceIn(0.60, 0.78) },
+                                    valueRange = 0.60f..0.78f, steps = 8, modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                            CommunityBatchOp.REBATE -> {
+                                Text("目标管理返还：${rebatePct}%（3%–10%，每 1% 物业友好度 ±0.5）", fontSize = 10.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 2.dp))
+                                Slider(
+                                    value = rebatePct.toFloat(),
+                                    onValueChange = { raw -> rebatePct = raw.roundToInt().coerceIn(3, 10) },
+                                    valueRange = 3f..10f, steps = 6, modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                            CommunityBatchOp.INSPECT_PLAN -> {
+                                Text("稽查来源", fontSize = 10.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 2.dp))
+                                Row(Modifier.horizontalScroll(rememberScrollState()).padding(top = 3.dp), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                    listOf<Pair<String, Int?>>("保持不变" to null, "自建稽查" to 0, "外包稽查" to 1, "不稽查" to 2).forEach { (label, v) ->
+                                        Pill(label, inspectSource == v) { inspectSource = v }
+                                    }
+                                }
+                                Text("稽查频次", fontSize = 10.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp))
+                                Row(Modifier.horizontalScroll(rememberScrollState()).padding(top = 3.dp), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                    listOf<Pair<String, Int?>>("保持不变" to null, "关闭" to 0, "每月" to 1, "每半月" to 2, "每周" to 3).forEach { (label, v) ->
+                                        Pill(label, inspectFreq == v) { inspectFreq = v }
+                                    }
+                                }
+                                if (inspectSource == 1 && engine.outsourcePlan(OutsourceType.INSPECTION) == null) {
+                                    Text("未签稽查外包方案，外包稽查执行时自动转为自建稽查", fontSize = 10.sp, color = Color(0xFFD08A2E), modifier = Modifier.padding(top = 3.dp))
+                                }
+                            }
+                            else -> {}
+                        }
+                    } else {
+                        Spacer(Modifier.height(5.dp))
+                    }
+
+                    SmallDivider()
+                    Text("已选 ${selectedIds.size} 个 · 可执行 ${selectedEligible.size} 个 · 跳过 ${selectedSkipped.size} 个", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                    if (selectedSkipped.isNotEmpty()) {
+                        Text("跳过原因：$skipSummary", fontSize = 10.sp, color = MaterialTheme.colorScheme.outline, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
+                    }
+                    if (estCost > 0.0) {
+                        Text("预计支出 ${fmtMoney(estCost)} · 当前可用资金 ${fmtMoney(funds)}（现金 ${fmtMoney(engine.state.cash)} + 授信 ${fmtMoney(engine.availableCredit())}）", fontSize = 10.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 3.dp))
+                        if (short) Text("可用资金不足，还差 ${fmtMoney(estCost - funds)}，整批不会执行", fontSize = 10.5.sp, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(top = 2.dp))
+                    } else {
+                        Text("本批操作不直接支出资金", fontSize = 10.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 3.dp))
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    ActionButton(
+                        if (selectedEligible.isEmpty()) "没有可执行的小区" else if (short) "可用资金不足" else "确认执行（${selectedEligible.size} 个）",
+                        Modifier.fillMaxWidth(),
+                        enabled = selectedEligible.isNotEmpty() && !short
+                    ) {
+                        val r2 = engine.batchExecute(op, selectedIds, params)
+                        if (r2.ok) ThermalGame.persist(ctx)
+                        result = r2
+                    }
+                }
+            }
         }
     }
 }
@@ -649,7 +874,7 @@ private fun CommunityDetail(engine: ThermalEngine, id: Int, rev: Int, onBack: ()
                     }
                     TRow("水电承担", "物业承担 · ${transferLabel(s.water, s.elec)}")
                     TRow("欠费户构成", "电梯 $e 户 · 步梯 $w 户 · 独栋 $dt 户")
-                    TRow("按欠费户督察费", "电梯 $e×0.30 + 步梯 $w×0.50 + 独栋 $dt×0.80 = ${String.format("%.2f", inspectionArrearsFee(e, w, dt))} 元/轮（最高 0.8 元/户·次）")
+                    TRow("按欠费户稽查费", "电梯 $e×0.30 + 步梯 $w×0.50 + 独栋 $dt×0.80 = ${String.format("%.2f", inspectionArrearsFee(e, w, dt))} 元/轮（最高 0.8 元/户·次）")
                     TRow("年度应收热费", fmtMoney(engine.communityReceivable(d, s)))
                     Spacer(Modifier.height(5.dp))
                     ActionButton("协商接管（${fmtMoney(engine.takeoverFee(d))}）", Modifier.fillMaxWidth()) { opsMsg = engine.takeoverCommunity(id) }
@@ -704,20 +929,20 @@ private fun CommunityDetail(engine: ThermalEngine, id: Int, rev: Int, onBack: ()
                 if (opsMsg.isNotEmpty()) Text(opsMsg, fontSize = 11.sp, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = 5.dp))
             }
             Spacer(Modifier.height(7.dp))
-            TCard("督察计划") {
+            TCard("稽查计划") {
                 val plan = engine.outsourcePlan(OutsourceType.INSPECTION)
-                TRow("督察来源", engine.inspectSourceLabel(s.inspectSource) + "（点击切换）")
-                TRow("督察频次", engine.inspectFreqLabel(s.inspectFreq) + "（点击切换）")
-                TRow("外包方案", plan?.let { "${it.vendor}·${it.planName}" } ?: "未签督察外包，外包督察时自动转为自建督察")
+                TRow("稽查来源", engine.inspectSourceLabel(s.inspectSource) + "（点击切换）")
+                TRow("稽查频次", engine.inspectFreqLabel(s.inspectFreq) + "（点击切换）")
+                TRow("外包方案", plan?.let { "${it.vendor}·${it.planName}" } ?: "未签稽查外包，外包稽查时自动转为自建稽查")
                 val nextTxt = when {
                     s.inspectSource == 2 || s.inspectFreq == 0 -> "未启用"
-                    !engine.date.isHeatingSeason -> "非供暖季不自动督察（进入供暖季后按计划执行）"
+                    !engine.date.isHeatingSeason -> "非供暖季不自动稽查（进入供暖季后按计划执行）"
                     else -> {
                         val left = ceil((s.nextInspectHour - engine.state.gameHour) / 24.0).toInt()
                         if (left <= 0) "已到期，下次供暖小时自动执行" else "约 $left 天后"
                     }
                 }
-                TRow("下次督察", nextTxt)
+                TRow("下次稽查", nextTxt)
                 TRow("效果", "上缴/收缴率提升、面积核验提升；物业友好度可能下降")
                 Spacer(Modifier.height(5.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
@@ -725,7 +950,7 @@ private fun CommunityDetail(engine: ThermalEngine, id: Int, rev: Int, onBack: ()
                     ActionButton("频次：${engine.inspectFreqLabel(s.inspectFreq)}", Modifier.weight(1f)) { inspectMsg = engine.cycleInspectFreq(id) }
                 }
                 Spacer(Modifier.height(5.dp))
-                ActionButton("立即督察", Modifier.fillMaxWidth(), enabled = s.inspectSource != 2) { inspectMsg = engine.inspectCommunity(id, manual = true) }
+                ActionButton("立即稽查", Modifier.fillMaxWidth(), enabled = s.inspectSource != 2) { inspectMsg = engine.inspectCommunity(id, manual = true) }
                 if (inspectMsg.isNotEmpty()) Text(inspectMsg, fontSize = 11.sp, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = 5.dp))
             }
             Spacer(Modifier.height(7.dp))
@@ -1264,7 +1489,7 @@ private fun CompanyTab(engine: ThermalEngine, rev: Int, ctx: android.content.Con
             }
         }
         Spacer(Modifier.height(7.dp))
-        TCard("外包公司（含督察外包）") {
+        TCard("外包公司（含稽查外包）") {
             for (t in OutsourceType.values()) {
                 val plan = engine.outsourcePlan(t)
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
@@ -1299,7 +1524,7 @@ private fun CompanyTab(engine: ThermalEngine, rev: Int, ctx: android.content.Con
                 }
                 if (t != OutsourceType.values().last()) SmallDivider()
             }
-            Text("督察外包按欠费户收费：电梯 0.30 元/户·次、步梯 0.50 元/户·次、独栋 0.80 元/户·次，最高不超过 0.8 元/户·次。", fontSize = 10.5.sp, color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(top = 4.dp))
+            Text("稽查外包按欠费户收费：电梯 0.30 元/户·次、步梯 0.50 元/户·次、独栋 0.80 元/户·次，最高不超过 0.8 元/户·次。", fontSize = 10.5.sp, color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(top = 4.dp))
         }
         Spacer(Modifier.height(7.dp))
         TCard("融资与现金") {

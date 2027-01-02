@@ -6,6 +6,39 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
+/** 小区批量操作类型 */
+enum class CommunityBatchOp(val label: String) {
+    SIGN("签约"),
+    TAKEOVER("协商接管"),
+    WATER_ELIGIBILITY("协商水过户资格"),
+    ELEC_ELIGIBILITY("协商电过户资格"),
+    WATER_TRANSFER("办理水过户"),
+    ELEC_TRANSFER("办理电过户"),
+    WATER_PRICE("水价协商"),
+    ELEC_PRICE("电价协商"),
+    REBATE("管理返还调整"),
+    VOLTAGE("变压器扩容"),
+    INSPECT_PLAN("调整稽查方案")
+}
+
+/** 批量操作的参数（仅对应操作读取相关字段；稽查来源/频次为 null 表示保持不变） */
+data class CommunityBatchParams(
+    val waterTarget: Double = 3.20,
+    val elecTarget: Double = 0.60,
+    val rebateTargetPct: Int = 5,
+    val inspectSource: Int? = null,
+    val inspectFreq: Int? = null
+)
+
+data class CommunityBatchResult(
+    val ok: Boolean,
+    val op: CommunityBatchOp,
+    val successIds: List<Int>,
+    val skipped: List<Pair<Int, String>>,
+    val spent: Double,
+    val message: String
+)
+
 /** 单个小区的可变状态（只保存已签约/已触碰的小区；未签约小区直接用目录数据） */
 data class CommunityState(
     var takeover: Int = 0,          // 0 未接管（物业代收代缴） 1 已接管（直接收费）
@@ -19,7 +52,7 @@ data class CommunityState(
     var areaVerify: Double = 0.88,  // 面积核验合格率
     var friendliness: Double = 60.0,
     var heatingRate: Double = 0.8,
-    var inspectSource: Int = 1,     // 0 自建督察 1 外包督察 2 不督察
+    var inspectSource: Int = 1,     // 0 自建稽查 1 外包稽查 2 不稽查
     var inspectFreq: Int = 1,       // 0 关闭 1 每月 2 每半月 3 每周
     var nextInspectHour: Long = -1,
     var waterPendingHour: Long = -1,
@@ -27,7 +60,7 @@ data class CommunityState(
     var hvUpgraded: Boolean = false,
     var satisfied: Double = 90.0,
     var complaints: Int = 0,
-    var collectedThisSeason: Double = 0.0, // 本季已收热费（按缴费节奏逐时入账 + 督察追缴）
+    var collectedThisSeason: Double = 0.0, // 本季已收热费（按缴费节奏逐时入账 + 稽查追缴）
     var heatingEffectOffset: Double = 0.0, // 历年暖气效果累计偏移（小数，如 +0.02 = +2 个百分点）
     var seasonTempSum: Double = 0.0,       // 本季供暖小时实际室温累计
     var seasonHeatHours: Int = 0,          // 本季累计供暖小时数
@@ -547,7 +580,7 @@ class ThermalEngine(
             state.communityStates[d.id] = s
         }
         log("H 市永恒热力有限公司成立：开局接管 ${state.communityStates.size} 个小区，签约南郊热电 18 万 GJ。")
-        log("提示：未接管小区由物业代收代缴，需按上缴费用、户数、面积核定送热量并制定督察计划。")
+        log("提示：未接管小区由物业代收代缴，需按上缴费用、户数、面积核定送热量并制定稽查计划。")
     }
 
     private fun defaultCommunityState(d: CommunityDef): CommunityState = CommunityState(
@@ -758,18 +791,226 @@ class ThermalEngine(
 
     fun inspectFreqDays(freq: Int): Int = when (freq) { 1 -> 30; 2 -> 14; 3 -> 7; else -> 0 }
     fun inspectFreqLabel(freq: Int): String = when (freq) { 0 -> "关闭"; 1 -> "每月"; 2 -> "每半月"; 3 -> "每周"; else -> "关闭" }
-    fun inspectSourceLabel(src: Int): String = when (src) { 0 -> "自建督察"; 1 -> "外包督察"; 2 -> "不督察"; else -> "外包督察" }
+    fun inspectSourceLabel(src: Int): String = when (src) { 0 -> "自建稽查"; 1 -> "外包稽查"; 2 -> "不稽查"; else -> "外包稽查" }
     fun cycleInspectSource(id: Int): String {
         val s = state.communityStates[id] ?: return "尚未签约"
         s.inspectSource = (s.inspectSource + 1) % 3
-        log("${catalog.community(id).name} 督察来源改为：${inspectSourceLabel(s.inspectSource)}。")
+        log("${catalog.community(id).name} 稽查来源改为：${inspectSourceLabel(s.inspectSource)}。")
         return inspectSourceLabel(s.inspectSource)
     }
     fun cycleInspectFreq(id: Int): String {
         val s = state.communityStates[id] ?: return "尚未签约"
         s.inspectFreq = (s.inspectFreq + 1) % 4
-        log("${catalog.community(id).name} 督察频次改为：${inspectFreqLabel(s.inspectFreq)}。")
+        log("${catalog.community(id).name} 稽查频次改为：${inspectFreqLabel(s.inspectFreq)}。")
         return inspectFreqLabel(s.inspectFreq)
+    }
+
+    // ─── 小区批量操作 ─────────────────────────────────────────────
+
+    private fun sanitizeBatchParams(p: CommunityBatchParams): CommunityBatchParams = p.copy(
+        waterTarget = p.waterTarget.coerceIn(3.20, 4.50),
+        elecTarget = p.elecTarget.coerceIn(0.60, 0.78),
+        rebateTargetPct = p.rebateTargetPct.coerceIn(3, 10),
+        inspectSource = p.inspectSource?.takeIf { it in 0..2 },
+        inspectFreq = p.inspectFreq?.takeIf { it in 0..3 }
+    )
+
+    /** 批量操作对单个小区的条件检查：null 表示可执行，否则返回跳过原因 */
+    fun batchSkipReason(op: CommunityBatchOp, id: Int, params: CommunityBatchParams = CommunityBatchParams()): String? {
+        val p = sanitizeBatchParams(params)
+        val s = state.communityStates[id]
+        return when (op) {
+            CommunityBatchOp.SIGN -> if (s != null) "已签约" else null
+            CommunityBatchOp.TAKEOVER -> when {
+                s == null -> "未签约"
+                s.isTaken -> "已接管"
+                else -> null
+            }
+            CommunityBatchOp.WATER_ELIGIBILITY -> when {
+                s == null -> "未签约"
+                s.water == 2 -> "水已过户"
+                s.water == 1 -> "已具备水过户资格"
+                else -> null
+            }
+            CommunityBatchOp.ELEC_ELIGIBILITY -> when {
+                s == null -> "未签约"
+                s.elec == 2 -> "电已过户"
+                s.elec == 1 -> "已具备电过户资格"
+                else -> null
+            }
+            CommunityBatchOp.WATER_TRANSFER -> when {
+                s == null -> "未签约"
+                s.water == 0 -> "水未具备过户资格"
+                s.water == 2 -> "水已过户"
+                s.waterPendingHour > 0 -> "水过户办理中"
+                else -> null
+            }
+            CommunityBatchOp.ELEC_TRANSFER -> when {
+                s == null -> "未签约"
+                s.elec == 0 -> "电未具备过户资格"
+                s.elec == 2 -> "电已过户"
+                s.elecPendingHour > 0 -> "电过户办理中"
+                else -> null
+            }
+            CommunityBatchOp.WATER_PRICE -> when {
+                s == null -> "未签约"
+                s.water == 2 -> "水已过户"
+                s.waterPrice <= 3.2 + 1e-6 -> "水价已到协商底价 3.20 元/m³"
+                p.waterTarget >= s.waterPrice - 1e-6 -> "当前水价不高于目标价"
+                else -> null
+            }
+            CommunityBatchOp.ELEC_PRICE -> when {
+                s == null -> "未签约"
+                s.elec == 2 -> "电已过户"
+                s.elecPrice <= 0.60 + 1e-6 -> "电价已到协商底价 0.60 元/kWh"
+                p.elecTarget >= s.elecPrice - 1e-6 -> "当前电价不高于目标价"
+                else -> null
+            }
+            CommunityBatchOp.REBATE -> when {
+                s == null -> "未签约"
+                s.isTaken -> "已接管小区无管理返还"
+                (s.rebateRate * 100).roundToInt() == p.rebateTargetPct -> "管理返还已为目标比例"
+                else -> null
+            }
+            CommunityBatchOp.VOLTAGE -> when {
+                s == null -> "未签约"
+                s.elec != 2 -> "需先完成电过户"
+                s.hvUpgraded -> "已增容至 1kV 以上"
+                else -> null
+            }
+            CommunityBatchOp.INSPECT_PLAN -> when {
+                s == null -> "未签约"
+                p.inspectSource == null && p.inspectFreq == null -> "未选择要调整的稽查项"
+                (p.inspectSource == null || p.inspectSource == s.inspectSource) &&
+                    (p.inspectFreq == null || p.inspectFreq == s.inspectFreq) -> "稽查方案无需调整"
+                else -> null
+            }
+        }
+    }
+
+    /** 批量操作单个小区的费用（不含条件判断；无可执行条件时仍返回该操作的名义费用） */
+    fun batchCost(op: CommunityBatchOp, id: Int, params: CommunityBatchParams = CommunityBatchParams()): Double {
+        val d = catalog.community(id)
+        return when (op) {
+            CommunityBatchOp.SIGN -> connectionFee(d)
+            CommunityBatchOp.TAKEOVER -> takeoverFee(d)
+            CommunityBatchOp.WATER_ELIGIBILITY -> negotiateWaterCost(d)
+            CommunityBatchOp.ELEC_ELIGIBILITY -> negotiateElecCost(d)
+            CommunityBatchOp.WATER_TRANSFER -> waterTransferCost(d)
+            CommunityBatchOp.ELEC_TRANSFER -> elecTransferCost(d)
+            CommunityBatchOp.VOLTAGE -> 200_000.0
+            CommunityBatchOp.WATER_PRICE, CommunityBatchOp.ELEC_PRICE, CommunityBatchOp.REBATE,
+            CommunityBatchOp.INSPECT_PLAN -> 0.0
+        }
+    }
+
+    /**
+     * 批量执行小区操作：先筛出可执行小区并核算总支出，资金不足时整批不执行。
+     * 成功后只写一条汇总日志；不符合条件的小区进入 skipped，不产生任何变更。
+     */
+    fun batchExecute(op: CommunityBatchOp, ids: List<Int>, params: CommunityBatchParams = CommunityBatchParams()): CommunityBatchResult {
+        val p = sanitizeBatchParams(params)
+        val knownIds = catalog.communities.asSequence().map { it.id }.toHashSet()
+        val skipped = ArrayList<Pair<Int, String>>()
+        val eligible = ArrayList<Int>()
+        for (id in ids.distinct()) {
+            if (id !in knownIds) { skipped.add(id to "小区不存在"); continue }
+            val reason = batchSkipReason(op, id, p)
+            if (reason != null) skipped.add(id to reason) else eligible.add(id)
+        }
+        if (eligible.isEmpty()) {
+            return CommunityBatchResult(false, op, emptyList(), skipped, 0.0, "没有符合条件的小区，未执行批量${op.label}")
+        }
+        val totalCost = eligible.sumOf { batchCost(op, it, p) }
+        val funds = state.cash + availableCredit()
+        if (totalCost > funds + 1e-6) {
+            return CommunityBatchResult(
+                false, op, emptyList(), skipped, 0.0,
+                "可用资金不足：预计支出 ${fmtMoney(totalCost)}，当前可用 ${fmtMoney(funds)}（现金+授信），还差 ${fmtMoney(totalCost - funds)}；整批未执行"
+            )
+        }
+        if (totalCost > 0.0 && !pay(totalCost)) {
+            return CommunityBatchResult(false, op, emptyList(), skipped, 0.0, "可用资金不足：整批未执行")
+        }
+        val success = ArrayList<Int>()
+        for (id in eligible) {
+            val d = catalog.community(id)
+            when (op) {
+                CommunityBatchOp.SIGN -> {
+                    val s = defaultCommunityState(d)
+                    s.payRatio = basePropertyPayRatio(d, s.friendliness)
+                    s.nextInspectHour = state.gameHour
+                    state.communityStates[id] = s
+                }
+                CommunityBatchOp.TAKEOVER -> {
+                    val s = state.communityStates[id]!!
+                    s.takeover = 1
+                    s.collectionRate = max(s.collectionRate, 0.89 + state.reputation / 100.0 * 0.05)
+                }
+                CommunityBatchOp.WATER_ELIGIBILITY -> {
+                    val s = state.communityStates[id]!!
+                    s.water = 1
+                    s.friendliness = max(5.0, s.friendliness - 2.0)
+                }
+                CommunityBatchOp.ELEC_ELIGIBILITY -> {
+                    val s = state.communityStates[id]!!
+                    s.elec = 1
+                    s.friendliness = max(5.0, s.friendliness - 2.0)
+                }
+                CommunityBatchOp.WATER_TRANSFER -> {
+                    val s = state.communityStates[id]!!
+                    s.waterPendingHour = state.gameHour + transferDays(d) * 24L
+                }
+                CommunityBatchOp.ELEC_TRANSFER -> {
+                    val s = state.communityStates[id]!!
+                    s.elecPendingHour = state.gameHour + transferDays(d) * 24L
+                }
+                CommunityBatchOp.WATER_PRICE -> {
+                    val s = state.communityStates[id]!!
+                    while (s.waterPrice > p.waterTarget + 1e-6 && s.waterPrice > 3.2 + 1e-6) {
+                        s.waterPrice = (max(3.2, s.waterPrice - 0.1) * 100).roundToInt() / 100.0
+                        s.friendliness = max(5.0, s.friendliness - 1.0)
+                    }
+                }
+                CommunityBatchOp.ELEC_PRICE -> {
+                    val s = state.communityStates[id]!!
+                    while (s.elecPrice > p.elecTarget + 1e-6 && s.elecPrice > 0.60 + 1e-6) {
+                        s.elecPrice = (max(0.60, s.elecPrice - 0.02) * 100).roundToInt() / 100.0
+                        s.friendliness = max(5.0, s.friendliness - 1.0)
+                    }
+                }
+                CommunityBatchOp.REBATE -> {
+                    val s = state.communityStates[id]!!
+                    val old = s.rebateRate
+                    val newRate = p.rebateTargetPct / 100.0
+                    s.rebateRate = newRate
+                    s.friendliness = (s.friendliness + (newRate - old) * 50.0).coerceIn(5.0, 100.0)
+                }
+                CommunityBatchOp.VOLTAGE -> {
+                    state.communityStates[id]!!.hvUpgraded = true
+                }
+                CommunityBatchOp.INSPECT_PLAN -> {
+                    val s = state.communityStates[id]!!
+                    if (p.inspectSource != null) s.inspectSource = p.inspectSource
+                    if (p.inspectFreq != null) s.inspectFreq = p.inspectFreq
+                }
+            }
+            success.add(id)
+        }
+        val detail = when (op) {
+            CommunityBatchOp.WATER_PRICE -> "（目标 ${String.format("%.2f", p.waterTarget)} 元/m³）"
+            CommunityBatchOp.ELEC_PRICE -> "（目标 ${String.format("%.2f", p.elecTarget)} 元/kWh）"
+            CommunityBatchOp.REBATE -> "（目标 ${p.rebateTargetPct}%）"
+            CommunityBatchOp.INSPECT_PLAN -> "（${p.inspectSource?.let { inspectSourceLabel(it) } ?: "来源不变"} / ${p.inspectFreq?.let { inspectFreqLabel(it) } ?: "频次不变"}）"
+            else -> ""
+        }
+        val skipNote = if (skipped.isNotEmpty()) "；跳过 ${skipped.size} 个" else ""
+        val moneyNote = if (totalCost > 0.0) "，支出 ${fmtMoney(totalCost)}" else ""
+        log("批量${op.label}：成功 ${success.size} 个小区$detail$moneyNote$skipNote。")
+        return CommunityBatchResult(
+            true, op, success, skipped, totalCost,
+            "已批量${op.label} ${success.size} 个小区$detail$moneyNote$skipNote"
+        )
     }
 
     /** 当前欠费户构成（电梯/步梯/独栋） */
@@ -800,16 +1041,16 @@ class ThermalEngine(
     fun communitySeasonCap(d: CommunityDef, s: CommunityState): Double =
         communityReceivable(d, s) * communityEffectiveRate(s)
 
-    /** 立即/手动督察：返回结果文本；auto 时由引擎调用 */
+    /** 立即/手动稽查：返回结果文本；auto 时由引擎调用 */
     fun inspectCommunity(id: Int, manual: Boolean = false): String {
         val d = catalog.community(id)
         val s = state.communityStates[id] ?: return "尚未签约"
         if (!manual && inspecting) return ""
         if (manual && s.inspectSource != 2 && s.inspectFreq > 0 && s.nextInspectHour > state.gameHour) {
             val days = ceil((s.nextInspectHour - state.gameHour) / 24.0).toInt()
-            return "距下次督察还有 $days 天（可调高督察频次缩短周期）"
+            return "距下次稽查还有 $days 天（可调高稽查频次缩短周期）"
         }
-        if (s.inspectSource == 2) return "该小区已关闭督察"
+        if (s.inspectSource == 2) return "该小区已关闭稽查"
         inspecting = true
         try {
             val plan = outsourcePlan(OutsourceType.INSPECTION)
@@ -842,9 +1083,9 @@ class ThermalEngine(
                 }
             } else {
                 fee = d.totalArea * 0.06
-                feeNote = "自建督察成本 ${fmtMoney(fee)}"
+                feeNote = "自建稽查成本 ${fmtMoney(fee)}"
             }
-            if (!canAffordOperating(fee)) return "资金不足：督察费用需 ${fmtMoney(fee)}"
+            if (!canAffordOperating(fee)) return "资金不足：稽查费用需 ${fmtMoney(fee)}"
             if (useOutsource && fee > 0) {
                 state.today.outsource += fee
             } else if (!useOutsource && fee > 0) {
@@ -861,8 +1102,8 @@ class ThermalEngine(
             s.friendliness = max(5.0, s.friendliness - friendPenalty)
             s.satisfied = min(100.0, s.satisfied + 0.5)
             s.nextInspectHour = state.gameHour + inspectFreqDays(s.inspectFreq).coerceAtLeast(1) * 24L
-            val mode = if (useOutsource) "外包·${plan!!.planName}" else "自建督察"
-            val txt = "督察 ${d.name}（$mode）：${if (s.isUntaken) "上缴率" else "收缴率"} ${(beforeRate * 100).roundToInt()}%→${(newRate * 100).roundToInt()}%，追缴入账 ${fmtMoney(recovered)}，费用 ${feeNote}（日终结算）。"
+            val mode = if (useOutsource) "外包·${plan!!.planName}" else "自建稽查"
+            val txt = "稽查 ${d.name}（$mode）：${if (s.isUntaken) "上缴率" else "收缴率"} ${(beforeRate * 100).roundToInt()}%→${(newRate * 100).roundToInt()}%，追缴入账 ${fmtMoney(recovered)}，费用 ${feeNote}（日终结算）。"
             log(txt)
             return txt
         } finally {
@@ -1383,7 +1624,7 @@ class ThermalEngine(
         var totalHeatToBuy = 0.0
         for ((id, s) in state.communityStates) {
             val def = catalog.community(id)
-            // 自动督察
+            // 自动稽查
             if (s.inspectFreq > 0 && s.inspectSource != 2 && s.nextInspectHour > 0 && now >= s.nextInspectHour) {
                 inspectCommunity(id, manual = false)
             }

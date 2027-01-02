@@ -191,7 +191,7 @@ fun paymentStageLabel(date: GameDate): String = when {
     (date.month == 11 && date.day >= 11) || (date.month == 12 && date.day <= 1) -> "供暖初期集中缴费期（11/11–12/1）"
     date.month == 12 && date.day <= 20 -> "缴费减缓期（12/2–12/20）"
     date.month == 12 || (date.month == 1 && date.day <= 15) -> "零星缴费期（12/21–1/15）"
-    date.month == 1 || date.month == 2 -> "本季缴费期已结束（欠费靠督察/催收）"
+    date.month == 1 || date.month == 2 -> "本季缴费期已结束（欠费靠稽查/催收）"
     else -> "非缴费期（10/1 起下季预收）"
 }
 
@@ -642,7 +642,7 @@ enum class OutsourceType(val key: String, val label: String) {
     SECONDARY_BALANCE("secondary_bal", "二次网调平"),
     CALL_CENTER("call_center", "客服热线"),
     SEASONAL("seasonal", "季节工"),
-    INSPECTION("inspection", "督察外包")
+    INSPECTION("inspection", "稽查外包")
 }
 
 enum class BillingMode(val label: String) {
@@ -725,9 +725,9 @@ val OUTSOURCE_PLANS: List<OutsourcePlan> = listOf(
     OutsourcePlan("seasonal_300", OutsourceType.SEASONAL, "暖冬劳务", "季节工 300 人", BillingMode.MONTHLY, monthlyFee = 1_350_000.0, quality = 82, satisfactionBoost = 4.5, seasonalStaff = 300, desc = "300 人×4500 元/月，仅供暖季计费"),
     OutsourcePlan("seasonal_450", OutsourceType.SEASONAL, "暖冬劳务", "季节工 450 人", BillingMode.MONTHLY, monthlyFee = 2_025_000.0, quality = 84, satisfactionBoost = 5.0, seasonalStaff = 450, desc = "450 人×4500 元/月，仅供暖季计费"),
     OutsourcePlan("seasonal_600", OutsourceType.SEASONAL, "暖冬劳务", "季节工 600 人（封顶）", BillingMode.MONTHLY, monthlyFee = 2_700_000.0, quality = 86, satisfactionBoost = 6.0, seasonalStaff = 600, desc = "600 人×4500 元/月（封顶 600 人），仅供暖季计费"),
-    // 督察外包：含按欠费户收费（电梯 0.30 / 步梯 0.50 / 独栋 0.80，封顶 0.8 元/户·次）
-    OutsourcePlan("inspect_household", OutsourceType.INSPECTION, "安盾督察", "按欠费户计费", BillingMode.PER_ARREARS_HOUSEHOLD, quality = 82, payBoost = 0.045, areaBoost = 0.05, friendshipPenalty = 3.0, desc = "按欠费户收费：电梯 0.30 元/户·次、步梯 0.50 元/户·次、独栋 0.80 元/户·次，最高不超过 0.8 元；上缴率 +4.5%"),
-    OutsourcePlan("inspect_monthly", OutsourceType.INSPECTION, "恒信督察", "标准督察（按月）", BillingMode.MONTHLY, monthlyFee = 18_000.0, quality = 88, payBoost = 0.055, areaBoost = 0.05, friendshipPenalty = 4.0, desc = "1.8 万元/月，每月 1–2 次全项检查；上缴率 +5.5%"),
+    // 稽查外包：含按欠费户收费（电梯 0.30 / 步梯 0.50 / 独栋 0.80，封顶 0.8 元/户·次）
+    OutsourcePlan("inspect_household", OutsourceType.INSPECTION, "安盾稽查", "按欠费户计费", BillingMode.PER_ARREARS_HOUSEHOLD, quality = 82, payBoost = 0.045, areaBoost = 0.05, friendshipPenalty = 3.0, desc = "按欠费户收费：电梯 0.30 元/户·次、步梯 0.50 元/户·次、独栋 0.80 元/户·次，最高不超过 0.8 元；上缴率 +4.5%"),
+    OutsourcePlan("inspect_monthly", OutsourceType.INSPECTION, "恒信稽查", "标准稽查（按月）", BillingMode.MONTHLY, monthlyFee = 18_000.0, quality = 88, payBoost = 0.055, areaBoost = 0.05, friendshipPenalty = 4.0, desc = "1.8 万元/月，每月 1–2 次全项检查；上缴率 +5.5%"),
     OutsourcePlan("inspect_visit", OutsourceType.INSPECTION, "迅捷巡查", "基础巡查（按次）", BillingMode.PER_VISIT, perVisitFee = 1_200.0, quality = 75, payBoost = 0.030, areaBoost = 0.04, friendshipPenalty = 2.0, desc = "1200 元/小区·次；抽查 10–20% 户数，上缴率 +3%"),
     OutsourcePlan("inspect_commission", OutsourceType.INSPECTION, "铁面稽查", "专项稽查（提成）", BillingMode.COMMISSION, commission = 0.20, quality = 90, payBoost = 0.080, areaBoost = 0.07, friendshipPenalty = 8.0, desc = "按追缴热费 20% 提成；上缴率 +8%，物业关系明显下降")
 )
@@ -776,7 +776,7 @@ val EVENT_TEMPLATES: List<EventTemplate> = listOf(
     EventTemplate(
         "property_hold", 11, 25, "物业截留热费",
         "多个未接管小区物业上缴热费不及时，部分小区上缴率低于 70%。",
-        "派督察队联合约谈、加密督察（支出 6 万，上缴率回升）", -60_000.0, 1.0, "PROPERTY_CRACK",
+        "派稽查队联合约谈、加密稽查（支出 6 万，上缴率回升）", -60_000.0, 1.0, "PROPERTY_CRACK",
         "对这些小区降低送热量（省热费，但投诉增加）", 0.0, -4.0, "PROPERTY_CUT"
     )
 )

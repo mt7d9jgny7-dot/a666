@@ -319,7 +319,7 @@ class ThermalEngineTest {
         assertNotNull(offer)
         val amsg = e.buyOffer(offer!!.id)
         assertTrue(amsg, e.state.ownedPlants.any { it.acquired })
-        // 督察外包按欠费户方案
+        // 稽查外包按欠费户方案
         val plan = OUTSOURCE_PLANS.first { it.billing == BillingMode.PER_ARREARS_HOUSEHOLD }
         val omsg = e.signOutsource(plan.id)
         assertTrue(omsg, e.outsourcePlan(OutsourceType.INSPECTION)?.id == plan.id)
@@ -371,7 +371,7 @@ class ThermalEngineTest {
         assertEquals(2_000.0, e.state.today.other, 1e-6)
         assertEquals(0.0, e.state.seasonOther, 1e-6)
 
-        // 督察：追缴回款计入当日收入，费用只挂账一次
+        // 稽查：追缴回款计入当日收入，费用只挂账一次
         val plan = OUTSOURCE_PLANS_BY_TYPE[OutsourceType.INSPECTION]!!
             .first { it.billing == BillingMode.PER_ARREARS_HOUSEHOLD }
         e.signOutsource(plan.id)
@@ -389,11 +389,11 @@ class ThermalEngineTest {
         assertTrue(e.state.today.outsource > outBefore)
         assertEquals(0.0, e.state.seasonOutsource, 1e-6)
 
-        // 过日终：招聘费与督察费各只入账一次，赛季账与当日账一致
+        // 过日终：招聘费与稽查费各只入账一次，赛季账与当日账一致
         e.advanceHours(16)
         assertEquals(1, e.state.ledger.size)
         val day = e.state.ledger.last()
-        assertTrue("督察回款应进入当日收入", day.income >= recovered - 1e-6)
+        assertTrue("稽查回款应进入当日收入", day.income >= recovered - 1e-6)
         assertEquals(2_000.0, day.other, 1e-6)
         assertEquals(day.outsource, e.state.seasonOutsource, 1e-6)
         assertEquals(day.income, e.state.seasonIncome, 1e-6)
@@ -1099,5 +1099,225 @@ class ThermalEngineTest {
         assertTrue(AccessPolicy.allows(LicenseLevel.PRO, LicenseFeature.THERMAL_ENTRY))
         assertTrue(AccessPolicy.allows(LicenseLevel.DEVELOPER, LicenseFeature.THERMAL_ENTRY))
         assertTrue(AccessPolicy.allows(LicenseLevel.OWNER, LicenseFeature.THERMAL_ENTRY))
+    }
+
+    @Test
+    fun inspectionCopyAndOutsourceVendorsUseJichai() {
+        val e = ThermalEngine(ThermalCatalog.generate(1), ThermalSaveState())
+        e.initNewGame()
+        assertEquals("自建稽查", e.inspectSourceLabel(0))
+        assertEquals("外包稽查", e.inspectSourceLabel(1))
+        assertEquals("不稽查", e.inspectSourceLabel(2))
+        assertEquals("稽查外包", OutsourceType.INSPECTION.label)
+        val plans = OUTSOURCE_PLANS_BY_TYPE[OutsourceType.INSPECTION].orEmpty()
+        assertTrue(plans.isNotEmpty())
+        assertTrue(plans.none { it.vendor.contains("督察") || it.planName.contains("督察") || it.desc.contains("督察") })
+        assertTrue(plans.any { it.vendor == "安盾稽查" })
+        assertTrue(plans.any { it.vendor == "恒信稽查" })
+        assertTrue(e.state.logs.any { it.text.contains("稽查") })
+        assertTrue(e.state.logs.none { it.text.contains("督察") })
+    }
+
+    @Test
+    fun batchSignSkipsSignedDeduplicatesAndWritesSingleLog() {
+        val e = ThermalEngine(ThermalCatalog.generate(1), ThermalSaveState())
+        e.initNewGame()
+        e.state.cash = 1_000_000_000.0
+        val unsigned = e.catalog.communities.filter { !e.isSigned(it.id) }.take(5)
+        val already = e.state.communityStates.keys.first()
+        val ids = unsigned.map { it.id } + already + unsigned.first().id
+        val expectedCost = unsigned.sumOf { e.connectionFee(it) }
+        val logsBefore = e.state.logs.size
+        val res = e.batchExecute(CommunityBatchOp.SIGN, ids)
+        assertTrue(res.ok)
+        assertEquals(5, res.successIds.size)
+        assertEquals(1, res.skipped.size)
+        assertEquals(already, res.skipped[0].first)
+        assertEquals("已签约", res.skipped[0].second)
+        assertEquals(expectedCost, res.spent, 1e-6)
+        assertTrue(unsigned.all { e.isSigned(it.id) })
+        assertEquals(logsBefore + 1, e.state.logs.size)
+        assertTrue(e.state.logs.last().text.contains("批量签约：成功 5 个小区"))
+    }
+
+    @Test
+    fun batchSpendInsufficientFundsLeavesEverythingUntouched() {
+        val e = ThermalEngine(ThermalCatalog.generate(1), ThermalSaveState())
+        e.initNewGame()
+        val targets = e.catalog.communities.filter { !e.isSigned(it.id) }.take(2).map { it.id }
+        e.state.cash = 1.0
+        e.state.debt = e.state.creditLimit
+        val logsBefore = e.state.logs.size
+        val res = e.batchExecute(CommunityBatchOp.SIGN, targets)
+        assertTrue(!res.ok)
+        assertEquals(0, res.successIds.size)
+        assertEquals(0.0, res.spent, 1e-9)
+        assertTrue(res.message.contains("整批未执行"))
+        assertEquals(1.0, e.state.cash, 1e-9)
+        assertEquals(e.state.creditLimit, e.state.debt, 1e-9)
+        assertTrue(targets.none { e.isSigned(it) })
+        assertEquals(logsBefore, e.state.logs.size)
+    }
+
+    @Test
+    fun batchTakeoverAndUtilityEligibilityTransfers() {
+        val e = ThermalEngine(ThermalCatalog.generate(1), ThermalSaveState())
+        e.initNewGame()
+        e.state.cash = 1_000_000_000.0
+        val ids = e.catalog.communities.filter { !e.isSigned(it.id) }.take(3).map { it.id }
+        val signRes = e.batchExecute(CommunityBatchOp.SIGN, ids)
+        assertTrue(signRes.ok)
+        val (a, b, c) = Triple(ids[0], ids[1], ids[2])
+        val sa = e.state.communityStates[a]!!
+        val sb = e.state.communityStates[b]!!
+        val sc = e.state.communityStates[c]!!
+        // 接管：一个已接管初始小区应被跳过
+        val initialTaken = e.state.communityStates.entries.first { it.value.isTaken }.key
+        val takeRes = e.batchExecute(CommunityBatchOp.TAKEOVER, listOf(a, b, initialTaken))
+        assertTrue(takeRes.ok)
+        assertEquals(2, takeRes.successIds.size)
+        assertEquals("已接管", takeRes.skipped.single().second)
+        assertTrue(sa.isTaken && sb.isTaken && sc.isUntaken)
+
+        // 协商水电资格
+        sa.water = 0; sa.elec = 0; sa.friendliness = 60.0
+        sb.water = 2; sb.elec = 2
+        sc.water = 1; sc.elec = 1
+        val dr = e.catalog.community(a)
+        val wr = e.batchExecute(CommunityBatchOp.WATER_ELIGIBILITY, listOf(a, b, c))
+        assertTrue(wr.ok)
+        assertEquals(listOf(a), wr.successIds)
+        assertEquals(e.negotiateWaterCost(dr), wr.spent, 1e-6)
+        assertEquals(1, sa.water)
+        assertEquals(58.0, sa.friendliness, 1e-9)
+        assertEquals("水已过户", wr.skipped[0].second)
+        assertEquals("已具备水过户资格", wr.skipped[1].second)
+        val er = e.batchExecute(CommunityBatchOp.ELEC_ELIGIBILITY, listOf(a, b, c))
+        assertTrue(er.ok)
+        assertEquals(listOf(a), er.successIds)
+        assertEquals(1, sa.elec)
+        assertEquals(56.0, sa.friendliness, 1e-9)
+        assertEquals("电已过户", er.skipped[0].second)
+        assertEquals("已具备电过户资格", er.skipped[1].second)
+
+        // 办理过户：已在办理中的再次批量应跳过
+        val wtr = e.batchExecute(CommunityBatchOp.WATER_TRANSFER, listOf(a, b))
+        assertTrue(wtr.ok)
+        assertEquals(listOf(a), wtr.successIds)
+        assertTrue(sa.waterPendingHour > e.state.gameHour)
+        assertEquals("水已过户", wtr.skipped.single().second)
+        val wtr2 = e.batchExecute(CommunityBatchOp.WATER_TRANSFER, listOf(a))
+        assertTrue(!wtr2.ok)
+        assertEquals("水过户办理中", wtr2.skipped.single().second)
+        val etr = e.batchExecute(CommunityBatchOp.ELEC_TRANSFER, listOf(a, b))
+        assertTrue(etr.ok)
+        assertEquals(listOf(a), etr.successIds)
+        assertTrue(sa.elecPendingHour > e.state.gameHour)
+        assertEquals("电已过户", etr.skipped.single().second)
+    }
+
+    @Test
+    fun batchPriceAdjustmentsRespectTargetsFloorsAndFriendliness() {
+        val e = ThermalEngine(ThermalCatalog.generate(1), ThermalSaveState())
+        e.initNewGame()
+        e.state.cash = 1_000_000_000.0
+        val ids = e.catalog.communities.filter { !e.isSigned(it.id) }.take(6).map { it.id }
+        assertTrue(e.batchExecute(CommunityBatchOp.SIGN, ids).ok)
+        val a = e.state.communityStates[ids[0]]!!
+        val b = e.state.communityStates[ids[1]]!!
+        val c = e.state.communityStates[ids[2]]!!
+        val d = e.state.communityStates[ids[3]]!!
+        // 水价：4.50 → 3.80 共 7 步
+        a.water = 0; a.waterPrice = 4.50; a.friendliness = 60.0
+        b.water = 1; b.waterPrice = 3.80; b.friendliness = 60.0
+        c.water = 2; c.waterPrice = 4.50; c.friendliness = 60.0
+        d.water = 0; d.waterPrice = 3.20; d.friendliness = 60.0
+        val wr = e.batchExecute(CommunityBatchOp.WATER_PRICE, ids.take(4), CommunityBatchParams(waterTarget = 3.80))
+        assertTrue(wr.ok)
+        assertEquals(listOf(ids[0]), wr.successIds)
+        assertEquals(3.80, a.waterPrice, 1e-6)
+        assertEquals(53.0, a.friendliness, 1e-9)
+        assertEquals(listOf("当前水价不高于目标价", "水已过户", "水价已到协商底价 3.20 元/m³"), wr.skipped.map { it.second })
+
+        // 电价：0.78 → 0.68 共 5 步
+        val p = e.state.communityStates[ids[2]]!!
+        val q = e.state.communityStates[ids[3]]!!
+        val r = e.state.communityStates[ids[4]]!!
+        p.elec = 0; p.elecPrice = 0.78; p.friendliness = 60.0
+        q.elec = 0; q.elecPrice = 0.60; q.friendliness = 60.0
+        r.elec = 2; r.elecPrice = 0.78; r.friendliness = 60.0
+        val er = e.batchExecute(CommunityBatchOp.ELEC_PRICE, listOf(ids[2], ids[3], ids[4]), CommunityBatchParams(elecTarget = 0.68))
+        assertTrue(er.ok)
+        assertEquals(listOf(ids[2]), er.successIds)
+        assertEquals(0.68, p.elecPrice, 1e-6)
+        assertEquals(55.0, p.friendliness, 1e-9)
+        assertEquals(listOf("电价已到协商底价 0.60 元/kWh", "电已过户"), er.skipped.map { it.second })
+
+        // 管理返还：5% → 8%，友好度 +1.5；已接管跳过
+        r.takeover = 1
+        q.rebateRate = 0.05; q.friendliness = 60.0
+        val rb = e.batchExecute(CommunityBatchOp.REBATE, listOf(ids[3], ids[4]), CommunityBatchParams(rebateTargetPct = 8))
+        assertTrue(rb.ok)
+        assertEquals(listOf(ids[3]), rb.successIds)
+        assertEquals(0.08, q.rebateRate, 1e-9)
+        assertEquals(61.5, q.friendliness, 1e-9)
+        assertEquals("已接管小区无管理返还", rb.skipped.single().second)
+        val rb2 = e.batchExecute(CommunityBatchOp.REBATE, listOf(ids[3]), CommunityBatchParams(rebateTargetPct = 3))
+        assertTrue(rb2.ok)
+        assertEquals(0.03, q.rebateRate, 1e-9)
+        assertEquals(59.0, q.friendliness, 1e-9)
+    }
+
+    @Test
+    fun batchVoltageAndInspectionPlanAdjustments() {
+        val e = ThermalEngine(ThermalCatalog.generate(1), ThermalSaveState())
+        e.initNewGame()
+        e.state.cash = 1_000_000_000.0
+        val ids = e.catalog.communities.filter { !e.isSigned(it.id) }.take(4).map { it.id }
+        assertTrue(e.batchExecute(CommunityBatchOp.SIGN, ids).ok)
+        val (a, b, c, d) = ids
+        val sa = e.state.communityStates[a]!!
+        val sb = e.state.communityStates[b]!!
+        val sc = e.state.communityStates[c]!!
+        sa.elec = 2; sa.hvUpgraded = false
+        sb.elec = 1; sb.hvUpgraded = false
+        sc.elec = 2; sc.hvUpgraded = true
+        val cashBefore = e.state.cash
+        val unsigned = e.catalog.communities.first { !e.isSigned(it.id) }.id
+        val vr = e.batchExecute(CommunityBatchOp.VOLTAGE, listOf(a, b, c, unsigned))
+        assertTrue(vr.ok)
+        assertEquals(listOf(a), vr.successIds)
+        assertEquals(200_000.0, vr.spent, 1e-9)
+        assertTrue(sa.hvUpgraded)
+        assertEquals(cashBefore - 200_000.0, e.state.cash, 1e-6)
+        assertEquals(listOf("需先完成电过户", "已增容至 1kV 以上", "未签约"), vr.skipped.map { it.second })
+
+        // 稽查方案：来源/频次可分别调整，未选择或无需调整均不执行
+        for (id in ids) {
+            val s = e.state.communityStates[id]!!
+            s.inspectSource = 1; s.inspectFreq = 1
+        }
+        val logsBefore = e.state.logs.size
+        val ir = e.batchExecute(CommunityBatchOp.INSPECT_PLAN, listOf(a, b, unsigned), CommunityBatchParams(inspectSource = 2))
+        assertTrue(ir.ok)
+        assertEquals(listOf(a, b), ir.successIds)
+        assertEquals(2, sa.inspectSource)
+        assertEquals(1, sa.inspectFreq)
+        assertEquals(2, sb.inspectSource)
+        assertEquals("未签约", ir.skipped.single().second)
+        assertEquals(logsBefore + 1, e.state.logs.size)
+        assertTrue(e.state.logs.last().text.contains("不稽查 / 频次不变"))
+
+        val ir2 = e.batchExecute(CommunityBatchOp.INSPECT_PLAN, listOf(a), CommunityBatchParams(inspectFreq = 3))
+        assertTrue(ir2.ok)
+        assertEquals(2, sa.inspectSource)
+        assertEquals(3, sa.inspectFreq)
+        val same = e.batchExecute(CommunityBatchOp.INSPECT_PLAN, listOf(a), CommunityBatchParams(inspectSource = 2))
+        assertTrue(!same.ok)
+        assertEquals("稽查方案无需调整", same.skipped.single().second)
+        val none = e.batchExecute(CommunityBatchOp.INSPECT_PLAN, listOf(a), CommunityBatchParams())
+        assertTrue(!none.ok)
+        assertEquals("未选择要调整的稽查项", none.skipped.single().second)
+        assertTrue(e.state.communityStates[d]!!.inspectFreq == 1)
     }
 }
