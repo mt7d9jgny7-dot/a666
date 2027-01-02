@@ -6,7 +6,7 @@ import kotlin.math.roundToInt
 import kotlin.math.sin
 
 /**
- * 菏泽市牡丹区历史气候温度模型。
+ * H市牡丹区历史气候温度模型。
  * 数据源：Open-Meteo Historical Weather API（ERA5 再分析），牡丹区坐标 35.252°N, 115.480°E，
  * 时段 1985-01-01 至 2024-12-31，共 40 年 14,610 天逐日平均/最低/最高气温。
  * 365 天年内日气候值：日均温按 40 年同日平均后做 ±5 天循环平滑；

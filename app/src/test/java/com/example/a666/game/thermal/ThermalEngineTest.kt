@@ -104,6 +104,83 @@ class ThermalEngineTest {
     }
 
     @Test
+    fun heatingModesCoverAllCombinationsAndStayWithinDistributionTarget() {
+        val c = ThermalCatalog.generate(4)
+        for (city in c.cities) {
+            val list = c.communitiesOfCity(city.index)
+            for (d in list) {
+                val shares = HeatingMode.values().map { d.heatingModeShare(it) }
+                assertTrue("${d.name} 采暖份额越界", shares.all { it >= -1e-9 && it <= 1.0 + 1e-9 })
+                assertEquals("${d.name} 采暖份额合计应为 1", 1.0, shares.sum(), 1e-9)
+                assertTrue("${d.name} 至少一种采暖模式", d.heatingModes.isNotEmpty())
+                if (d.warmAirShare > 1e-9) {
+                    assertTrue("${d.name} 非居民占比不足却出现热风", d.nonResRatio >= HEATING_MODE_WARM_AIR_MIN_NONRES - 1e-9)
+                    assertTrue("${d.name} 热风份额越界", d.warmAirShare <= HEATING_MODE_WARM_AIR_MAX_SHARE + 1e-9)
+                }
+                assertEquals(HeatingMode.values().sumOf { it.heatFactor * d.heatingModeShare(it) }, d.modeHeatFactor, 1e-9)
+            }
+            val combos = list.groupBy { d -> d.heatingModes.sumOf { it.bit } }
+            // 14 种有效组合（不含纯热风）每种至少 2 个；纯暖气片/纯水地暖各至少 6 个，纯风机盘管至少 2 个
+            for (m in 1..15) if (m != 8) assertTrue("${city.name} 采暖组合 $m 至少 2 个", (combos[m]?.size ?: 0) >= 2)
+            assertTrue("不应出现纯热风小区", (combos[8]?.size ?: 0) == 0)
+            assertTrue((combos[1]?.size ?: 0) >= 6)
+            assertTrue((combos[2]?.size ?: 0) >= 6)
+            assertTrue((combos[4]?.size ?: 0) >= 2)
+        }
+        val h = c.communitiesOfCity(0)
+        val area = h.sumOf { it.heatingArea }
+        val targets = doubleArrayOf(0.52, 0.39, 0.06, 0.03)
+        for ((idx, mode) in HeatingMode.values().withIndex()) {
+            val share = h.sumOf { it.heatingArea * it.heatingModeShare(mode) } / area
+            assertTrue("H 市 ${mode.label} 面积占比 $share 偏离目标 ${targets[idx]}", kotlin.math.abs(share - targets[idx]) <= 0.04)
+        }
+    }
+
+    @Test
+    fun heatingModeFactorAppliesToPeakDemandAndComfortOffset() {
+        val c = ThermalCatalog.generate(1)
+        val pureRadiator = c.communities.first { it.heatingModes == listOf(HeatingMode.RADIATOR) }
+        val pureFloor = c.communities.first { it.heatingModes == listOf(HeatingMode.FLOOR) }
+        assertEquals(1.04, pureRadiator.modeHeatFactor, 1e-9)
+        assertEquals(0.92, pureFloor.modeHeatFactor, 1e-9)
+        assertEquals(0.5, pureFloor.modeComfortOffset, 1e-9)
+        assertEquals(-0.3, c.communities.first { it.heatingModes == listOf(HeatingMode.FAN_COIL) }.modeComfortOffset, 1e-9)
+
+        val st = ThermalSaveState()
+        val e = ThermalEngine(c, st)
+        st.communityStates[pureRadiator.id] = CommunityState(heatingRate = 1.0)
+        val expected = pureRadiator.heatingArea * pureRadiator.energyClass.heatLoadW * 1.04 / 1_000_000.0
+        assertEquals(expected, e.peakDemandMW(weather = 1.0), 1e-9)
+        st.communityStates.clear()
+        st.communityStates[pureFloor.id] = CommunityState(heatingRate = 1.0)
+        val expectedFloor = pureFloor.heatingArea * pureFloor.energyClass.heatLoadW * 0.92 / 1_000_000.0
+        assertEquals(expectedFloor, e.peakDemandMW(weather = 1.0), 1e-9)
+    }
+
+    @Test
+    fun activeHeatingModeSharesAreAreaWeightedAndOldSaveReadsModes() {
+        val c = ThermalCatalog.generate(1)
+        val e = ThermalEngine(c, ThermalSaveState())
+        e.initNewGame()
+        val shares = e.activeHeatingModeShares()
+        assertEquals(1.0, shares.sum(), 1e-9)
+        val ids = e.activeIds()
+        val area = ids.sumOf { c.community(it).heatingArea }
+        val expected = doubleArrayOf(0.0, 0.0, 0.0, 0.0)
+        for (id in ids) {
+            val d = c.community(id)
+            for ((idx, mode) in HeatingMode.values().withIndex()) expected[idx] += d.heatingArea * d.heatingModeShare(mode) / area
+        }
+        for (i in 0..3) assertEquals(expected[i], shares[i], 1e-9)
+        assertTrue(e.activeModeHeatFactor() in 0.92..1.16)
+
+        val target = c.communities.first { it.heatingModes.size >= 2 }
+        val e2 = ThermalEngine(ThermalCatalog.generate(1), e.state)
+        assertEquals(target.modeHeatFactor, e2.catalog.community(target.id).modeHeatFactor, 1e-9)
+        assertEquals(target.heatingModeMixLabel, e2.catalog.community(target.id).heatingModeMixLabel)
+    }
+
+    @Test
     fun heatingRateBaseDistributionIs15To95() {
         val c = ThermalCatalog.generate(1)
         val rates = c.communities.map { it.heatingRate }

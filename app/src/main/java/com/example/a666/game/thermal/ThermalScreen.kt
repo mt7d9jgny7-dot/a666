@@ -248,13 +248,14 @@ private fun GameGuidePage() {
             "二、时间与天气",
             "时间流速：基础倍率下现实 1 秒 = 游戏 1 小时，24 秒 = 1 游戏日；顶部时间显示到分钟，分钟随现实时间跳动。达到对应 Key 级别后可在设置页开启全局加速（1x/2x/4x/8x/16x/32x/64x/128x，仅显示自己 Key 可用档位）。",
             "供暖季：每年 11 月 15 日至次年 3 月 15 日，共 121 天；10 月 1 日进入收费期并重置本季账目与当季累计热量，其余时间为准备期/非供暖季。",
-            "天气采用菏泽市牡丹区多年历史气候均值叠加小幅随机波动：冬季寒冷、夏季炎热，日间 15 点左右最高、凌晨 3 点左右最低；11 月 20 日前后可能触发寒潮，气温骤降并持续数天，热负荷会明显上升。",
+            "天气采用H市牡丹区多年历史气候均值叠加小幅随机波动：冬季寒冷、夏季炎热，日间 15 点左右最高、凌晨 3 点左右最低；11 月 20 日前后可能触发寒潮，气温骤降并持续数天，热负荷会明显上升。",
             "离线封顶：单次离线最多结算 86400 游戏小时（基础倍率下为 24 真实小时），加速倍率会同步放大离线结算速度。"
         )
         GuideSection(
             "三、小区与热费",
             "小区按片区和规模分布，接入需要缴纳并网/接管费用；小区分「未接管」与「已接管」：未接管由物业代收代缴，按物业上缴比例、户数与面积核定送热量；已接管由公司直接向居民收费，可享受更高收缴率，同时承担水电成本。",
             "房屋按电梯、步梯、平房、别墅四类构成，可单一类型成片，也可两两、三三混搭或四类全有；各类型按各自公摊率区间随机（电梯 15%–30%、步梯 5%–12%、平房 2%–6%、别墅 2%–10%），套内折算率 = 1 − 按户数加权的公摊率，计费供暖面积 = 总建筑面积 × 套内折算率。",
+            "采暖模式：小区按暖气片、水地暖、风机盘管、热风与暖风机四类末端构成，可单一模式或混搭；综合热耗系数分别为 1.04、0.92、1.02、1.16，体感修正 0℃、+0.5℃、−0.3℃、−1.0℃。水地暖设计供水 35–45℃、暖气片 75/50℃；热风与暖风机只出现在非居民占比 ≥10% 的小区且单小区不超过 15%。旧档直接生效，不做末端改造。",
             "水电：可办理水、电过户（需等待办理天数），过户后执行居民价格；也可与物业或供电/供水方协商价格、申请增容，价格存在底价下限。",
             "热费收入按缴纳节奏入账：10/1–11/10 预收约 40%，11/11–12/1 集中缴费约 55%，12/2–12/20 约 4%，12/21–1/15 约 1%，1 月 16 日后不再自动确认收入；每日、每小时带可复现随机起伏。",
             "欠费可安排稽查（按欠费户计费等方案）或使用总经理「全员催收」，提高收缴率与回款；满意度低会滋生投诉并拖累口碑。"
@@ -843,12 +844,13 @@ private fun CommunityDetail(engine: ThermalEngine, id: Int, rev: Int, onBack: ()
             TRow("总建筑面积", fmtArea(d.totalArea) + "（${d.buildings} 栋 / ${d.households} 户）")
             TRow("计费供暖面积", fmtArea(d.heatingArea) + "（套内折算 ${(d.usableRatio * 100).roundToInt()}%）")
             TRow("房屋形态", d.housingMixLabel)
-            TRow("房屋构成（上）", "电梯 ${d.elevatorHouseholds} 户 · 步梯 ${d.walkupHouseholds} 户")
-            TRow("房屋构成（下）", "平房 ${d.bungalowHouseholds} 户 · 别墅 ${d.villaHouseholds} 户")
+            TRow("房屋构成", "电梯 ${d.elevatorHouseholds} 户 · 步梯 ${d.walkupHouseholds} 户\n平房 ${d.bungalowHouseholds} 户 · 别墅 ${d.villaHouseholds} 户")
             val commonParts = listOf(HouseType.ELEVATOR, HouseType.WALKUP, HouseType.BUNGALOW, HouseType.VILLA)
                 .filter { d.householdsOf(it) > 0 }
                 .joinToString(" · ") { "${it.label}${(d.commonRatioOf(it) * 100).roundToInt()}%" }
             TRow("公摊率加权", "$commonParts → 套内 ${(d.usableRatio * 100).roundToInt()}%")
+            val comfortSign = if (d.modeComfortOffset >= 0) "+" else ""
+            TRow("采暖模式", "${d.heatingModeMixLabel}\n主导 ${d.dominantHeatingMode.label} · 热耗系数 ${String.format("%.2f", d.modeHeatFactor)} · 体感 ${comfortSign}${String.format("%.1f", d.modeComfortOffset)}℃")
             TRow("建筑/收费", "${d.energyClass.label} · 非居民 ${(d.nonResRatio * 100).roundToInt()}% · 低保 ${(d.lowIncomeRatio * 100).roundToInt()}%")
             TRow("入住/基础用暖率", "${(d.occupancy * 100).roundToInt()}% / ${(d.heatingRate * 100).roundToInt()}%")
             TRow("换热站/管网", "站龄 ${d.stationAge} 年 · 一次网（热源→换热站）${d.pipeLengthKm} km")
@@ -1649,6 +1651,13 @@ private fun ReportTab(engine: ThermalEngine, rev: Int, onReset: () -> Unit) {
             TRow("自有热源", "${st.ownedPlants.size} 座 · 在建 ${st.buildProjects.size} 个")
             TRow("对外供热合同余量", fmtGJ(st.sourceStates.values.filter { it.contracted }.sumOf { it.contractQtyGJ }))
             TRow("典型热耗目标", "普通建筑 0.36 GJ/㎡·季（节能 0.30 / 老旧 0.42）")
+            val modeShares = engine.activeHeatingModeShares()
+            if (modeShares.sum() > 0.0) {
+                TRow("采暖模式", "暖气片 ${(modeShares[0] * 100).roundToInt()}% · 水地暖 ${(modeShares[1] * 100).roundToInt()}%\n风机盘管 ${(modeShares[2] * 100).roundToInt()}% · 热风与暖风机 ${(modeShares[3] * 100).roundToInt()}%")
+                TRow("地暖覆盖/热耗", "水地暖 ${(modeShares[1] * 100).roundToInt()}% · 平均热耗系数 ${String.format("%.2f", engine.activeModeHeatFactor())}")
+            } else {
+                TRow("采暖模式", "-")
+            }
         }
         Spacer(Modifier.height(7.dp))
         TCard("最近日台账") {

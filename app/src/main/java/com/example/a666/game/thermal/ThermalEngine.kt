@@ -422,6 +422,29 @@ class ThermalEngine(
         d.heatingArea * s.heatingRate
     }
     fun activeAreaWan(): Double = signedUsableArea() / 10_000.0
+    /** 在供小区采暖末端构成（按计费供暖面积加权，顺序 暖气片/水地暖/风机盘管/热风） */
+    fun activeHeatingModeShares(): DoubleArray {
+        val out = DoubleArray(4)
+        var total = 0.0
+        for (id in activeIds()) {
+            val d = catalog.community(id)
+            val a = d.heatingArea
+            if (a <= 0.0) continue
+            total += a
+            out[0] += a * d.radiatorShare
+            out[1] += a * d.floorShare
+            out[2] += a * d.fanCoilShare
+            out[3] += a * d.warmAirShare
+        }
+        if (total > 0.0) for (i in 0..3) out[i] /= total
+        return out
+    }
+    fun activeModeHeatFactor(): Double {
+        val shares = activeHeatingModeShares()
+        var v = 0.0
+        for (i in HeatingMode.values().indices) v += shares[i] * HeatingMode.values()[i].heatFactor
+        return v
+    }
 
     fun staffCount(): Int = state.staff.values.sum()
     fun effectiveStaff(): Int = staffCount() + seasonalStaffCount()
@@ -543,7 +566,7 @@ class ThermalEngine(
         for (id in state.communityStates.keys) {
             val d = catalog.community(id); val s = state.communityStates[id]!!
             val warm = d.heatingArea * s.heatingRate
-            mw += warm * d.energyClass.heatLoadW * weather * tempFactor / 1_000_000.0
+            mw += warm * d.energyClass.heatLoadW * d.modeHeatFactor * weather * tempFactor / 1_000_000.0
         }
         return mw
     }
@@ -720,7 +743,7 @@ class ThermalEngine(
     /** 未过户电站与物业压价：每次 -0.02 元/kWh，底价 0.60，友好度 -1 */
     fun bargainElecPrice(id: Int): String {
         val s = state.communityStates[id] ?: return "尚未签约"
-        if (s.elec == 2) return "已过户执行山东省居民电价，无需协商"
+        if (s.elec == 2) return "已过户执行H市居民电价，无需协商"
         if (s.elecPrice <= 0.60 + 1e-6) return "电价已到协商底价 0.60 元/kWh"
         s.elecPrice = (max(0.60, s.elecPrice - 0.02) * 100).roundToInt() / 100.0
         s.friendliness = max(5.0, s.friendliness - 1.0)
@@ -1633,7 +1656,7 @@ class ThermalEngine(
                 inspectCommunity(id, manual = false)
             }
             val warm = def.heatingArea * s.heatingRate
-            val demandGJ = warm * def.energyClass.heatGJ / (121.0 * 24.0) * wf * roomTempHeatFactor()
+            val demandGJ = warm * def.energyClass.heatGJ * def.modeHeatFactor / (121.0 * 24.0) * wf * roomTempHeatFactor()
             val k = planHeatFactor(s)
             val planHeat = demandGJ * k
             val lossFactor = (1.0 + def.energyClass.baseLoss * (1.0 - leakReduce) - heatSave).coerceAtLeast(1.01)
@@ -1652,8 +1675,9 @@ class ThermalEngine(
                 state.today.utility += (waterCost + elecCost) * (1.0 - utilitySave).coerceAtLeast(0.0)
             }
             totalHeatToBuy += purchasedFull * suppliedFraction
-            // 满意度：按实际室温向目标舒适度缓慢靠拢
-            val baseComfort = (ROOM_TEMP_COMFORT_BASE + (roomTemp - ROOM_TEMP_COMFORT_REF) * ROOM_TEMP_COMFORT_PER_DEG -
+            // 满意度：按实际室温向目标舒适度缓慢靠拢；采暖末端只修正体感温度，不改变室温达标判定与年度用暖率反馈
+            val perceivedTemp = roomTemp + def.modeComfortOffset
+            val baseComfort = (ROOM_TEMP_COMFORT_BASE + (perceivedTemp - ROOM_TEMP_COMFORT_REF) * ROOM_TEMP_COMFORT_PER_DEG -
                 staffPenalty + staffSatBonus + (smart?.satisfactionBoost ?: 0.0) + (pipe?.satisfactionBoost ?: 0.0) +
                 (secondary?.satisfactionBoost ?: 0.0) + (call?.satisfactionBoost ?: 0.0) +
                 (seasonal?.satisfactionBoost ?: 0.0) + prepBonus).coerceIn(30.0, 100.0)

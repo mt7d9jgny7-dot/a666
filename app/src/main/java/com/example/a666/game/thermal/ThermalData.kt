@@ -231,6 +231,20 @@ enum class EnergyClass(val label: String, val heatGJ: Double, val heatLoadW: Dou
     OLD("老旧建筑", 0.42, 52.0, 0.085, 1.18)
 }
 
+/**
+ * 采暖末端模式：集中水系统四类，可单独存在或混搭。
+ * heatFactor 为综合热耗系数（1.00=旧版平均水平），comfortOffset 为体感温度修正（℃）。
+ */
+enum class HeatingMode(
+    val bit: Int, val label: String, val heatFactor: Double,
+    val comfortOffset: Double, val supplyTempLabel: String
+) {
+    RADIATOR(1, "暖气片", 1.04, 0.0, "75/50℃"),
+    FLOOR(2, "水地暖", 0.92, 0.5, "35–45℃"),
+    FAN_COIL(4, "风机盘管", 1.02, -0.3, "45–60℃"),
+    WARM_AIR(8, "热风与暖风机", 1.16, -1.0, "60–80℃")
+}
+
 data class CityDef(val index: Int, val name: String, val districts: List<String>, val communityCount: Int)
 
 /** 房屋类型：可单独存在、两两/三三混搭或四类全有 */
@@ -270,6 +284,10 @@ data class CommunityDef(
     val walkupCommonRatio: Double,
     val bungalowCommonRatio: Double,
     val villaCommonRatio: Double,
+    val radiatorShare: Double,
+    val floorShare: Double,
+    val fanCoilShare: Double,
+    val warmAirShare: Double,
     val stationAge: Int,
     val pipeLengthKm: Double
 ) {
@@ -298,6 +316,36 @@ data class CommunityDef(
         HouseType.BUNGALOW -> bungalowCommonRatio
         HouseType.VILLA -> villaCommonRatio
     }
+    fun heatingModeShare(mode: HeatingMode): Double = when (mode) {
+        HeatingMode.RADIATOR -> radiatorShare
+        HeatingMode.FLOOR -> floorShare
+        HeatingMode.FAN_COIL -> fanCoilShare
+        HeatingMode.WARM_AIR -> warmAirShare
+    }
+    val heatingModes: List<HeatingMode>
+        get() = HeatingMode.values().filter { heatingModeShare(it) > 1e-9 }
+    val heatingMixLabel: String
+        get() {
+            val modes = heatingModes
+            return if (modes.size == 1) "纯${modes[0].label}" else modes.joinToString("+") { it.label }
+        }
+    val heatingModeMixLabel: String
+        get() = HeatingMode.values().filter { heatingModeShare(it) > 1e-9 }
+            .joinToString(" · ") { "${it.label}${(heatingModeShare(it) * 100).roundToInt()}%" }
+    val dominantHeatingMode: HeatingMode
+        get() = HeatingMode.values().maxByOrNull { heatingModeShare(it) } ?: HeatingMode.RADIATOR
+    val modeHeatFactor: Double
+        get() {
+            var v = 0.0
+            for (m in HeatingMode.values()) v += heatingModeShare(m) * m.heatFactor
+            return v
+        }
+    val modeComfortOffset: Double
+        get() {
+            var v = 0.0
+            for (m in HeatingMode.values()) v += heatingModeShare(m) * m.comfortOffset
+            return v
+        }
     val blendedHeatPrice: Double
         get() = (1.0 - nonResRatio - lowIncomeRatio) * HEAT_PRICE_RESIDENT +
             nonResRatio * HEAT_PRICE_NONRES + lowIncomeRatio * HEAT_PRICE_LOW
@@ -359,6 +407,9 @@ fun inspectionArrearsFee(elevator: Int, walkup: Int, detached: Int): Double =
 
 const val COMMUNITIES_PER_DISTRICT = 100
 val CITY_COMMUNITY_COUNTS = intArrayOf(1000, 900, 1100, 1300)
+/** 单小区热风与暖风机份额上限；仅非居民占比达到门槛的小区可出现 */
+const val HEATING_MODE_WARM_AIR_MAX_SHARE = 0.15
+const val HEATING_MODE_WARM_AIR_MIN_NONRES = 0.10
 
 private val DISTRICTS_H = listOf("东城", "西城", "南城", "北城", "高新", "经开", "老城", "新城", "滨河", "临港")
 private val DISTRICTS_EXTRA_POOL = listOf(
@@ -603,11 +654,168 @@ data class ThermalCatalog(
             return counts
         }
 
+        /** 按片区、建筑年代、房屋形态与非居民占比计算四类采暖末端目标占比（顺序 暖气片/水地暖/风机盘管/热风） */
+        private fun heatingTargetShares(dIdx: Int, def: CommunityDef): DoubleArray {
+            val base = when (districtProfile(dIdx)) {
+                1 -> doubleArrayOf(0.62, 0.29, 0.06, 0.03) // 老城：暖气片为主
+                2 -> doubleArrayOf(0.24, 0.67, 0.07, 0.02) // 新区：水地暖为主
+                else -> doubleArrayOf(0.47, 0.43, 0.07, 0.03)
+            }
+            var r = base[0]; var f = base[1]; var c = base[2]; var w = base[3]
+            when (def.energyClass) {
+                EnergyClass.SAVING -> { r -= 0.10; f += 0.09; c += 0.01 }
+                EnergyClass.OLD -> { r += 0.10; f -= 0.09; c -= 0.01 }
+                EnergyClass.NORMAL -> {}
+            }
+            val hh = def.households.toDouble().coerceAtLeast(1.0)
+            val e = def.elevatorHouseholds.toDouble() / hh
+            val wk = def.walkupHouseholds.toDouble() / hh
+            val b = def.bungalowHouseholds.toDouble() / hh
+            val v = def.villaHouseholds.toDouble() / hh
+            val lowRise = wk + b
+            r += lowRise * 0.12
+            f -= lowRise * 0.10
+            c -= lowRise * 0.02
+            val highRise = e + v
+            f += highRise * 0.05
+            c += v * 0.20
+            r -= v * 0.12
+            if (def.nonResRatio >= HEATING_MODE_WARM_AIR_MIN_NONRES) {
+                w += (def.nonResRatio - HEATING_MODE_WARM_AIR_MIN_NONRES) * 0.12
+                c += (def.nonResRatio - HEATING_MODE_WARM_AIR_MIN_NONRES) * 0.15
+            } else {
+                w = 0.0
+            }
+            r = r.coerceAtLeast(0.01)
+            f = f.coerceAtLeast(0.01)
+            c = c.coerceAtLeast(0.01)
+            w = w.coerceIn(0.0, HEATING_MODE_WARM_AIR_MAX_SHARE)
+            val sum = r + f + c + w
+            return doubleArrayOf(r / sum, f / sum, c / sum, w / sum)
+        }
+
+        private fun pickHeatingMask(rnd: Random, profile: Int, allowWarm: Boolean): Int {
+            val p = when (profile) {
+                1 -> doubleArrayOf(0.92, 0.55, 0.22, if (allowWarm) 0.30 else 0.0)
+                2 -> doubleArrayOf(0.55, 0.95, 0.30, if (allowWarm) 0.18 else 0.0)
+                else -> doubleArrayOf(0.85, 0.80, 0.28, if (allowWarm) 0.22 else 0.0)
+            }
+            var mask = 0
+            for (i in 0..3) if (rnd.nextDouble() < p[i]) mask = mask or (1 shl i)
+            if (mask == 0) mask = when (profile) { 1 -> 1; 2 -> 2; else -> 3 }
+            if (mask == 8) mask = 8 or if (profile == 2) 2 else 1
+            if (!allowWarm) mask = mask and 7
+            if (mask == 0) mask = 1
+            return mask
+        }
+
+        /** 在 mask 指定的模式之间按目标权重分配 0.1% 份额，合计严格为 1 */
+        private fun allocateHeatingShares(mask: Int, targets: DoubleArray, rnd: Random): DoubleArray {
+            val out = DoubleArray(4)
+            val allowed = (0..3).filter { (mask and (1 shl it)) != 0 }
+            if (allowed.isEmpty()) { out[0] = 1.0; return out }
+            if (allowed.size == 1) { out[allowed[0]] = 1.0; return out }
+            val weights = DoubleArray(4)
+            var sum = 0.0
+            for (t in allowed) {
+                weights[t] = targets[t].coerceAtLeast(0.004) * (0.55 + rnd.nextDouble() * 0.9)
+                sum += weights[t]
+            }
+            val units = 1000
+            val remain = units - allowed.size
+            val unitsArr = IntArray(4)
+            val frac = DoubleArray(4)
+            var assigned = 0
+            for (t in allowed) {
+                val exact = 1.0 + remain * weights[t] / sum
+                val base = floor(exact).toInt()
+                unitsArr[t] = base
+                frac[t] = exact - base
+                assigned += base
+            }
+            while (assigned < units) {
+                var best = allowed[0]
+                for (t in allowed) if (frac[t] > frac[best]) best = t
+                unitsArr[best]++
+                frac[best] = -1.0
+                assigned++
+            }
+            if (unitsArr[3] > 150) {
+                var excess = unitsArr[3] - 150
+                unitsArr[3] = 150
+                val others = allowed.filter { it != 3 }
+                var idx = 0
+                while (excess > 0) {
+                    unitsArr[others[idx % others.size]]++
+                    idx++
+                    excess--
+                }
+            }
+            for (t in allowed) out[t] = unitsArr[t] / 1000.0
+            return out
+        }
+
+        /**
+         * 给一座城市全部小区分配采暖末端构成：
+         * 1) 保底覆盖 14 种有效组合（不含纯热风）各至少 2 个，纯暖气片/纯水地暖各至少 6 个，纯风机盘管至少 2 个；
+         * 2) 其余小区按片区画像随机组合，热风只在非居民占比 ≥10% 的小区出现且单小区 ≤15%；
+         * 3) 使用独立随机序列，不改动既有房屋、公摊、用暖率等随机结果。
+         */
+        private fun assignHeatingModes(cityIndex: Int, start: Int, out: MutableList<CommunityDef>) {
+            val n = out.size - start
+            if (n <= 0) return
+            val masks = IntArray(n)
+            val used = BooleanArray(n)
+            val quotas = ArrayList<Int>()
+            for (m in 1..15) if (m != 8) { quotas.add(m); quotas.add(m) }
+            repeat(4) { quotas.add(1); quotas.add(2) }
+            val qRnd = Random(0x51A7C0DEL * (cityIndex + 5))
+            for (mask in quotas) {
+                val warm = (mask and 8) != 0
+                val pool = (0 until n).filter { i ->
+                    val d = out[start + i]
+                    !used[i] && (!warm || d.nonResRatio >= HEATING_MODE_WARM_AIR_MIN_NONRES)
+                }
+                if (pool.isEmpty()) continue
+                val pref: List<Int> = when {
+                    mask == 1 -> pool.filter { districtProfile(it / COMMUNITIES_PER_DISTRICT) == 1 || out[start + it].energyClass == EnergyClass.OLD }
+                    mask == 2 -> pool.filter { districtProfile(it / COMMUNITIES_PER_DISTRICT) == 2 || out[start + it].energyClass == EnergyClass.SAVING }
+                    mask == 4 -> pool.filter { out[start + it].villaHouseholds > 0 || out[start + it].nonResRatio >= 0.12 }
+                    warm -> pool.filter { out[start + it].nonResRatio >= 0.12 }.ifEmpty { pool }
+                    else -> pool.filter { districtProfile(it / COMMUNITIES_PER_DISTRICT) == 0 }
+                }
+                val candidates = pref.ifEmpty { pool }
+                val chosen = candidates[qRnd.nextInt(candidates.size)]
+                used[chosen] = true
+                masks[chosen] = mask
+            }
+            val pRnd = Random(0x7F4A7C15L * (cityIndex + 11))
+            for (i in 0 until n) {
+                if (masks[i] != 0) continue
+                val d = out[start + i]
+                val profile = districtProfile(i / COMMUNITIES_PER_DISTRICT)
+                masks[i] = pickHeatingMask(pRnd, profile, d.nonResRatio >= HEATING_MODE_WARM_AIR_MIN_NONRES)
+            }
+            for (i in 0 until n) {
+                val def = out[start + i]
+                val allowWarm = def.nonResRatio >= HEATING_MODE_WARM_AIR_MIN_NONRES
+                val mask = if (allowWarm) masks[i] else masks[i] and 7
+                val targets = heatingTargetShares(i / COMMUNITIES_PER_DISTRICT, def)
+                val rnd = Random(def.id * 43L + cityIndex * 17L + 0x2F6E2B1L)
+                val s = allocateHeatingShares(mask, targets, rnd)
+                out[start + i] = def.copy(
+                    radiatorShare = s[0], floorShare = s[1],
+                    fanCoilShare = s[2], warmAirShare = s[3]
+                )
+            }
+        }
+
         private fun buildCityCommunities(
             cityIndex: Int, cityName: String, districts: List<String>, communityCount: Int, out: MutableList<CommunityDef>
         ) {
             val used = HashSet<String>()
             val masks = buildPatternMasks(cityIndex, communityCount)
+            val cityStart = out.size
             var local = 0
             for (dIdx in districts.indices) {
                 val district = districts[dIdx]
@@ -695,12 +903,14 @@ data class ThermalCatalog(
                             bungalowHouseholds = houses[2], villaHouseholds = houses[3],
                             elevatorCommonRatio = common[0], walkupCommonRatio = common[1],
                             bungalowCommonRatio = common[2], villaCommonRatio = common[3],
+                            radiatorShare = 0.52, floorShare = 0.39, fanCoilShare = 0.06, warmAirShare = 0.03,
                             stationAge = stationAge, pipeLengthKm = pipeKm
                         )
                     )
                     local++
                 }
             }
+            assignHeatingModes(cityIndex, cityStart, out)
         }
 
         private fun hSources(): List<SourceDef> = listOf(
