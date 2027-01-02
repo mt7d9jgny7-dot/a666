@@ -36,10 +36,16 @@ object OaDbHealth {
 object OaPrefs {
     private const val FILE = "oa_checkin"
     private const val K_ENABLED = "enabled"
+    private const val K_SKIP_OUTING = "skip_when_outing"
 
     private fun sp(ctx: Context) = ctx.applicationContext.getSharedPreferences(FILE, Context.MODE_PRIVATE)
     fun enabled(ctx: Context): Boolean = sp(ctx).getBoolean(K_ENABLED, false)
     fun setEnabled(ctx: Context, on: Boolean) = sp(ctx).edit().putBoolean(K_ENABLED, on).commit()
+
+    /** 外出报告单覆盖当前时刻时跳过打卡（默认关闭，主开关打开时才生效）。 */
+    fun skipWhenOuting(ctx: Context): Boolean = sp(ctx).getBoolean(K_SKIP_OUTING, false)
+    fun setSkipWhenOuting(ctx: Context, on: Boolean) =
+        sp(ctx).edit().putBoolean(K_SKIP_OUTING, on).commit()
 }
 
 /**
@@ -375,9 +381,12 @@ object OaPinStore {
 
 /** 执行记录（oa_checkin_log）。只保留当天：界面只看今天，跨天自动清空。 */
 object OaLogStore {
+    const val CODE_SKIPPED_OUTING = "SKIPPED_OUTING"
+
     /**
      * 写一次尝试的结果。唯一索引保证一个时段只有一行：
      * - 这一行已经成功过：后面任何失败/重复成功都不覆盖（成功一次即止，界面与判重都以它为准）；
+     * - 这一行已经「因外出单跳过」：后面的非成功写入不覆盖（保留跳过状态）；
      * - 这一行还没成功：合并写入，提交时刻取最早那次，地点/OA 时间沿用已有值。
      * 真正的读改写判断在 DAO 的 @Transaction 方法里完成，并发写入不会把成功刷回失败。
      */
@@ -386,6 +395,7 @@ object OaLogStore {
             val dao = ViolationDatabase.get(ctx).oaCheckinLogDao()
             val old = dao.find(log.accountId, log.date, log.windowIndex)
             if (old != null && old.success) return@runCatching
+            if (old != null && old.errcode == CODE_SKIPPED_OUTING && !log.success) return@runCatching
             val merged = log.copy(
                 submittedAt = when {
                     log.submittedAt > 0 && old != null && old.submittedAt in 1 until log.submittedAt ->
@@ -444,6 +454,20 @@ object OaLogStore {
             ViolationDatabase.get(ctx).oaCheckinLogDao()
                 .successCount(OaTime.dateKey(), windowIndex, accountId) > 0
         }.getOrDefault(false)
+    }
+
+    /** 今天该时段的那一行记录（未成功/未跳过时可能为 null）。 */
+    suspend fun todayLog(ctx: Context, accountId: Long, windowIndex: Int): OaLog? = withContext(Dispatchers.IO) {
+        runCatching {
+            ViolationDatabase.get(ctx).oaCheckinLogDao()
+                .find(accountId, OaTime.dateKey(), windowIndex)?.let(::toLog)
+        }.getOrNull()
+    }
+
+    /** 已成功，或已因外出报告单覆盖而跳过：都算该时段今天已处理，不再补打/重复查询。 */
+    suspend fun hasSettledToday(ctx: Context, accountId: Long, windowIndex: Int): Boolean {
+        val row = todayLog(ctx, accountId, windowIndex) ?: return false
+        return row.success || row.errcode == CODE_SKIPPED_OUTING
     }
 
     /** 清掉非今天的记录；打卡开跑和进入页面时各调一次，保证库里只有当天数据。 */

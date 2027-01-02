@@ -213,11 +213,66 @@ object OaCheckinRunner {
                 return@withContext failWith(account.id, "还没到本时段窗口", "EARLY")
             }
 
-            // ① 本地「一次即止」：这个账号这个时段今天已经成功过一次，后面任何触发都不再提交
-            if (logIndex >= 0 && OaLogStore.hasSuccessToday(ctx, account.id, logIndex)) {
-                return@withContext OaRunResult(
-                    true, "本时段今天已经打卡成功，不再重复提交", "ALREADY_LOCAL", ""
-                )
+            // ① 本地「一次即止」：这个账号这个时段今天已经成功过一次，后面任何触发都不再提交；
+            //    已因外出报告单覆盖而跳过，也按本时段已处理，不再重复联网。
+            if (logIndex >= 0) {
+                val settled = OaLogStore.todayLog(ctx, account.id, logIndex)
+                if (settled?.success == true) {
+                    return@withContext OaRunResult(
+                        true, "本时段今天已经打卡成功，不再重复提交", "ALREADY_LOCAL", ""
+                    )
+                }
+                if (settled?.errcode == OaLogStore.CODE_SKIPPED_OUTING) {
+                    val msg = settled.errmsg.ifBlank { "今日外出报告单覆盖当前时刻，已跳过本时段打卡" }
+                    return@withContext OaRunResult(
+                        false, msg, OaLogStore.CODE_SKIPPED_OUTING, msg
+                    )
+                }
+            }
+
+            // ①.5 外出报告单覆盖时跳过：每次执行前在线核对今日已发外出单，
+            //       当前时刻落在任一张报告单的外出时段内就不打卡；查询失败/超时/读不到时段都不拦，按原流程打卡。
+            if (OaPrefs.skipWhenOuting(ctx)) {
+                val hitIndex = if (manual) guardWindow?.index else -1
+                val manualAlreadySuccess = manual && hitIndex != null && hitIndex >= 0 &&
+                    OaLogStore.hasSuccessToday(ctx, account.id, hitIndex)
+                if (!manualAlreadySuccess) {
+                    val remote = try {
+                        OaOutingRemote.check(ctx, timeoutMs = 10_000L)
+                    } catch (ce: kotlinx.coroutines.CancellationException) {
+                        throw ce
+                    } catch (e: Throwable) {
+                        OaOutingRemote.Result(null, summary = e.message ?: e.javaClass.simpleName)
+                    }
+                    val checkedAt = System.currentTimeMillis()
+                    val covering = remote.covering(checkedAt)
+                    if (covering != null) {
+                        val node = if (remote.nodeName.isNotBlank()) " · 节点：${remote.nodeName}" else ""
+                        val hm = OaTime.format(checkedAt).take(5)
+                        val msg = "已跳过：今日已提报外出报告单（外出 ${covering.text}$node），" +
+                            "当前 $hm 在报告单时段内，不打卡"
+                        OaLogStore.insertAttempt(
+                            ctx, OaLog(
+                                0, account.id, date, logIndex, planned, checkedAt,
+                                0L, 0.0, 0.0, false, OaLogStore.CODE_SKIPPED_OUTING, msg
+                            )
+                        )
+                        // 手动测试落在时段内：同时把这个时段标成「已跳过」，自动/兜底核对不再重复查询或补打
+                        if (manual && hitIndex != null && hitIndex >= 0) {
+                            val hitPlanned = OaPlanStore.plannedAt(ctx, hitIndex)
+                                .let { if (it > 0L) it else planned }
+                            OaLogStore.insertAttempt(
+                                ctx, OaLog(
+                                    0, account.id, date, hitIndex, hitPlanned, checkedAt,
+                                    0L, 0.0, 0.0, false, OaLogStore.CODE_SKIPPED_OUTING, msg
+                                )
+                            )
+                        }
+                        return@withContext OaRunResult(
+                            false, msg, OaLogStore.CODE_SKIPPED_OUTING, msg
+                        )
+                    }
+                }
             }
 
             // ② 固定围栏 + 固定点：同一时段整轮只用这一个点（落盘复用，重启也不变）

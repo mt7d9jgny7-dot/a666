@@ -100,6 +100,8 @@ interface OaCheckinLogDao {
         val old = find(row.accountId, row.date, row.windowIndex)
         if (old == null) return insertIgnore(row) != -1L
         if (old.success) return false
+        // 「外出单覆盖跳过」也是一种终态：非成功的写入（例如撤销后手动测试失败）不能把它刷回失败。
+        if (old.errcode == "SKIPPED_OUTING" && !row.success) return false
         updateRow(row.copy(id = old.id))
         return true
     }

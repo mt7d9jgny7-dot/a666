@@ -38,6 +38,7 @@ fun OaCheckinScreen(nav: NavHostController) {
     val scope = rememberCoroutineScope()
 
     var enabled by remember { mutableStateOf(OaPrefs.enabled(ctx)) }
+    var skipOuting by remember { mutableStateOf(OaPrefs.skipWhenOuting(ctx)) }
     var account by remember { mutableStateOf<OaAccountItem?>(null) }
     var fences by remember { mutableStateOf<List<OaFence>>(emptyList()) }
     var busy by remember { mutableStateOf(false) }
@@ -140,6 +141,32 @@ fun OaCheckinScreen(nav: NavHostController) {
                             }
                         )
                     }
+                    HorizontalDivider(
+                        modifier = Modifier.padding(vertical = 10.dp),
+                        color = MaterialTheme.colorScheme.outlineVariant
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("外出报告单覆盖时跳过打卡", fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                            Text(
+                                "开启后，打卡前会在线核对今日外出报告单；当前时刻在外出时段内就不打卡。检测失败或读不到时段时按原流程打卡；主开关打开时生效。",
+                                fontSize = 11.sp, color = MaterialTheme.colorScheme.outline
+                            )
+                        }
+                        Switch(
+                            checked = skipOuting,
+                            onCheckedChange = { on ->
+                                Haptics.key(view)
+                                skipOuting = on
+                                OaPrefs.setSkipWhenOuting(ctx, on)
+                                Toast.makeText(
+                                    ctx,
+                                    if (on) "已开启：外出报告单覆盖时不打卡" else "已关闭外出报告单跳过",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                        )
+                    }
                 }
             }
 
@@ -206,11 +233,13 @@ fun OaCheckinScreen(nav: NavHostController) {
                                 Text(OaTime.windowText(w), fontSize = 10.sp, color = MaterialTheme.colorScheme.outline)
                             }
                             val windowEnded = nowMs > OaTime.end(OaTime.today(), w)
+                            val skipped = log != null && log.errcode == OaLogStore.CODE_SKIPPED_OUTING
                             val state = when {
                                 // 成功的时段直接带上 OA 确认的时间，和下面「当日执行记录」对得上
                                 log != null && log.success ->
                                     if (log.oaTime.isNotBlank()) "成功 ${log.oaTime}"
                                     else if (log.successAt > 0) "成功 ${log.successText}" else "成功"
+                                skipped -> "已跳过（外出单覆盖）"
                                 // 时段已经过去、又没有任何成功记录：直说没打上，别再显示「计划 xx」
                                 windowEnded -> "未执行（时段已过）"
                                 log != null -> "失败：${log.errmsg}"
@@ -223,6 +252,7 @@ fun OaCheckinScreen(nav: NavHostController) {
                                 fontSize = 12.sp, fontWeight = FontWeight.Medium,
                                 color = when {
                                     log != null && log.success -> MaterialTheme.colorScheme.primary
+                                    skipped -> MaterialTheme.colorScheme.secondary
                                     windowEnded -> MaterialTheme.colorScheme.error
                                     log != null -> MaterialTheme.colorScheme.error
                                     else -> MaterialTheme.colorScheme.outline
@@ -363,14 +393,23 @@ fun OaCheckinScreen(nav: NavHostController) {
                                         fontSize = 10.sp, color = MaterialTheme.colorScheme.outline
                                     )
                                 }
+                                val skipped = l.errcode == OaLogStore.CODE_SKIPPED_OUTING
                                 if (!l.success) {
-                                    Text(l.errmsg, fontSize = 10.sp, color = MaterialTheme.colorScheme.error)
+                                    Text(
+                                        l.errmsg,
+                                        fontSize = 10.sp,
+                                        color = if (skipped) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.error
+                                    )
                                 }
                             }
                             Text(
-                                if (l.success) "成功" else "失败",
+                                if (l.success) "成功" else if (l.errcode == OaLogStore.CODE_SKIPPED_OUTING) "跳过" else "失败",
                                 fontSize = 11.sp,
-                                color = if (l.success) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
+                                color = when {
+                                    l.success -> MaterialTheme.colorScheme.primary
+                                    l.errcode == OaLogStore.CODE_SKIPPED_OUTING -> MaterialTheme.colorScheme.secondary
+                                    else -> MaterialTheme.colorScheme.error
+                                }
                             )
                         }
                     }

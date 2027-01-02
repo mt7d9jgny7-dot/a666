@@ -398,7 +398,7 @@ class OaCheckinService : Service() {
                         OaAccountStore.current(this@OaCheckinService)?.id ?: -1L
                     }.getOrDefault(-1L)
                     val done = accId > 0L && runCatching {
-                        OaLogStore.hasSuccessToday(this@OaCheckinService, accId, index)
+                        OaLogStore.hasSettledToday(this@OaCheckinService, accId, index)
                     }.getOrDefault(false)
                     val w = OaWindows.all(this@OaCheckinService).getOrNull(index)
                     val now = System.currentTimeMillis()
@@ -465,7 +465,7 @@ class OaCheckinService : Service() {
             // 允许主闹钟/后续触发接管。进来后 OaCheckinRunner 会先查 OA 流水、抢时段门锁并受提交冷却约束，
             // 不会把「一个时段只成功一次」打破；本地已有成功记录则直接跳过。
             val acc = OaAccountStore.current(this) ?: return
-            if (OaLogStore.hasSuccessToday(this, acc.id, index)) return
+            if (OaLogStore.hasSettledToday(this, acc.id, index)) return
         }
         notifyProgress(notification(false, planAt, "执行中"))
         val result = runCatching { OaCheckinRunner.run(this, index, plannedAt = planAt) }
@@ -534,9 +534,15 @@ class OaCheckinService : Service() {
                 },
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
+            val skipped = result.errcode == OaLogStore.CODE_SKIPPED_OUTING
+            val title = when {
+                skipped -> "OA 打卡已跳过"
+                result.success -> "OA 打卡成功"
+                else -> "OA 打卡失败"
+            }
             val n = NotificationCompat.Builder(this, CH)
                 .setSmallIcon(android.R.drawable.stat_notify_sync)
-                .setContentTitle(if (result.success) "OA 打卡成功" else "OA 打卡失败")
+                .setContentTitle(title)
                 .setContentText(result.message)
                 .setStyle(NotificationCompat.BigTextStyle().bigText(result.message))
                 .setContentIntent(pi)

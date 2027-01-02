@@ -2,6 +2,7 @@ package com.example.a666.oa
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -105,5 +106,64 @@ class OaOutingRemoteTest {
     fun describeFailureKeepsMessage() {
         val r = OaOutingRemote.Result(null, summary = "核对超时")
         assertTrue(r.describe() == "核对超时")
+    }
+
+    private fun at(day: String, hm: String): Long =
+        java.time.LocalDateTime.parse("$day $hm", java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm"))
+            .atZone(OaTime.ZONE).toInstant().toEpochMilli()
+
+    @Test
+    fun todayReportBuildsCoveringWindow() {
+        val r = OaOutingRemote.decide(listOf(outing("2026-12-28", "06:40")), "2026-12-28", tpl)
+        assertEquals(1, r.windows.size)
+        val w = r.windows.first()
+        assertEquals("06:40–22:40", w.text)
+        assertEquals(at("2026-12-28", "06:40"), w.startAt)
+        assertEquals(at("2026-12-28", "22:40"), w.endAt)
+        // 闭区间：起止都算覆盖，前后 1 分钟不算
+        assertTrue(r.covering(at("2026-12-28", "06:40")) != null)
+        assertTrue(r.covering(at("2026-12-28", "22:40")) != null)
+        assertNull(r.covering(at("2026-12-28", "06:39")))
+        assertNull(r.covering(at("2026-12-28", "22:41")))
+    }
+
+    @Test
+    fun crossDayPeriodCoversEarlyMorning() {
+        val r = OaOutingRemote.decide(
+            listOf(item("2026-12-27 19:50", "测试人-处理用户反映问题-2026-12-27 20:00-2026-12-28 06:00")),
+            "2026-12-28", tpl
+        )
+        assertEquals(true, r.reported)
+        assertTrue(r.covering(at("2026-12-28", "05:59")) != null)
+        assertNull(r.covering(at("2026-12-28", "06:01")))
+    }
+
+    @Test
+    fun multipleTodayReportsAnyCoveringWindow() {
+        val items = listOf(
+            item("2026-12-28 06:30", "测试人-上午外出-2026-12-28 06:40-2026-12-28 08:00"),
+            item("2026-12-28 12:50", "测试人-下午外出-2026-12-28 13:00-2026-12-28 17:30")
+        )
+        val r = OaOutingRemote.decide(items, "2026-12-28", tpl)
+        assertEquals(true, r.reported)
+        assertEquals(2, r.windows.size)
+        assertEquals("13:00–17:30", r.covering(at("2026-12-28", "14:00"))?.text)
+        assertNull(r.covering(at("2026-12-28", "09:00")))
+    }
+
+    @Test
+    fun unparseablePeriodReportedButNoCoverage() {
+        val single = OaOutingRemote.decide(
+            listOf(item("2026-12-28 08:05", "测试人-外出-2026-12-28 08:05")), "2026-12-28", tpl
+        )
+        assertEquals(true, single.reported)
+        assertTrue(single.windows.isEmpty())
+        assertNull(single.covering(at("2026-12-28", "08:10")))
+
+        val noDate = OaOutingRemote.decide(
+            listOf(item("2026-12-28 08:05", "外出报告单（无日期）")), "2026-12-28", tpl
+        )
+        assertEquals(true, noDate.reported)
+        assertTrue(noDate.windows.isEmpty())
     }
 }

@@ -8,6 +8,9 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
+import java.time.LocalDateTime
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 
 /**
  * OA「今日是否已填报外出单」联网核对。
@@ -27,14 +30,24 @@ object OaOutingRemote {
     private const val PATH = "/seeyon/rest/coll/sentAffairs"
     private const val COALESCE_MS = 2_000L
 
+    /** 一张外出报告单里解析出的外出时段（毫秒时间戳，北京时间），闭区间。 */
+    data class OutingWindow(val startAt: Long, val endAt: Long, val text: String) {
+        fun covers(at: Long): Boolean = at in startAt..endAt
+    }
+
     data class Result(
         /** true 已提交（含审批中）/ false 未查到 / null 无法判断 */
         val reported: Boolean?,
         val submittedAt: String = "",
         val period: String = "",
         val nodeName: String = "",
-        val summary: String = ""
+        val summary: String = "",
+        /** 今日所有已提报外出单里可解析的外出时段，供「覆盖内跳过打卡」判断 */
+        val windows: List<OutingWindow> = emptyList()
     ) {
+        /** 当前时刻落在某张报告单的外出时段内就返回那一段，否则 null。 */
+        fun covering(at: Long): OutingWindow? = windows.firstOrNull { it.covers(at) }
+
         /** 界面上的一句话描述，如「已提交（06:40 · 外出 06:40–22:40 · 节点：新建）」 */
         fun describe(): String {
             if (reported == true) {
@@ -130,6 +143,8 @@ object OaOutingRemote {
 
     /** 判定逻辑（纯函数，便于单测）。 */
     fun decide(items: List<SentItem>, todayKey: String, templateId: String): Result {
+        var primary: Result? = null
+        val windows = ArrayList<OutingWindow>()
         for (it in items) {
             if (it.templateId != templateId) continue
             val p = parsePeriod(it.subject)
@@ -139,21 +154,33 @@ object OaOutingRemote {
                 else -> null
             }
             if (hit == true) {
-                return Result(
-                    reported = true,
-                    submittedAt = shortTime(it.startDateStandard, todayKey),
-                    period = p?.text.orEmpty(),
-                    nodeName = it.nodeName
-                )
+                val w = p?.window
+                if (w != null && windows.none { it.startAt == w.startAt && it.endAt == w.endAt }) {
+                    windows += w
+                }
+                if (primary == null) {
+                    primary = Result(
+                        reported = true,
+                        submittedAt = shortTime(it.startDateStandard, todayKey),
+                        period = p?.text.orEmpty(),
+                        nodeName = it.nodeName
+                    )
+                }
             }
         }
-        return Result(false, summary = "未填报（已发事项中无今日外出单）")
+        return primary?.copy(windows = windows.toList())
+            ?: Result(false, summary = "未填报（已发事项中无今日外出单）")
     }
 
-    private data class Period(val dates: List<String>, val text: String)
+    private data class Period(
+        val dates: List<String>,
+        val text: String,
+        val window: OutingWindow? = null
+    )
 
     private val DATE_TIME = Regex("""\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}""")
     private val SPACE = Regex("""\s+""")
+    private val PERIOD_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm", Locale.US)
 
     /** 从 subject（`姓名-事由-2026-12-28 06:40-2026-12-28 22:40`）里取外出时段。 */
     private fun parsePeriod(subject: String): Period? {
@@ -168,8 +195,17 @@ object OaOutingRemote {
                 "${first.substring(11, 16)}–${last.substring(11, 16)}"
             else -> "${first.substring(5, 16)}–${last.substring(5, 16)}"
         }
-        return Period(dates, text)
+        val startAt = if (found.size >= 2) parseMillis(first) else null
+        val endAt = if (found.size >= 2) parseMillis(last) else null
+        val window = if (startAt != null && endAt != null && endAt > startAt) {
+            OutingWindow(startAt, endAt, text)
+        } else null
+        return Period(dates, text, window)
     }
+
+    private fun parseMillis(text: String): Long? = runCatching {
+        LocalDateTime.parse(text, PERIOD_FMT).atZone(OaTime.ZONE).toInstant().toEpochMilli()
+    }.getOrNull()
 
     private fun shortTime(raw: String, todayKey: String): String = when {
         raw.isBlank() -> ""
@@ -196,7 +232,8 @@ object OaOutingRemoteStore {
         val nodeName: String,
         val goodAt: Long,
         val triedAt: Long,
-        val error: String
+        val error: String,
+        val windows: List<OaOutingRemote.OutingWindow> = emptyList()
     ) {
         fun describe(): String = OaOutingRemote.Result(
             reported, submittedAt, period, nodeName, error
@@ -223,8 +260,24 @@ object OaOutingRemoteStore {
             nodeName = p.getString("nodeName", "").orEmpty(),
             goodAt = goodAt,
             triedAt = triedAt,
-            error = p.getString("error", "").orEmpty()
+            error = p.getString("error", "").orEmpty(),
+            windows = decodeWindows(p.getString("windows", null).orEmpty())
         )
+    }
+
+    private fun encodeWindows(list: List<OaOutingRemote.OutingWindow>): String =
+        list.joinToString("\n") { "${it.startAt}|${it.endAt}|${it.text}" }
+
+    private fun decodeWindows(raw: String): List<OaOutingRemote.OutingWindow> {
+        if (raw.isBlank()) return emptyList()
+        return raw.split("\n").mapNotNull { line ->
+            val parts = line.split("|", limit = 3)
+            if (parts.size != 3) return@mapNotNull null
+            val start = parts[0].toLongOrNull() ?: return@mapNotNull null
+            val end = parts[1].toLongOrNull() ?: return@mapNotNull null
+            if (end <= start) return@mapNotNull null
+            OaOutingRemote.OutingWindow(start, end, parts[2])
+        }
     }
 
     @Synchronized
@@ -239,6 +292,7 @@ object OaOutingRemoteStore {
                 .putString("nodeName", r.nodeName)
                 .putLong("goodAt", now)
                 .putLong("triedAt", now)
+                .putString("windows", encodeWindows(r.windows))
                 .putString("error", "")
         } else {
             if (prev != null) {
@@ -247,6 +301,7 @@ object OaOutingRemoteStore {
                     .putString("period", prev.period)
                     .putString("nodeName", prev.nodeName)
                     .putLong("goodAt", prev.goodAt)
+                    .putString("windows", encodeWindows(prev.windows))
             }
             e.putLong("triedAt", now)
                 .putString("error", r.summary.ifBlank { "核对失败" })
