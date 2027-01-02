@@ -938,6 +938,106 @@ class ThermalEngineTest {
     }
 
     @Test
+    fun outsourceCatalogHasFourSecondaryCompaniesSmartDividendAndSeasonalCap() {
+        val smart = OUTSOURCE_PLANS_BY_TYPE[OutsourceType.SMART_NET].orEmpty()
+        assertTrue(smart.size >= 7)
+        assertTrue(smart.all { it.dividendRate > 0.0 && it.dividendRate <= 0.02 })
+
+        val secondary = OUTSOURCE_PLANS_BY_TYPE[OutsourceType.SECONDARY_BALANCE].orEmpty()
+        val byVendor = secondary.groupBy { it.vendor }
+        assertEquals(4, byVendor.size)
+        assertTrue(byVendor.values.all { it.size >= 2 })
+        assertTrue(secondary.all { it.heatSave > 0.0 && it.satisfactionBoost > 0.0 })
+
+        val pipe = OUTSOURCE_PLANS_BY_TYPE[OutsourceType.PIPE_MAINT].orEmpty()
+        assertTrue(pipe.size >= 7)
+        assertTrue(pipe.all { it.perSqmYear > 0.0 && it.perSqmYear < 0.5 })
+
+        val seasonal = OUTSOURCE_PLANS_BY_TYPE[OutsourceType.SEASONAL].orEmpty()
+        assertTrue(seasonal.size >= 8)
+        assertTrue(seasonal.all { it.seasonalStaff in 1..SEASONAL_STAFF_CAP })
+        assertEquals(SEASONAL_STAFF_CAP, seasonal.maxOf { it.seasonalStaff })
+        assertEquals(12, seasonal.first { it.id == "seasonal_std" }.seasonalStaff)
+        assertEquals(20, seasonal.first { it.id == "seasonal_large" }.seasonalStaff)
+        assertTrue(seasonal.filter { it.seasonalStaff >= 50 }.all { it.monthlyFee == it.seasonalStaff * 4500.0 })
+    }
+
+    @Test
+    fun seasonalStaffTiersFollowPlanAndCapAt600() {
+        val e = ThermalEngine(ThermalCatalog.generate(1), ThermalSaveState())
+        e.initNewGame()
+        val dec = (ordinalOf(2027, 12, 1) - BASE_ORDINAL_SEP1) * 24L + 12
+        e.state.gameHour = dec
+        val plan = OUTSOURCE_PLANS.first { it.id == "seasonal_600" }
+        e.signOutsource(plan.id)
+        assertEquals(600, e.seasonalStaffCount())
+        assertEquals(2_700_000.0, e.planMonthlyCost(plan), 1e-9)
+
+        val jun = (ordinalOf(2027, 6, 1) - BASE_ORDINAL_SEP1) * 24L + 12
+        e.state.gameHour = jun
+        assertEquals(0, e.seasonalStaffCount())
+    }
+
+    @Test
+    fun smartNetDividendAccruesOnlyWhenDailyProfitIsPositive() {
+        val plan = OUTSOURCE_PLANS.first { it.id == "smart_basic" }
+        val dayEnd = (ordinalOf(2027, 6, 1) - BASE_ORDINAL_SEP1) * 24L + 23
+        val e = ThermalEngine(ThermalCatalog.generate(1), ThermalSaveState())
+        e.initNewGame()
+        e.state.outsource.remove(OutsourceType.INSPECTION.key)
+        e.signOutsource(plan.id)
+        e.state.gameHour = dayEnd
+        e.state.today.income = 10_000_000.0
+        val fixedHour = e.dailyOutsourceCost(false) / 24.0
+        val cashBefore = e.state.cash
+        e.advanceHours(1)
+        val day = e.state.ledger.last()
+        val dividend = day.outsource - fixedHour
+        assertTrue("盈利日应计提盈利分红", dividend > 0.0)
+        // 分红前利润 = 税后/费后日利润 + 分红
+        val baseProfit = day.profit + dividend
+        assertEquals(baseProfit * plan.dividendRate, dividend, 1e-3)
+        assertEquals(baseProfit - dividend, day.profit, 1e-3)
+        assertEquals(cashBefore + day.profit, e.state.cash, 1e-3)
+
+        // 亏损日不分红，外包支出只含固定费用
+        val e2 = ThermalEngine(ThermalCatalog.generate(1), ThermalSaveState())
+        e2.initNewGame()
+        e2.state.outsource.remove(OutsourceType.INSPECTION.key)
+        e2.signOutsource(plan.id)
+        e2.state.gameHour = dayEnd
+        val fixedHour2 = e2.dailyOutsourceCost(false) / 24.0
+        e2.advanceHours(1)
+        val day2 = e2.state.ledger.last()
+        assertTrue(day2.profit < 0.0)
+        assertEquals(fixedHour2, day2.outsource, 1e-6)
+    }
+
+    @Test
+    fun secondaryBalanceReducesPurchasedHeatIndependently() {
+        fun setupEngine(): ThermalEngine {
+            val e = ThermalEngine(ThermalCatalog.generate(1), ThermalSaveState())
+            e.initNewGame()
+            for (d in e.catalog.communities.take(10)) e.signCommunity(d.id)
+            e.state.sourceStates[7] = SourceState(contracted = true, contractQtyGJ = 50_000_000.0, contractPrice = 20.0, lastSignYear = 2027)
+            e.state.fuelSpotIndex = 1.0
+            e.state.gameHour = (ordinalOf(2027, 12, 1) - BASE_ORDINAL_SEP1) * 24L + 12
+            e.state.today.reset()
+            return e
+        }
+        val base = setupEngine()
+        base.advanceHours(1)
+        val baseCost = base.state.today.heatCost
+        assertTrue("基准购热成本应大于 0", baseCost > 0.0)
+
+        val withSec = setupEngine()
+        withSec.signOutsource("sec_hengliu_fine")
+        withSec.advanceHours(1)
+        val secPlan = OUTSOURCE_PLANS.first { it.id == "sec_hengliu_fine" }
+        assertEquals(baseCost * (1.0 - secPlan.heatSave), withSec.state.today.heatCost, baseCost * 1e-6)
+    }
+
+    @Test
     fun thermalEntryVisibleFromBasicLicense() {
         assertTrue(AccessPolicy.allows(LicenseLevel.BASIC, LicenseFeature.THERMAL_ENTRY))
         assertTrue(AccessPolicy.allows(LicenseLevel.STANDARD, LicenseFeature.THERMAL_ENTRY))

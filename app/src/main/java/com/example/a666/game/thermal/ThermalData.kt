@@ -639,6 +639,7 @@ fun welfareContributionRate(stage: Int, housingPct: Double, annuityPct: Double):
 enum class OutsourceType(val key: String, val label: String) {
     SMART_NET("smart_net", "智慧热网"),
     PIPE_MAINT("pipe_maint", "管网建设维修改造"),
+    SECONDARY_BALANCE("secondary_bal", "二次网调平"),
     CALL_CENTER("call_center", "客服热线"),
     SEASONAL("seasonal", "季节工"),
     INSPECTION("inspection", "督察外包")
@@ -648,6 +649,8 @@ enum class BillingMode(val label: String) {
     MONTHLY("按月"), ANNUAL("按年"), PER_VISIT("按次"), AREA("按面积·年"), COMMISSION("专项提成"), PER_ARREARS_HOUSEHOLD("按欠费户")
 }
 
+const val SEASONAL_STAFF_CAP = 600
+
 data class OutsourcePlan(
     val id: String, val type: OutsourceType, val vendor: String, val planName: String,
     val billing: BillingMode, val monthlyFee: Double = 0.0, val perVisitFee: Double = 0.0,
@@ -656,24 +659,51 @@ data class OutsourcePlan(
     val heatSave: Double = 0.0, val powerSave: Double = 0.0,
     val satisfactionBoost: Double = 0.0, val friendshipPenalty: Double = 0.0,
     val repairReduce: Double = 0.0, val leakReduce: Double = 0.0,
+    /** 智慧热网盈利分红比例：仅当日基础经营利润为正时按此比例计提 */
+    val dividendRate: Double = 0.0,
+    /** 季节工方案的上岗人数（封顶 [SEASONAL_STAFF_CAP]） */
+    val seasonalStaff: Int = 0,
     val desc: String
 )
 
 val OUTSOURCE_PLANS: List<OutsourcePlan> = listOf(
-    // 智慧热网
-    OutsourcePlan("smart_basic", OutsourceType.SMART_NET, "云暖科技", "基础版", BillingMode.ANNUAL, monthlyFee = 800_000.0 / 12, quality = 78, heatSave = 0.010, powerSave = 0.05, satisfactionBoost = 1.0, desc = "平台基础监控，年费 80 万；节热 1%、电耗 -5%"),
-    OutsourcePlan("smart_pro", OutsourceType.SMART_NET, "云暖科技", "专业版", BillingMode.ANNUAL, monthlyFee = 2_000_000.0 / 12, quality = 88, heatSave = 0.025, powerSave = 0.10, satisfactionBoost = 2.0, desc = "全网平衡+故障预警，年费 200 万；节热 2.5%、电耗 -10%"),
-    OutsourcePlan("smart_flag", OutsourceType.SMART_NET, "华热数智", "旗舰版", BillingMode.ANNUAL, monthlyFee = 5_000_000.0 / 12, quality = 94, heatSave = 0.040, powerSave = 0.15, satisfactionBoost = 3.0, desc = "AI 调度+无人值守，年费 500 万；节热 4%、电耗 -15%"),
+    // 智慧热网（签约即接入一次网水力调平；按日盈利分红）
+    OutsourcePlan("smart_basic", OutsourceType.SMART_NET, "云暖科技", "基础版", BillingMode.ANNUAL, monthlyFee = 700_000.0 / 12, quality = 78, heatSave = 0.010, powerSave = 0.05, satisfactionBoost = 1.0, dividendRate = 0.005, desc = "一次网水力调平；年费 70 万，按日盈利 0.5% 分红；节热 1%、电耗 -5%"),
+    OutsourcePlan("smart_pro", OutsourceType.SMART_NET, "云暖科技", "专业版", BillingMode.ANNUAL, monthlyFee = 1_700_000.0 / 12, quality = 88, heatSave = 0.025, powerSave = 0.10, satisfactionBoost = 2.0, dividendRate = 0.008, desc = "一次网水力调平+全网平衡；年费 170 万，按日盈利 0.8% 分红；节热 2.5%、电耗 -10%"),
+    OutsourcePlan("smart_flag", OutsourceType.SMART_NET, "华热数智", "旗舰版", BillingMode.ANNUAL, monthlyFee = 3_600_000.0 / 12, quality = 94, heatSave = 0.040, powerSave = 0.15, satisfactionBoost = 3.0, dividendRate = 0.010, desc = "一次网水力调平+AI 调度；年费 360 万，按日盈利 1.0% 分红；节热 4%、电耗 -15%"),
+    OutsourcePlan("smart_haisuan_light", OutsourceType.SMART_NET, "海算能源", "轻量云", BillingMode.AREA, perSqmYear = 0.025, quality = 74, heatSave = 0.008, powerSave = 0.04, satisfactionBoost = 1.0, dividendRate = 0.003, desc = "一次网水力调平；0.025 元/㎡·年，按日盈利 0.3% 分红；节热 0.8%、电耗 -4%"),
+    OutsourcePlan("smart_haisuan_std", OutsourceType.SMART_NET, "海算能源", "标准云", BillingMode.AREA, perSqmYear = 0.06, quality = 84, heatSave = 0.020, powerSave = 0.08, satisfactionBoost = 2.0, dividendRate = 0.005, desc = "一次网水力调平+云端寻优；0.06 元/㎡·年，按日盈利 0.5% 分红；节热 2.0%、电耗 -8%"),
+    OutsourcePlan("smart_beichen_warn", OutsourceType.SMART_NET, "北辰智控", "预警版", BillingMode.AREA, perSqmYear = 0.09, quality = 85, heatSave = 0.015, powerSave = 0.06, satisfactionBoost = 1.0, repairReduce = 0.05, dividendRate = 0.005, desc = "一次网水力调平+故障预警；0.09 元/㎡·年，按日盈利 0.5% 分红；节热 1.5%、电耗 -6%、维修费 -5%"),
+    OutsourcePlan("smart_beichen_mgmt", OutsourceType.SMART_NET, "北辰智控", "托管版", BillingMode.AREA, perSqmYear = 0.18, quality = 93, heatSave = 0.030, powerSave = 0.12, satisfactionBoost = 3.0, repairReduce = 0.10, dividendRate = 0.010, desc = "一次网水力调平+设备托管；0.18 元/㎡·年，按日盈利 1.0% 分红；节热 3.0%、电耗 -12%、维修费 -10%"),
     // 管网维保
-    OutsourcePlan("pipe_basic", OutsourceType.PIPE_MAINT, "恒通管网", "基础维保", BillingMode.AREA, perSqmYear = 0.5, quality = 76, repairReduce = 0.10, desc = "年度维保 0.5 元/㎡；维修费 -10%"),
-    OutsourcePlan("pipe_std", OutsourceType.PIPE_MAINT, "恒通管网", "标准维保", BillingMode.AREA, perSqmYear = 0.8, quality = 86, repairReduce = 0.18, leakReduce = 0.15, desc = "年度维保 0.8 元/㎡；维修费 -18%、热损 -15%"),
-    OutsourcePlan("pipe_prem", OutsourceType.PIPE_MAINT, "鲁安建设", "旗舰抢修", BillingMode.AREA, perSqmYear = 1.2, quality = 93, repairReduce = 0.28, leakReduce = 0.25, desc = "年度维保 1.2 元/㎡；30分钟到场、维修费 -28%"),
+    OutsourcePlan("pipe_basic", OutsourceType.PIPE_MAINT, "恒通管网", "基础维保", BillingMode.AREA, perSqmYear = 0.08, quality = 76, repairReduce = 0.10, desc = "年度维保 0.08 元/㎡；维修费 -10%"),
+    OutsourcePlan("pipe_std", OutsourceType.PIPE_MAINT, "恒通管网", "标准维保", BillingMode.AREA, perSqmYear = 0.16, quality = 86, repairReduce = 0.18, leakReduce = 0.15, desc = "年度维保 0.16 元/㎡；维修费 -18%、热损 -15%"),
+    OutsourcePlan("pipe_prem", OutsourceType.PIPE_MAINT, "鲁安建设", "旗舰抢修", BillingMode.AREA, perSqmYear = 0.26, quality = 93, repairReduce = 0.28, leakReduce = 0.25, desc = "年度维保 0.26 元/㎡；30分钟到场、维修费 -28%、热损 -25%"),
+    OutsourcePlan("pipe_chengjian_daily", OutsourceType.PIPE_MAINT, "城建养护", "日常巡检", BillingMode.AREA, perSqmYear = 0.06, quality = 74, repairReduce = 0.07, leakReduce = 0.05, desc = "年度维保 0.06 元/㎡；日常巡检，维修费 -7%、热损 -5%"),
+    OutsourcePlan("pipe_chengjian_old", OutsourceType.PIPE_MAINT, "城建养护", "老旧专修", BillingMode.AREA, perSqmYear = 0.14, quality = 82, repairReduce = 0.16, leakReduce = 0.12, desc = "年度维保 0.14 元/㎡；老旧管网专修，维修费 -16%、热损 -12%"),
+    OutsourcePlan("pipe_qilu_regional", OutsourceType.PIPE_MAINT, "齐鲁热力工程", "区域包保", BillingMode.AREA, perSqmYear = 0.20, quality = 88, repairReduce = 0.22, leakReduce = 0.18, satisfactionBoost = 1.0, desc = "年度维保 0.20 元/㎡；区域包保 2 小时到场，维修费 -22%、热损 -18%、满意 +1"),
+    OutsourcePlan("pipe_zhongre_full", OutsourceType.PIPE_MAINT, "中热运维", "全年托管", BillingMode.AREA, perSqmYear = 0.32, quality = 94, repairReduce = 0.34, leakReduce = 0.28, satisfactionBoost = 2.0, desc = "年度维保 0.32 元/㎡；全年托管，维修费 -34%、热损 -28%、满意 +2"),
+    // 二次网调平：调平二次网水力平衡，独立按购热量折扣节热
+    OutsourcePlan("sec_hengliu_basic", OutsourceType.SECONDARY_BALANCE, "衡流科技", "基础户调", BillingMode.AREA, perSqmYear = 0.04, quality = 78, heatSave = 0.008, powerSave = 0.05, repairReduce = 0.02, satisfactionBoost = 1.0, desc = "0.04 元/㎡·年；户用平衡阀基础调平，节热 0.8%、电耗 -5%、维修 -2%、满意 +1"),
+    OutsourcePlan("sec_hengliu_fine", OutsourceType.SECONDARY_BALANCE, "衡流科技", "精细户调", BillingMode.AREA, perSqmYear = 0.09, quality = 88, heatSave = 0.018, powerSave = 0.10, repairReduce = 0.04, satisfactionBoost = 2.0, desc = "0.09 元/㎡·年；户用平衡阀精细调平，节热 1.8%、电耗 -10%、维修 -4%、满意 +2"),
+    OutsourcePlan("sec_lushui_building", OutsourceType.SECONDARY_BALANCE, "鲁水暖通", "楼栋级调平", BillingMode.AREA, perSqmYear = 0.06, quality = 80, heatSave = 0.012, powerSave = 0.07, repairReduce = 0.02, satisfactionBoost = 1.5, desc = "0.06 元/㎡·年；楼栋级水力平衡，节热 1.2%、电耗 -7%、维修 -2%、满意 +1.5"),
+    OutsourcePlan("sec_lushui_unit", OutsourceType.SECONDARY_BALANCE, "鲁水暖通", "单元级动态调平", BillingMode.AREA, perSqmYear = 0.12, quality = 90, heatSave = 0.022, powerSave = 0.13, repairReduce = 0.05, satisfactionBoost = 3.0, desc = "0.12 元/㎡·年；单元级动态水力平衡，节热 2.2%、电耗 -13%、维修 -5%、满意 +3"),
+    OutsourcePlan("sec_huanuan_basic", OutsourceType.SECONDARY_BALANCE, "华暖节能", "年度基础托管", BillingMode.ANNUAL, monthlyFee = 1_400_000.0 / 12, quality = 82, heatSave = 0.010, powerSave = 0.06, repairReduce = 0.02, satisfactionBoost = 1.0, desc = "年费 140 万；二次网年度基础托管，节热 1.0%、电耗 -6%、维修 -2%、满意 +1"),
+    OutsourcePlan("sec_huanuan_deep", OutsourceType.SECONDARY_BALANCE, "华暖节能", "年度深度托管", BillingMode.ANNUAL, monthlyFee = 3_200_000.0 / 12, quality = 91, heatSave = 0.025, powerSave = 0.14, repairReduce = 0.05, satisfactionBoost = 3.0, desc = "年费 320 万；二次网年度深度托管，节热 2.5%、电耗 -14%、维修 -5%、满意 +3"),
+    OutsourcePlan("sec_zhongheng_ai", OutsourceType.SECONDARY_BALANCE, "中衡能源", "AI 平衡阀群控", BillingMode.AREA, perSqmYear = 0.16, quality = 86, heatSave = 0.026, powerSave = 0.15, repairReduce = 0.06, satisfactionBoost = 4.0, desc = "0.16 元/㎡·年；AI 平衡阀群控，节热 2.6%、电耗 -15%、维修 -6%、满意 +4"),
+    OutsourcePlan("sec_zhongheng_net", OutsourceType.SECONDARY_BALANCE, "中衡能源", "全网智慧调平", BillingMode.AREA, perSqmYear = 0.21, quality = 95, heatSave = 0.035, powerSave = 0.20, repairReduce = 0.08, satisfactionBoost = 5.0, desc = "0.21 元/㎡·年；全网智慧水力调平，节热 3.5%、电耗 -20%、维修 -8%、满意 +5"),
     // 客服热线
     OutsourcePlan("call_std", OutsourceType.CALL_CENTER, "声联客服", "标准坐席（2席）", BillingMode.MONTHLY, monthlyFee = 10_000.0, quality = 82, satisfactionBoost = 2.0, desc = "2 席，4500–6000 元/席·月；接通率≥90%"),
     OutsourcePlan("call_prem", OutsourceType.CALL_CENTER, "声联客服", "高峰坐席（4席）", BillingMode.MONTHLY, monthlyFee = 18_000.0, quality = 90, satisfactionBoost = 4.0, desc = "4 席，供暖高峰专用；接通率≥95%"),
-    // 季节工
-    OutsourcePlan("seasonal_std", OutsourceType.SEASONAL, "暖冬劳务", "季节工 12 人", BillingMode.MONTHLY, monthlyFee = 54_000.0, quality = 72, satisfactionBoost = 1.0, desc = "12 人×4500 元/月，仅供暖季计费；缓解一线缺员"),
-    OutsourcePlan("seasonal_large", OutsourceType.SEASONAL, "暖冬劳务", "季节工 20 人", BillingMode.MONTHLY, monthlyFee = 90_000.0, quality = 75, satisfactionBoost = 2.0, desc = "20 人×4500 元/月，仅供暖季计费"),
+    // 季节工（按人数分档，封顶 600 人，仅供暖季计费）
+    OutsourcePlan("seasonal_std", OutsourceType.SEASONAL, "暖冬劳务", "季节工 12 人", BillingMode.MONTHLY, monthlyFee = 54_000.0, quality = 72, satisfactionBoost = 1.0, seasonalStaff = 12, desc = "12 人×4500 元/月，仅供暖季计费；缓解一线缺员"),
+    OutsourcePlan("seasonal_large", OutsourceType.SEASONAL, "暖冬劳务", "季节工 20 人", BillingMode.MONTHLY, monthlyFee = 90_000.0, quality = 75, satisfactionBoost = 2.0, seasonalStaff = 20, desc = "20 人×4500 元/月，仅供暖季计费"),
+    OutsourcePlan("seasonal_50", OutsourceType.SEASONAL, "暖冬劳务", "季节工 50 人", BillingMode.MONTHLY, monthlyFee = 225_000.0, quality = 76, satisfactionBoost = 2.5, seasonalStaff = 50, desc = "50 人×4500 元/月，仅供暖季计费"),
+    OutsourcePlan("seasonal_100", OutsourceType.SEASONAL, "暖冬劳务", "季节工 100 人", BillingMode.MONTHLY, monthlyFee = 450_000.0, quality = 78, satisfactionBoost = 3.0, seasonalStaff = 100, desc = "100 人×4500 元/月，仅供暖季计费"),
+    OutsourcePlan("seasonal_200", OutsourceType.SEASONAL, "暖冬劳务", "季节工 200 人", BillingMode.MONTHLY, monthlyFee = 900_000.0, quality = 80, satisfactionBoost = 4.0, seasonalStaff = 200, desc = "200 人×4500 元/月，仅供暖季计费"),
+    OutsourcePlan("seasonal_300", OutsourceType.SEASONAL, "暖冬劳务", "季节工 300 人", BillingMode.MONTHLY, monthlyFee = 1_350_000.0, quality = 82, satisfactionBoost = 4.5, seasonalStaff = 300, desc = "300 人×4500 元/月，仅供暖季计费"),
+    OutsourcePlan("seasonal_450", OutsourceType.SEASONAL, "暖冬劳务", "季节工 450 人", BillingMode.MONTHLY, monthlyFee = 2_025_000.0, quality = 84, satisfactionBoost = 5.0, seasonalStaff = 450, desc = "450 人×4500 元/月，仅供暖季计费"),
+    OutsourcePlan("seasonal_600", OutsourceType.SEASONAL, "暖冬劳务", "季节工 600 人（封顶）", BillingMode.MONTHLY, monthlyFee = 2_700_000.0, quality = 86, satisfactionBoost = 6.0, seasonalStaff = 600, desc = "600 人×4500 元/月（封顶 600 人），仅供暖季计费"),
     // 督察外包：含按欠费户收费（电梯 0.30 / 步梯 0.50 / 独栋 0.80，封顶 0.8 元/户·次）
     OutsourcePlan("inspect_household", OutsourceType.INSPECTION, "安盾督察", "按欠费户计费", BillingMode.PER_ARREARS_HOUSEHOLD, quality = 82, payBoost = 0.045, areaBoost = 0.05, friendshipPenalty = 3.0, desc = "按欠费户收费：电梯 0.30 元/户·次、步梯 0.50 元/户·次、独栋 0.80 元/户·次，最高不超过 0.8 元；上缴率 +4.5%"),
     OutsourcePlan("inspect_monthly", OutsourceType.INSPECTION, "恒信督察", "标准督察（按月）", BillingMode.MONTHLY, monthlyFee = 18_000.0, quality = 88, payBoost = 0.055, areaBoost = 0.05, friendshipPenalty = 4.0, desc = "1.8 万元/月，每月 1–2 次全项检查；上缴率 +5.5%"),

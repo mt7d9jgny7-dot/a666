@@ -394,11 +394,8 @@ class ThermalEngine(
     fun effectiveStaff(): Int = staffCount() + seasonalStaffCount()
     fun seasonalStaffCount(): Int {
         if (!date.isHeatingSeason) return 0
-        return when (state.outsource[OutsourceType.SEASONAL.key]) {
-            "seasonal_std" -> 12
-            "seasonal_large" -> 20
-            else -> 0
-        }
+        val p = outsourcePlan(OutsourceType.SEASONAL) ?: return 0
+        return p.seasonalStaff.coerceIn(0, SEASONAL_STAFF_CAP)
     }
     fun requiredStaff(): Double = 10.0 + activeAreaWan() / 30.0
     fun staffingRatio(): Double = (effectiveStaff() / requiredStaff().coerceAtLeast(1.0)).coerceIn(0.0, 2.0)
@@ -996,7 +993,13 @@ class ThermalEngine(
     fun signOutsource(planId: String): String {
         val p = OUTSOURCE_PLANS.firstOrNull { it.id == planId } ?: return "无此方案"
         state.outsource[p.type.key] = p.id
-        log("外包签约：${p.type.label} · ${p.vendor}「${p.planName}」。")
+        val extra = when {
+            p.type == OutsourceType.SMART_NET && p.dividendRate > 0.0 ->
+                "（含一次网水力调平，按日盈利 ${String.format("%.1f", p.dividendRate * 100)}% 分红）"
+            p.type == OutsourceType.SEASONAL -> "（${p.seasonalStaff.coerceIn(0, SEASONAL_STAFF_CAP)} 人，封顶 $SEASONAL_STAFF_CAP 人）"
+            else -> ""
+        }
+        log("外包签约：${p.type.label} · ${p.vendor}「${p.planName}」$extra。")
         return "已签约 ${p.type.label}：${p.vendor}·${p.planName}"
     }
 
@@ -1241,7 +1244,10 @@ class ThermalEngine(
         t.labor += dailyLaborCost(isHeatingDay) / 24.0
         t.outsource += dailyOutsourceCost(isHeatingDay) / 24.0
         val pipe = outsourcePlan(OutsourceType.PIPE_MAINT)
-        val repairReduce = pipe?.repairReduce ?: 0.0
+        val smartForRepair = outsourcePlan(OutsourceType.SMART_NET)
+        val secondaryForRepair = outsourcePlan(OutsourceType.SECONDARY_BALANCE)
+        val repairReduce = ((pipe?.repairReduce ?: 0.0) + (smartForRepair?.repairReduce ?: 0.0) +
+            (secondaryForRepair?.repairReduce ?: 0.0)).coerceIn(0.0, 0.9)
         var communityRepairDaily = 0.0
         for ((id, _) in state.communityStates) {
             val d = catalog.community(id)
@@ -1350,9 +1356,13 @@ class ThermalEngine(
         val suppliedFraction = if (demandMW <= 0.0) 1.0 else (capMW / demandMW).coerceIn(0.0, 1.0)
         val smart = outsourcePlan(OutsourceType.SMART_NET)
         val pipe = outsourcePlan(OutsourceType.PIPE_MAINT)
+        val secondary = outsourcePlan(OutsourceType.SECONDARY_BALANCE)
         val call = outsourcePlan(OutsourceType.CALL_CENTER)
+        val seasonal = outsourcePlan(OutsourceType.SEASONAL)
         val heatSave = (smart?.heatSave ?: 0.0) + positionHeatLossSave()
-        val powerSave = smart?.powerSave ?: 0.0
+        // 二次网调平对购热量做独立折扣，避免与智慧热网的一次网节热叠加时撞 1.01 热损下限
+        val secondaryHeatSave = (secondary?.heatSave ?: 0.0).coerceIn(0.0, 0.5)
+        val powerSave = ((smart?.powerSave ?: 0.0) + (secondary?.powerSave ?: 0.0)).coerceIn(0.0, 0.6)
         val utilitySave = positionUtilitySave()
         val leakReduce = pipe?.leakReduce ?: 0.0
         val staffPenalty = ((1.0 - staffingRatio()).coerceIn(0.0, 1.0)) * 15.0
@@ -1371,7 +1381,7 @@ class ThermalEngine(
             val k = planHeatFactor(s)
             val planHeat = demandGJ * k
             val lossFactor = (1.0 + def.energyClass.baseLoss * (1.0 - leakReduce) - heatSave).coerceAtLeast(1.01)
-            val purchasedFull = planHeat * lossFactor
+            val purchasedFull = planHeat * lossFactor * (1.0 - secondaryHeatSave)
             val deliveredGJ = planHeat * suppliedFraction
             val roomTemp = roomTempFor(s, k, suppliedFraction)
             s.seasonTempSum += roomTemp
@@ -1388,7 +1398,9 @@ class ThermalEngine(
             totalHeatToBuy += purchasedFull * suppliedFraction
             // 满意度：按实际室温向目标舒适度缓慢靠拢
             val baseComfort = (ROOM_TEMP_COMFORT_BASE + (roomTemp - ROOM_TEMP_COMFORT_REF) * ROOM_TEMP_COMFORT_PER_DEG -
-                staffPenalty + staffSatBonus + (smart?.satisfactionBoost ?: 0.0) + (call?.satisfactionBoost ?: 0.0) + prepBonus).coerceIn(30.0, 100.0)
+                staffPenalty + staffSatBonus + (smart?.satisfactionBoost ?: 0.0) + (pipe?.satisfactionBoost ?: 0.0) +
+                (secondary?.satisfactionBoost ?: 0.0) + (call?.satisfactionBoost ?: 0.0) +
+                (seasonal?.satisfactionBoost ?: 0.0) + prepBonus).coerceIn(30.0, 100.0)
             s.satisfied += (baseComfort - s.satisfied) * 0.004
         }
         // 热源调度（已预付 → 合同余量 → 自有热源与现货，同档按成本从低到高；岗位购热成本节省只作用于未预付部分）
@@ -1419,7 +1431,12 @@ class ThermalEngine(
         val dayDate = dateOf(endedDayIndex * 24)
         val t = state.today
         // 人工、外包、维修、折旧、利息已按小时实时计提（accrueHourlyFixedCosts），日终结转不再一次性补记
-        val profit = t.income + t.energySales - t.heatCost - t.utility - t.labor - t.outsource - t.repair - t.depreciation - t.tax - t.interest - t.other
+        val baseProfit = t.income + t.energySales - t.heatCost - t.utility - t.labor - t.outsource - t.repair - t.depreciation - t.tax - t.interest - t.other
+        // 智慧热网盈利分红：仅当日基础经营利润为正时按方案比例计提，计入外包支出
+        val smartNet = outsourcePlan(OutsourceType.SMART_NET)
+        val dividend = if (baseProfit > 0.0 && smartNet != null && smartNet.dividendRate > 0.0) baseProfit * smartNet.dividendRate else 0.0
+        if (dividend > 0.0) t.outsource += dividend
+        val profit = baseProfit - dividend
         state.cash += profit
         if (state.cash < 0 && state.debt < state.creditLimit) {
             val draw = min(-state.cash, state.creditLimit - state.debt)

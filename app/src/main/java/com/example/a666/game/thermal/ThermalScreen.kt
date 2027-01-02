@@ -272,14 +272,15 @@ private fun GameGuidePage() {
         )
         GuideSection(
             "六、员工、岗位与福利",
-            "人员编制公式为 10 + 在供面积（万㎡）/30；缺员会降低居民满意度，季节工可在供暖季临时补员。招聘 1 人收取招募费，裁员需支付 1 个月工资补偿。",
+            "人员编制公式为 10 + 在供面积（万㎡）/30；缺员会降低居民满意度，季节工可在供暖季临时补员，按 12 人至 600 人分档（封顶 600 人），4500 元/人·月且仅在供暖季计费，并附带满意度加成。招聘 1 人收取招募费，裁员需支付 1 个月工资补偿。",
             "岗位加成（按在岗人数累加，不设上限）：在岗人员每 1000 元月薪先提供 +0.5% 热费收益（按薪基础收益，与岗位专项收益合计不设上限）；此外公司领导/市场开发/客服/收费/财务提高热费收益；调度/热源/采购降低购热成本；换热站/工程师降低热损与水电成本；维修/焊工/电工/安全/施工/后勤降低维修费；客服/工程师等提高满意度。具体每人加成见「公司 → 组织架构与岗位」展开项。",
             "福利待遇：五险 → 六险 → 六险一金 → 六险二金，档位越高企业缴费比例越高，但热费收益加成也越高：五险 +0%、六险 +2%、六险一金 +5%、六险二金 +8%；公积金比例每提高 1 点再加 0.5%，企业年金比例每提高 1 点再加 0.5%，总加成封顶 +15%。",
             "收益加成只放大热费收入（福利加成 + 岗位加成合计），不改变供热成本与居民应缴上限。"
         )
         GuideSection(
             "七、外包与资金",
-            "外包类型包括智慧热网、管网建设维修改造、客服热线、季节工和督察外包；外包可提供热损/水电节省、维修减费、满意度提升、追缴回款或临时用工，按固定月费、面积、按次、追缴佣金或欠费户计费。",
+            "外包类型包括智慧热网、管网建设维修改造、二次网调平、客服热线、季节工和督察外包；外包可提供热损/水电节省、维修减费、满意度提升、追缴回款或临时用工，按固定月费、面积、按次、追缴佣金或欠费户计费。",
+            "智慧热网签约后自动接入一次网水力调平，并按方案收取盈利分红：每日结算时仅在当日基础经营利润为正时按比例计提，计入当日外包支出；亏损不分红。二次网调平独立对购热量做节热折扣，电耗、维修费与满意度加成与其他外包叠加生效。",
             "资金不足时可使用银行授信（现金不足自动动用授信，产生负债与利息）；日终利润为负且现金不足时也会自动借款。可在公司页申请贷款、提前还款，关注现金、负债与净资产。",
             "突发事件（如寒潮预警、煤电气价格波动、物业纠纷等）会弹出 A/B 决策，选择后影响现金、口碑、热源成本或物业上缴比例。"
         )
@@ -1278,7 +1279,15 @@ private fun CompanyTab(engine: ThermalEngine, rev: Int, ctx: android.content.Con
                                 BillingMode.COMMISSION -> "追缴热费 ${(plan.commission * 100).roundToInt()}%"
                                 BillingMode.PER_ARREARS_HOUSEHOLD -> "电梯0.30/步梯0.50/独栋0.80 元/户·次"
                             }
-                            Text("${plan.vendor}·${plan.planName}｜$feeTxt", fontSize = 10.5.sp, color = MaterialTheme.colorScheme.primary)
+                            val extraTxt = when {
+                                plan.type == OutsourceType.SMART_NET && plan.dividendRate > 0.0 ->
+                                    " · 一次网调平｜盈利分红 ${String.format("%.1f", plan.dividendRate * 100)}%"
+                                plan.type == OutsourceType.SECONDARY_BALANCE -> " · 二次网水力调平"
+                                plan.type == OutsourceType.SEASONAL ->
+                                    " · 供暖季计费 ${plan.seasonalStaff.coerceIn(0, SEASONAL_STAFF_CAP)} 人"
+                                else -> ""
+                            }
+                            Text("${plan.vendor}·${plan.planName}｜$feeTxt$extraTxt", fontSize = 10.5.sp, color = MaterialTheme.colorScheme.primary)
                         }
                     }
                     ActionButton(if (plan == null) "选方案" else "更换") { pickType = t }
@@ -1320,6 +1329,15 @@ private fun OutsourceDialog(engine: ThermalEngine, type: OutsourceType, rev: Int
                 Spacer(Modifier.height(6.dp))
                 if (type == OutsourceType.INSPECTION) {
                     Text("按欠费户收费：电梯 0.30 元/户·次 · 步梯 0.50 元/户·次 · 独栋 0.80 元/户·次（最高不超过 0.8 元）", fontSize = 10.5.sp, color = MaterialTheme.colorScheme.primary)
+                    Spacer(Modifier.height(3.dp))
+                } else if (type == OutsourceType.SMART_NET) {
+                    Text("签约即接入一次网水力调平；日结时仅当日盈利为正才按方案比例收取盈利分红", fontSize = 10.5.sp, color = MaterialTheme.colorScheme.primary)
+                    Spacer(Modifier.height(3.dp))
+                } else if (type == OutsourceType.SECONDARY_BALANCE) {
+                    Text("调平二次网水力平衡：节热按购热量独立折扣，电耗、维修费与满意度加成与其他外包叠加生效", fontSize = 10.5.sp, color = MaterialTheme.colorScheme.primary)
+                    Spacer(Modifier.height(3.dp))
+                } else if (type == OutsourceType.SEASONAL) {
+                    Text("季节工 4500 元/人·月，仅供暖季计费；按 12–600 人分档，封顶 600 人", fontSize = 10.5.sp, color = MaterialTheme.colorScheme.primary)
                     Spacer(Modifier.height(3.dp))
                 }
                 Column(Modifier.heightIn(max = 480.dp).verticalScroll(rememberScrollState())) {
