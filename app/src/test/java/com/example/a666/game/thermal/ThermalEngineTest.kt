@@ -82,7 +82,7 @@ class ThermalEngineTest {
         e.state.cash = 5_000_000_000.0
         val src = e.catalog.sources[0]
         val price = e.quoteSourcePrice(src.id, 100_000.0)
-        assertTrue(price >= src.floorPrice && price <= src.listPrice + 1e-9)
+        assertTrue(price >= src.floorPrice * 0.95 - 0.1 && price <= src.listPrice + 1e-9)
         val r = e.signSource(src.id, 100_000.0)
         assertTrue(r, e.state.sourceStates[src.id]!!.contracted)
         // 自建燃煤热电：开局受口碑/面积门槛限制，达到条件后可立项
@@ -495,14 +495,14 @@ class ThermalEngineTest {
         e.state.annuityPct = 8.0
         assertEquals(0.145, e.welfareRevenueBonus(), 1e-9)
 
-        // 按薪基础收益：每 1000 元月薪 +0.5%，默认 15 人月薪合计 105100 元 → +52.55%
-        assertEquals(0.14, salaryLinkedRevenueBonus(28_000.0), 1e-12)
-        assertEquals(0.02, salaryLinkedRevenueBonus(4_000.0), 1e-12)
-        assertEquals(0.5255, e.positionSalaryRevenueBonus(), 1e-9)
-        // 加上岗位专项收益（总经理 0.8% + 客服 0.15% + 收费 0.25% + 财务 0.15%=1.35%）→ 53.9%
-        assertEquals(0.5390, e.positionRevenueBonus(), 1e-9)
-        assertTrue(positionBonusText("gm").contains("收益 +14.8%"))
-        assertTrue(positionBonusText("support").contains("收益 +2%"))
+        // 按薪基础收益：每 1000 元月薪 +0.5%（按当前值 1/3 落地），默认 15 人月薪合计 105100 元 → +17.52%
+        assertEquals(0.14 / 3.0, salaryLinkedRevenueBonus(28_000.0), 1e-12)
+        assertEquals(0.02 / 3.0, salaryLinkedRevenueBonus(4_000.0), 1e-12)
+        assertEquals(0.5255 / 3.0, e.positionSalaryRevenueBonus(), 1e-9)
+        // 加上岗位专项收益（总计 1.35%，按原值 1/3）→ 17.97%
+        assertEquals(0.5390 / 3.0, e.positionRevenueBonus(), 1e-9)
+        assertTrue(positionBonusText("gm").contains("收益 +4.93%"))
+        assertTrue(positionBonusText("support").contains("收益 +0.67%"))
 
         // 岗位在岗人员提供多类加成，增员提升且不设上限
         val repairBefore = e.positionRepairSave()
@@ -511,9 +511,9 @@ class ThermalEngineTest {
         val revBefore = e.positionRevenueBonus()
         e.state.staff["gm"] = 100
         assertTrue(e.positionRevenueBonus() > revBefore)
-        // 收益 = 按薪 (2,877,100 + 新增维修工 5,500 月薪) × 0.000005 = 14.413 + 专项 0.8055 = 15.2185，远超旧上限 +100% 且不封顶
-        assertEquals(15.2185, e.positionRevenueBonus(), 1e-9)
-        assertTrue(e.positionSalaryRevenueBonus() > 5.0)
+        // 收益 = 原值 15.2185 的 1/3，远超旧上限 +100% 且不封顶
+        assertEquals(15.2185 / 3.0, e.positionRevenueBonus(), 1e-9)
+        assertTrue(e.positionSalaryRevenueBonus() > 4.0)
         // 其余岗位加成同样突破旧上限（15% / 8% / 10% / 20% / +4）
         e.state.staff["procurement"] = 100
         e.state.staff["station_chief"] = 30
@@ -585,6 +585,56 @@ class ThermalEngineTest {
         val used = before - e.state.sourceStates[1]!!.contractQtyGJ
         assertTrue("合同余量应被消耗，实际消耗 $used", used > 0.0)
         assertEquals("合同优先于更低价的现货", e.state.seasonHeatGJ, used, 1e-6)
+    }
+
+    @Test
+    fun contractVolumeDiscountReducesFloorPrice() {
+        val e = ThermalEngine(ThermalCatalog.generate(1), ThermalSaveState())
+        e.initNewGame()
+        e.state.reputation = 100.0
+        e.state.fuelIndex = 1.5
+        // 东港核能：挂牌 28 / 底价 23.8 / 燃料指数 1.5；量大优惠同时作用于底价
+        assertEquals(34.0, e.quoteSourcePrice(9, 100_000.0), 1e-9)
+        assertEquals(32.1, e.quoteSourcePrice(9, 300_000.0), 1e-9)
+        assertEquals(28.6, e.quoteSourcePrice(9, 800_000.0), 1e-9)
+    }
+
+    @Test
+    fun selfBuiltPlantCostsSyncOnlyForBuiltPlants() {
+        val st = ThermalSaveState()
+        st.ownedPlants.add(OwnedPlant(1, 0, "自建煤电", SourceType.COAL_CHP, 900.0, 43.8, 3_000_000_000.0, 30, 0, false))
+        st.ownedPlants.add(OwnedPlant(2, 0, "收购核能", SourceType.NUCLEAR, 600.0, 27.6, 2_300_000_000.0, 40, 0, true))
+        val e = ThermalEngine(ThermalCatalog.generate(1), st)
+        assertEquals(26.0, e.state.ownedPlants[0].unitCost, 1e-9)
+        assertEquals(27.6, e.state.ownedPlants[1].unitCost, 1e-9)
+    }
+
+    @Test
+    fun offseasonEnergySalesBookedSeparately() {
+        val e = ThermalEngine(ThermalCatalog.generate(1), ThermalSaveState())
+        e.initNewGame()
+        e.state.ownedPlants.add(OwnedPlant(1, 0, "自建煤电", SourceType.COAL_CHP, 900.0, 26.0, 3_000_000_000.0, 30, e.state.gameHour, false))
+        e.state.gameHour = (ordinalOf(2027, 6, 15) - BASE_ORDINAL_SEP1) * 24L
+        e.state.ledger.clear()
+        e.advanceHours(24)
+        val day = e.state.ledger.last()
+        assertEquals(486_000.0, day.energySales, 1e-3)
+        assertEquals(486_000.0, e.state.seasonEnergySales, 1e-3)
+        assertEquals(486_000.0, e.state.lifetimeIncome, 1e-3)
+        assertEquals(0.0, e.state.today.income, 1e-9)
+        assertEquals(0.0, e.state.today.energySales, 1e-9)
+    }
+
+    @Test
+    fun noEnergySalesDuringHeatingSeason() {
+        val e = ThermalEngine(ThermalCatalog.generate(1), ThermalSaveState())
+        e.initNewGame()
+        e.state.ownedPlants.add(OwnedPlant(1, 0, "自建煤电", SourceType.COAL_CHP, 900.0, 26.0, 3_000_000_000.0, 30, e.state.gameHour, false))
+        e.state.gameHour = (ordinalOf(2026, 12, 1) - BASE_ORDINAL_SEP1) * 24L
+        e.advanceHours(1)
+        assertEquals(0.0, e.state.today.energySales, 1e-9)
+        assertEquals(0.0, offseasonDailyNetPerMW(SourceType.NUCLEAR), 1e-9)
+        assertEquals(340.0, offseasonDailyNetPerMW(SourceType.GAS_CHP), 1e-9)
     }
 
     @Test

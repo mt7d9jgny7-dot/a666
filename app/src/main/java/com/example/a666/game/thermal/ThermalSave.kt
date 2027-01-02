@@ -40,7 +40,7 @@ object ThermalSaveCodec {
         put("lek", s.lastEventKey); put("lso", s.lastSeasonSummaryYear); put("lyo", s.lastYearOffers)
         put("no", s.nextOwnedId); put("nof", s.nextOfferId)
         put("li", s.lifetimeIncome); put("lp", s.lifetimeProfit); put("note", s.offlineNote)
-        put("si", s.seasonIncome); put("sh", s.seasonHeatCost); put("su", s.seasonUtility); put("sl", s.seasonLabor)
+        put("si", s.seasonIncome); put("ses", s.seasonEnergySales); put("sh", s.seasonHeatCost); put("su", s.seasonUtility); put("sl", s.seasonLabor)
         put("so", s.seasonOutsource); put("sr", s.seasonRepair); put("sd", s.seasonDepreciation); put("st", s.seasonTax)
         put("sint", s.seasonInterest); put("soth", s.seasonOther)
         put("lhg", s.lastHourHeatGJ); put("shg", s.seasonHeatGJ)
@@ -50,7 +50,7 @@ object ThermalSaveCodec {
             })
         }
         put("t", JSONObject().apply {
-            put("i", s.today.income); put("h", s.today.heatCost); put("u", s.today.utility); put("l", s.today.labor)
+            put("i", s.today.income); put("es", s.today.energySales); put("h", s.today.heatCost); put("u", s.today.utility); put("l", s.today.labor)
             put("o", s.today.outsource); put("r", s.today.repair); put("d", s.today.depreciation); put("t", s.today.tax)
             put("in", s.today.interest); put("ot", s.today.other)
         })
@@ -92,7 +92,7 @@ object ThermalSaveCodec {
         put("out", JSONObject().apply { for ((k, v) in s.outsource) put(k, v) })
         put("ledger", JSONArray().apply {
             for (l in s.ledger) put(JSONObject().apply {
-                put("k", l.dayKey); put("d", l.gameDay); put("i", l.income); put("h", l.heatCost); put("u", l.utility)
+                put("k", l.dayKey); put("d", l.gameDay); put("i", l.income); put("es", l.energySales); put("h", l.heatCost); put("u", l.utility)
                 put("l", l.labor); put("o", l.outsource); put("r", l.repair); put("dp", l.depreciation)
                 put("tx", l.tax); put("in", l.interest); put("ot", l.other); put("p", l.profit)
             })
@@ -115,7 +115,7 @@ object ThermalSaveCodec {
         s.lastEventKey = o.optString("lek", ""); s.lastSeasonSummaryYear = o.optInt("lso", 0); s.lastYearOffers = o.optInt("lyo", 0)
         s.nextOwnedId = o.optInt("no", 1); s.nextOfferId = o.optInt("nof", 1)
         s.lifetimeIncome = o.optDouble("li", 0.0); s.lifetimeProfit = o.optDouble("lp", 0.0); s.offlineNote = o.optString("note", "")
-        s.seasonIncome = o.optDouble("si", 0.0); s.seasonHeatCost = o.optDouble("sh", 0.0); s.seasonUtility = o.optDouble("su", 0.0)
+        s.seasonIncome = o.optDouble("si", 0.0); s.seasonEnergySales = o.optDouble("ses", 0.0); s.seasonHeatCost = o.optDouble("sh", 0.0); s.seasonUtility = o.optDouble("su", 0.0)
         s.seasonLabor = o.optDouble("sl", 0.0); s.seasonOutsource = o.optDouble("so", 0.0); s.seasonRepair = o.optDouble("sr", 0.0)
         s.seasonDepreciation = o.optDouble("sd", 0.0); s.seasonTax = o.optDouble("st", 0.0); s.seasonInterest = o.optDouble("sint", 0.0)
         s.seasonOther = o.optDouble("soth", 0.0)
@@ -125,7 +125,7 @@ object ThermalSaveCodec {
             s.pendingEvent = PendingEvent(e.optString("id"), e.optInt("y"), e.optString("t"), e.optString("b"), e.optString("a"), e.optString("o"))
         }
         o.optJSONObject("t")?.let { t ->
-            s.today.income = t.optDouble("i", 0.0); s.today.heatCost = t.optDouble("h", 0.0); s.today.utility = t.optDouble("u", 0.0)
+            s.today.income = t.optDouble("i", 0.0); s.today.energySales = t.optDouble("es", 0.0); s.today.heatCost = t.optDouble("h", 0.0); s.today.utility = t.optDouble("u", 0.0)
             s.today.labor = t.optDouble("l", 0.0); s.today.outsource = t.optDouble("o", 0.0); s.today.repair = t.optDouble("r", 0.0)
             s.today.depreciation = t.optDouble("d", 0.0); s.today.tax = t.optDouble("t", 0.0); s.today.interest = t.optDouble("in", 0.0); s.today.other = t.optDouble("ot", 0.0)
         }
@@ -181,7 +181,7 @@ object ThermalSaveCodec {
                 val x = arr.optJSONObject(i) ?: continue
                 s.ledger.add(DayLedger(x.optString("k"), x.optLong("d"), x.optDouble("i"), x.optDouble("h"), x.optDouble("u"),
                     x.optDouble("l"), x.optDouble("o"), x.optDouble("r"), x.optDouble("dp"), x.optDouble("tx"),
-                    x.optDouble("in"), x.optDouble("ot"), x.optDouble("p")))
+                    x.optDouble("in"), x.optDouble("ot"), x.optDouble("p"), x.optDouble("es", 0.0)))
             }
         }
         o.optJSONArray("logs")?.let { arr ->

@@ -96,13 +96,15 @@ data class DayLedger(
     val tax: Double,
     val interest: Double,
     val other: Double,
-    val profit: Double
+    val profit: Double,
+    val energySales: Double = 0.0
 )
 
 data class LogEntry(val gameHour: Long, val text: String)
 
 class TodayAcc {
     var income: Double = 0.0
+    var energySales: Double = 0.0
     var heatCost: Double = 0.0
     var utility: Double = 0.0
     var labor: Double = 0.0
@@ -113,7 +115,7 @@ class TodayAcc {
     var interest: Double = 0.0
     var other: Double = 0.0
     fun reset() {
-        income = 0.0; heatCost = 0.0; utility = 0.0; labor = 0.0; outsource = 0.0
+        income = 0.0; energySales = 0.0; heatCost = 0.0; utility = 0.0; labor = 0.0; outsource = 0.0
         repair = 0.0; depreciation = 0.0; tax = 0.0; interest = 0.0; other = 0.0
     }
 }
@@ -153,6 +155,7 @@ class ThermalSaveState {
     var nextOfferId: Int = 1
     var today: TodayAcc = TodayAcc()
     var seasonIncome: Double = 0.0
+    var seasonEnergySales: Double = 0.0
     var seasonHeatCost: Double = 0.0
     var seasonUtility: Double = 0.0
     var seasonLabor: Double = 0.0
@@ -190,6 +193,20 @@ class ThermalEngine(
     val state: ThermalSaveState
 ) {
     private var inspecting = false
+
+    init {
+        syncSelfBuiltPlantCosts()
+    }
+
+    /** 已建成的自建热源自动同步到最新自建单位成本表；收购热源保持原成本 */
+    private fun syncSelfBuiltPlantCosts() {
+        for (i in state.ownedPlants.indices) {
+            val p = state.ownedPlants[i]
+            if (p.acquired) continue
+            val bt = BUILD_TYPES.firstOrNull { it.type == p.type } ?: continue
+            if (p.unitCost != bt.unitCost) state.ownedPlants[i] = p.copy(unitCost = bt.unitCost)
+        }
+    }
 
     // ─── 基础查询 ─────────────────────────────────────────────────
 
@@ -242,22 +259,22 @@ class ThermalEngine(
             n.coerceAtLeast(0) * selector(POSITION_BONUS[k] ?: PositionBonus())
         }
 
-    /** 在岗岗位提供的按薪热费收益加成：每 1000 元月薪 +0.5% */
+    /** 在岗岗位提供的按薪热费收益加成（按当前值 1/3 落地） */
     fun positionSalaryRevenueBonus(): Double =
         state.staff.entries.sumOf { (k, n) ->
             n.coerceAtLeast(0) * salaryLinkedRevenueBonus(POSITION_MAP[k]?.salary ?: 0.0)
         }
-    /** 在岗岗位提供的热费收益加成 = 按薪基础收益 + 岗位专项收益，不设上限 */
+    /** 在岗岗位提供的热费收益加成 = 按薪基础收益 + 岗位专项收益（均为原值的 1/3），不设上限 */
     fun positionRevenueBonus(): Double =
-        positionSalaryRevenueBonus() + staffBonusSum { it.revenue }
-    /** 在岗岗位提供的购热成本节省，不设上限（结算时成本系数最低按 0 计） */
-    fun positionHeatCostSave(): Double = staffBonusSum { it.heatCostSave }
-    /** 在岗岗位提供的管网热损降低，不设上限 */
-    fun positionHeatLossSave(): Double = staffBonusSum { it.heatLossSave }
-    /** 在岗岗位提供的水电成本节省，不设上限（结算时成本系数最低按 0 计） */
-    fun positionUtilitySave(): Double = staffBonusSum { it.utilitySave }
-    /** 在岗岗位提供的维修费节省，不设上限（结算时成本系数最低按 0 计） */
-    fun positionRepairSave(): Double = staffBonusSum { it.repairSave }
+        positionSalaryRevenueBonus() + staffBonusSum { it.revenue } * POSITION_REVENUE_BONUS_SCALE
+    /** 在岗岗位提供的购热成本节省（1.5 倍），不设上限（结算时成本系数最低按 0 计） */
+    fun positionHeatCostSave(): Double = staffBonusSum { it.heatCostSave } * POSITION_HEAT_COST_SAVE_MULT
+    /** 在岗岗位提供的管网热损降低（1.3 倍），不设上限 */
+    fun positionHeatLossSave(): Double = staffBonusSum { it.heatLossSave } * POSITION_HEAT_LOSS_SAVE_MULT
+    /** 在岗岗位提供的水电成本节省（1.4 倍），不设上限（结算时成本系数最低按 0 计） */
+    fun positionUtilitySave(): Double = staffBonusSum { it.utilitySave } * POSITION_UTILITY_SAVE_MULT
+    /** 在岗岗位提供的维修费节省（1.8 倍），不设上限（结算时成本系数最低按 0 计） */
+    fun positionRepairSave(): Double = staffBonusSum { it.repairSave } * POSITION_REPAIR_SAVE_MULT
     /** 在岗岗位提供的舒适度加分（直接加到目标舒适度），不设上限 */
     fun positionSatisfactionBonus(): Double = staffBonusSum { it.satisfaction }
 
@@ -700,12 +717,13 @@ class ThermalEngine(
         val d = catalog.source(sourceId)
         val base = d.listPrice * state.fuelIndex
         val qtyBonus = when {
-            qtyGJ >= 800_000 -> 0.07
-            qtyGJ >= 300_000 -> 0.05
-            else -> 0.03
+            qtyGJ >= 800_000 -> 0.20
+            qtyGJ >= 300_000 -> 0.10
+            else -> 0.05
         }
-        val discount = (0.86 + (1.0 - state.reputation / 100.0) * 0.10 - qtyBonus).coerceIn(0.72, 0.94)
-        val raw = max(d.floorPrice * state.fuelIndex, base * discount)
+        val discount = (0.86 + (1.0 - state.reputation / 100.0) * 0.10 - qtyBonus).coerceIn(0.62, 0.94)
+        val floor = d.floorPrice * state.fuelIndex * (1.0 - qtyBonus)
+        val raw = max(floor, base * discount)
         return (raw * 10.0).roundToInt() / 10.0
     }
 
@@ -939,6 +957,7 @@ class ThermalEngine(
                 simulateHeatingHour(d, temp)
             } else {
                 state.lastHourHeatGJ = 0.0
+                simulateOffseasonSales()
             }
             simulatePaymentCollection(d, temp)
             state.gameHour += 1
@@ -985,7 +1004,7 @@ class ThermalEngine(
         }
         // 新供暖季缴费期开始 10/1（10/1–1/15 按缴费节奏回款，10/1–11/10 为供暖前集中预收）
         if (d.month == 10 && d.day == 1) {
-            state.seasonIncome = 0.0; state.seasonHeatCost = 0.0; state.seasonUtility = 0.0; state.seasonLabor = 0.0
+            state.seasonIncome = 0.0; state.seasonEnergySales = 0.0; state.seasonHeatCost = 0.0; state.seasonUtility = 0.0; state.seasonLabor = 0.0
             state.seasonOutsource = 0.0; state.seasonRepair = 0.0; state.seasonDepreciation = 0.0; state.seasonTax = 0.0
             state.seasonInterest = 0.0; state.seasonOther = 0.0; state.seasonHeatGJ = 0.0
             for (s in state.communityStates.values) s.collectedThisSeason = 0.0
@@ -1007,9 +1026,9 @@ class ThermalEngine(
         // 供暖季结束 3/16
         if (d.month == 3 && d.day == 16 && state.lastSeasonSummaryYear != d.year) {
             state.lastSeasonSummaryYear = d.year
-            val profit = state.seasonIncome - state.seasonHeatCost - state.seasonUtility - state.seasonLabor -
+            val profit = state.seasonIncome + state.seasonEnergySales - state.seasonHeatCost - state.seasonUtility - state.seasonLabor -
                 state.seasonOutsource - state.seasonRepair - state.seasonDepreciation - state.seasonTax - state.seasonInterest - state.seasonOther
-            log("供暖季结束：收入 ${fmtMoney(state.seasonIncome)}，购热 ${fmtMoney(state.seasonHeatCost)}，利润 ${fmtMoney(profit)}。")
+            log("供暖季结束：收入 ${fmtMoney(state.seasonIncome + state.seasonEnergySales)}（热费 ${fmtMoney(state.seasonIncome)} / 售电售汽 ${fmtMoney(state.seasonEnergySales)}），购热 ${fmtMoney(state.seasonHeatCost)}，利润 ${fmtMoney(profit)}。")
         }
         // 每年 1 月 1 日生成收购标的（折旧/利息/自有热源维护已改为按小时实时计提）
         if (d.day == 1 && d.month == 1) generateAcquireOffers(d.year)
@@ -1070,6 +1089,18 @@ class ThermalEngine(
         // 合同优先、现货兜底：先按分档，再按成本从低到高
         list.sortWith(compareBy<SupplyOption> { it.tier }.thenBy { it.cost })
         return list
+    }
+
+    /** 自有热源非供暖季预计年售电/售汽净收益 */
+    fun offseasonAnnualIncome(capacityMW: Double, type: SourceType): Double =
+        capacityMW * offseasonDailyNetPerMW(type) * OFFSEASON_DAYS
+
+    /** 非供暖季自有热源售电/售汽净收益（已扣燃料成本，不叠加福利/岗位收益加成） */
+    private fun simulateOffseasonSales() {
+        if (state.ownedPlants.isEmpty()) return
+        var rev = 0.0
+        for (p in state.ownedPlants) rev += p.capacityMW * offseasonDailyNetPerMW(p.type) / 24.0
+        if (rev > 0.0) state.today.energySales += rev
     }
 
     /**
@@ -1182,19 +1213,19 @@ class ThermalEngine(
         val dayDate = dateOf(endedDayIndex * 24)
         val t = state.today
         // 人工、外包、维修、折旧、利息已按小时实时计提（accrueHourlyFixedCosts），日终结转不再一次性补记
-        val profit = t.income - t.heatCost - t.utility - t.labor - t.outsource - t.repair - t.depreciation - t.tax - t.interest - t.other
+        val profit = t.income + t.energySales - t.heatCost - t.utility - t.labor - t.outsource - t.repair - t.depreciation - t.tax - t.interest - t.other
         state.cash += profit
         if (state.cash < 0 && state.debt < state.creditLimit) {
             val draw = min(-state.cash, state.creditLimit - state.debt)
             state.debt += draw
             state.cash += draw
         }
-        state.ledger.add(DayLedger(dayDate.dateText, endedDayIndex, t.income, t.heatCost, t.utility, t.labor, t.outsource, t.repair, t.depreciation, t.tax, t.interest, t.other, profit))
+        state.ledger.add(DayLedger(dayDate.dateText, endedDayIndex, t.income, t.heatCost, t.utility, t.labor, t.outsource, t.repair, t.depreciation, t.tax, t.interest, t.other, profit, t.energySales))
         while (state.ledger.size > 400) state.ledger.removeAt(0)
-        state.seasonIncome += t.income; state.seasonHeatCost += t.heatCost; state.seasonUtility += t.utility
+        state.seasonIncome += t.income; state.seasonEnergySales += t.energySales; state.seasonHeatCost += t.heatCost; state.seasonUtility += t.utility
         state.seasonLabor += t.labor; state.seasonOutsource += t.outsource; state.seasonRepair += t.repair
         state.seasonDepreciation += t.depreciation; state.seasonTax += t.tax; state.seasonInterest += t.interest; state.seasonOther += t.other
-        state.lifetimeIncome += t.income; state.lifetimeProfit += profit
+        state.lifetimeIncome += t.income + t.energySales; state.lifetimeProfit += profit
         t.reset()
         // 满意度与口碑、物业上缴率的日级变化
         if (state.communityStates.isNotEmpty()) {
@@ -1223,7 +1254,7 @@ class ThermalEngine(
 
     // ─── 报表辅助 ─────────────────────────────────────────────────
 
-    fun seasonProfit(): Double = state.seasonIncome - state.seasonHeatCost - state.seasonUtility - state.seasonLabor -
+    fun seasonProfit(): Double = state.seasonIncome + state.seasonEnergySales - state.seasonHeatCost - state.seasonUtility - state.seasonLabor -
         state.seasonOutsource - state.seasonRepair - state.seasonDepreciation - state.seasonTax - state.seasonInterest - state.seasonOther
 
     fun ledgerBetween(fromDay: Long, toDay: Long): List<DayLedger> = state.ledger.filter { it.gameDay in fromDay..toDay }

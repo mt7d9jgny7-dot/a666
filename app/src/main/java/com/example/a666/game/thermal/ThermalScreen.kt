@@ -434,9 +434,9 @@ private fun OperationTab(engine: ThermalEngine, rev: Int, ctx: android.content.C
             TRow("瞬时热量", "${String.format("%.2f", st.lastHourHeatGJ / 3.6)} MW（${String.format("%.1f", st.lastHourHeatGJ)} GJ/h）")
             TRow("累计热量（本季）", fmtGJ(st.seasonHeatGJ))
             TRow("员工", "${engine.staffCount()} 人 / 需要 ${String.format("%.1f", engine.requiredStaff())} 人 · 季节工 ${engine.seasonalStaffCount()} 人 · 福利 ${WELFARE_STAGES[st.welfareStage].name}")
-            TRow("本季财务报表", "收入 ${fmtMoney(st.seasonIncome)} · 利润 ${fmtMoney(engine.seasonProfit())}")
-            val todayProfit = st.today.income - st.today.heatCost - st.today.utility - st.today.labor - st.today.outsource - st.today.repair - st.today.depreciation - st.today.tax - st.today.interest - st.today.other
-            TRow("今日实时", "收入 ${fmtMoney(st.today.income)} · 利润 ${fmtMoney(todayProfit)}")
+            TRow("本季财务报表", "收入 ${fmtMoney(st.seasonIncome + st.seasonEnergySales)} · 利润 ${fmtMoney(engine.seasonProfit())}")
+            val todayProfit = st.today.income + st.today.energySales - st.today.heatCost - st.today.utility - st.today.labor - st.today.outsource - st.today.repair - st.today.depreciation - st.today.tax - st.today.interest - st.today.other
+            TRow("今日实时", "收入 ${fmtMoney(st.today.income + st.today.energySales)} · 利润 ${fmtMoney(todayProfit)}")
             if (st.offlineNote.isNotEmpty()) {
                 SmallDivider()
                 Text("离线结算：${st.offlineNote}", fontSize = 11.sp, color = MaterialTheme.colorScheme.primary)
@@ -454,6 +454,7 @@ private fun OperationTab(engine: ThermalEngine, rev: Int, ctx: android.content.C
         TCard("今日收支（实时累计）") {
             val t = st.today
             TRow("热费收入", fmtMoney(t.income), MaterialTheme.colorScheme.primary)
+            TRow("售电/售汽收入", fmtMoney(t.energySales), MaterialTheme.colorScheme.primary)
             TRow("购热/燃料", fmtMoney(-t.heatCost))
             TRow("水电", fmtMoney(-t.utility))
             TRow("人工", fmtMoney(-t.labor))
@@ -806,7 +807,9 @@ private fun SourceTab(engine: ThermalEngine, rev: Int) {
         if (plants.isNotEmpty() || projects.isNotEmpty() || offers.isNotEmpty()) {
             TCard("自有/在建/收购") {
                 for (p in plants) {
-                    Text("自有 · ${p.name}｜${p.type.label}｜${p.capacityMW.roundToInt()}MW｜成本 ${p.unitCost} 元/GJ｜${if (p.acquired) "收购" else "自建"}", fontSize = 11.sp, modifier = Modifier.padding(vertical = 2.dp))
+                    val offAnnual = engine.offseasonAnnualIncome(p.capacityMW, p.type)
+                    val offTxt = if (offAnnual > 0) "非供暖季约 ${fmtMoney(offAnnual)}/年" else "非供暖季无售电售汽"
+                    Text("自有 · ${p.name}｜${p.type.label}｜${p.capacityMW.roundToInt()}MW｜成本 ${p.unitCost} 元/GJ｜${if (p.acquired) "收购" else "自建"}｜$offTxt", fontSize = 11.sp, modifier = Modifier.padding(vertical = 1.dp))
                 }
                 for (p in projects) {
                     val left = ceil((p.finishHour - engine.state.gameHour) / 24.0).toInt().coerceAtLeast(0)
@@ -889,7 +892,10 @@ private fun SourceDetail(engine: ThermalEngine, sourceId: Int, rev: Int, onBack:
             Spacer(Modifier.height(4.dp))
             TRow("供热能力", "${d.capacityMW.roundToInt()} MW · 可带 ${d.maxAreaWan.roundToInt()} 万㎡ · 可靠性 ${(d.reliability * 100).roundToInt()}%")
             TRow("挂牌价/底价", "${String.format("%.1f", d.listPrice)} / ${String.format("%.1f", d.floorPrice)} 元/GJ（×燃料指数 ${String.format("%.2f", engine.state.fuelIndex)}）")
-            TRow("自建单位成本", "${d.unitCost} 元/GJ · 寿命 ${d.lifeYears} 年")
+            val bt = BUILD_TYPES.firstOrNull { it.type == d.type }
+            TRow("自建单位成本", "${bt?.unitCost ?: d.unitCost} 元/GJ · 寿命 ${bt?.lifeYears ?: d.lifeYears} 年")
+            val offAnnual = engine.offseasonAnnualIncome(d.capacityMW, d.type)
+            if (offAnnual > 0) TRow("非供暖季售电/售汽", "自有约 ${fmtMoney(offAnnual)}/年")
             TRow("特点", d.note)
             if (d.type == SourceType.COAL_CHP || d.type == SourceType.NUCLEAR) {
                 Text("该类型支持收购与自建：可在热源页「自建热源」立项，或关注每年 1 月发布的收购标的。", fontSize = 10.5.sp, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = 4.dp))
@@ -912,7 +918,7 @@ private fun SourceDetail(engine: ThermalEngine, sourceId: Int, rev: Int, onBack:
                 }
                 Spacer(Modifier.height(5.dp))
             }
-            Text("议价规则：口碑越高、单笔签约量越大，折扣越大；成交价不低于底价。", fontSize = 10.5.sp, color = MaterialTheme.colorScheme.outline)
+            Text("议价规则：口碑越高、单笔签约量越大（10万GJ 优惠5%、30万GJ 优惠10%、80万GJ 优惠20%），折扣越大；成交价不低于折后底价。", fontSize = 10.5.sp, color = MaterialTheme.colorScheme.outline)
             if (msg.isNotEmpty()) Text(msg, fontSize = 11.sp, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = 5.dp))
         }
         Spacer(Modifier.height(8.dp))
@@ -940,6 +946,12 @@ private fun BuildScreen(engine: ThermalEngine, rev: Int, onBack: () -> Unit) {
                     }
                     Spacer(Modifier.height(3.dp))
                     Text("造价 ${fmtMoney(b.capex)} · 工期 ${b.days} 天 · 寿命 ${b.lifeYears} 年 · 单位成本 ${b.unitCost} 元/GJ", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    val offAnnual = engine.offseasonAnnualIncome(b.capacityMW, b.type)
+                    Text(
+                        if (offAnnual > 0) "非供暖季售电/售汽约 ${fmtMoney(offAnnual)}/年（净收益）" else "非供暖季无售电/售汽收益",
+                        fontSize = 10.5.sp,
+                        color = if (offAnnual > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
+                    )
                     Text(b.note, fontSize = 10.5.sp, color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(top = 2.dp))
                     if (reason != null) Text("未解锁：$reason", fontSize = 10.5.sp, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(top = 2.dp))
                     Spacer(Modifier.height(5.dp))
@@ -1015,7 +1027,7 @@ private fun CompanyTab(engine: ThermalEngine, rev: Int, ctx: android.content.Con
         }
         Spacer(Modifier.height(7.dp))
         TCard("组织架构与岗位（点击部门展开）") {
-            Text("月薪基准（元/月），供暖期间工时不同；工资外另计企业福利、餐补/夜班/取暖补贴等约 700 元/人·月。在岗人员按每 1000 元月薪 +0.5% 提供热费收益（与岗位专项收益合计，不设上限），另按岗位提供购热、热损、水电、维修或满意度加成，均不设上限。", fontSize = 10.5.sp, color = MaterialTheme.colorScheme.outline)
+            Text("月薪基准（元/月），供暖期间工时不同；工资外另计企业福利、餐补/夜班/取暖补贴等约 700 元/人·月。在岗人员按每 1000 元月薪 +0.17% 提供热费收益，岗位专项收益按原值 1/3 计（合计不设上限）；购热、热损、水电、维修加成分别按 1.5/1.3/1.4/1.8 倍计，另可提供满意度加成，均不设上限。", fontSize = 10.5.sp, color = MaterialTheme.colorScheme.outline)
             Spacer(Modifier.height(3.dp))
             TRow("当前岗位加成", engine.staffBonusSummary())
             Spacer(Modifier.height(2.dp))
@@ -1161,6 +1173,7 @@ private fun ReportTab(engine: ThermalEngine, rev: Int, onReset: () -> Unit) {
         TCard("本季损益（10/1 起累计）") {
             val profit = engine.seasonProfit()
             TRow("热费收入", fmtMoney(st.seasonIncome), MaterialTheme.colorScheme.primary)
+            TRow("售电/售汽收入", fmtMoney(st.seasonEnergySales), MaterialTheme.colorScheme.primary)
             TRow("购热/燃料", fmtMoney(-st.seasonHeatCost))
             TRow("水电", fmtMoney(-st.seasonUtility))
             TRow("人工", fmtMoney(-st.seasonLabor))
@@ -1169,7 +1182,7 @@ private fun ReportTab(engine: ThermalEngine, rev: Int, onReset: () -> Unit) {
             TRow("折旧", fmtMoney(-st.seasonDepreciation))
             TRow("税费/利息/其他", fmtMoney(-(st.seasonTax + st.seasonInterest + st.seasonOther)))
             SmallDivider()
-            TRow("供暖季利润", fmtMoney(profit), if (profit >= 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error)
+            TRow("本季利润", fmtMoney(profit), if (profit >= 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error)
             TRow("累计收入/利润", "${fmtMoney(st.lifetimeIncome)} / ${fmtMoney(st.lifetimeProfit)}")
         }
         Spacer(Modifier.height(7.dp))
@@ -1189,7 +1202,7 @@ private fun ReportTab(engine: ThermalEngine, rev: Int, onReset: () -> Unit) {
             if (rows.isEmpty()) Text("今日结算后生成首条台账", fontSize = 11.sp, color = MaterialTheme.colorScheme.outline)
             for (r in rows) {
                 Text(
-                    "${r.dayKey}  收入 ${fmtMoney(r.income)}  利润 ${fmtMoney(r.profit)}",
+                    "${r.dayKey}  热费 ${fmtMoney(r.income)}${if (r.energySales > 0) "  售能 ${fmtMoney(r.energySales)}" else ""}  利润 ${fmtMoney(r.profit)}",
                     fontSize = 10.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 2.dp)
                 )
             }

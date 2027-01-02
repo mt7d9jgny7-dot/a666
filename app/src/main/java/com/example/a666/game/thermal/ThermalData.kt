@@ -466,16 +466,29 @@ data class BuildType(
 )
 
 val BUILD_TYPES: List<BuildType> = listOf(
-    BuildType("coal_chp", "燃煤热电联产", SourceType.COAL_CHP, 900.0, 1600.0, 3_000_000_000.0, 800, 30, 43.8, "2×350MW 机组，环评/煤指标/并网，可收购、可自建", 65, 150.0, 0.03),
-    BuildType("nuclear", "核能供热首站+长输管网", SourceType.NUCLEAR, 600.0, 1100.0, 2_300_000_000.0, 450, 40, 27.6, "600MW 首站及长输管网，需政府核准与临近核电厂", 75, 300.0, 0.02),
-    BuildType("coal_boiler", "燃煤热水锅炉房", SourceType.COAL_BOILER, 273.0, 500.0, 440_000_000.0, 270, 25, 60.0, "3×91MW 循环流化床，环保限产风险", 0, 0.0, 0.03),
-    BuildType("gas_boiler", "燃气调峰锅炉房", SourceType.GAS_BOILER, 116.0, 200.0, 36_000_000.0, 100, 20, 110.0, "2×58MW 燃气调峰，启停快、气价敏感", 0, 0.0, 0.025),
-    BuildType("sewage_hp", "污水源热泵+燃气调峰", SourceType.SEWAGE_HP, 108.0, 200.0, 190_000_000.0, 210, 20, 56.0, "5×10MW 污水源热泵 + 燃气调峰，需邻近污水厂", 0, 0.0, 0.03),
-    BuildType("ground_hp", "地源热泵", SourceType.GROUND_HP, 100.0, 185.0, 110_000_000.0, 180, 20, 60.0, "受地质/打井条件限制", 0, 0.0, 0.025),
-    BuildType("air_hp", "CO₂空气源热泵", SourceType.AIR_HP, 100.0, 185.0, 110_000_000.0, 110, 15, 75.0, "极寒天气衰减明显", 0, 0.0, 0.03),
-    BuildType("biomass", "生物质锅炉", SourceType.BIOMASS, 60.0, 100.0, 60_000_000.0, 210, 20, 80.0, "需稳定燃料收储半径", 0, 0.0, 0.03),
-    BuildType("industrial", "工业余热接入", SourceType.INDUSTRIAL, 200.0, 300.0, 150_000_000.0, 150, 20, 28.0, "需园区 5km 内并签余热协议", 0, 0.0, 0.02)
+    BuildType("coal_chp", "燃煤热电联产", SourceType.COAL_CHP, 900.0, 1600.0, 3_000_000_000.0, 800, 30, 26.0, "2×350MW 机组，环评/煤指标/并网，可收购、可自建", 65, 150.0, 0.03),
+    BuildType("nuclear", "核能供热首站+长输管网", SourceType.NUCLEAR, 600.0, 1100.0, 2_300_000_000.0, 450, 40, 20.0, "600MW 首站及长输管网，需政府核准与临近核电厂", 75, 300.0, 0.02),
+    BuildType("coal_boiler", "燃煤热水锅炉房", SourceType.COAL_BOILER, 273.0, 500.0, 440_000_000.0, 270, 25, 32.0, "3×91MW 循环流化床，环保限产风险", 0, 0.0, 0.03),
+    BuildType("gas_boiler", "燃气调峰锅炉房", SourceType.GAS_BOILER, 116.0, 200.0, 36_000_000.0, 100, 20, 64.0, "2×58MW 燃气调峰，启停快、气价敏感", 0, 0.0, 0.025),
+    BuildType("sewage_hp", "污水源热泵+燃气调峰", SourceType.SEWAGE_HP, 108.0, 200.0, 190_000_000.0, 210, 20, 42.0, "5×10MW 污水源热泵 + 燃气调峰，需邻近污水厂", 0, 0.0, 0.03),
+    BuildType("ground_hp", "地源热泵", SourceType.GROUND_HP, 100.0, 185.0, 110_000_000.0, 180, 20, 44.0, "受地质/打井条件限制", 0, 0.0, 0.025),
+    BuildType("air_hp", "CO₂空气源热泵", SourceType.AIR_HP, 100.0, 185.0, 110_000_000.0, 110, 15, 52.0, "极寒天气衰减明显", 0, 0.0, 0.03),
+    BuildType("biomass", "生物质锅炉", SourceType.BIOMASS, 60.0, 100.0, 60_000_000.0, 210, 20, 60.0, "需稳定燃料收储半径", 0, 0.0, 0.03),
+    BuildType("industrial", "工业余热接入", SourceType.INDUSTRIAL, 200.0, 300.0, 150_000_000.0, 150, 20, 18.0, "需园区 5km 内并签余热协议", 0, 0.0, 0.02)
 )
+
+/** 非供暖季天数（3/16–11/14，全年 365 天扣除 121 天供暖季） */
+const val OFFSEASON_DAYS = 244.0
+
+/** 自有热源非供暖季售电/售汽净收益（元/MW·天，已扣燃料成本）；仅热电联产可卖电，锅炉/生物质可卖汽 */
+fun offseasonDailyNetPerMW(type: SourceType): Double = when (type) {
+    SourceType.COAL_CHP -> 540.0     // 售电 360 + 售汽 180
+    SourceType.GAS_CHP -> 340.0      // 售电 220 + 售汽 120
+    SourceType.COAL_BOILER -> 180.0  // 售汽 180
+    SourceType.GAS_BOILER -> 100.0   // 售汽 100
+    SourceType.BIOMASS -> 150.0      // 售汽 150
+    else -> 0.0
+}
 
 // ─── 岗位、福利与外包 ──────────────────────────────────────────
 
@@ -552,21 +565,27 @@ val POSITION_BONUS: Map<String, PositionBonus> = mapOf(
     "support" to PositionBonus(repairSave = 0.001, satisfaction = 0.05)
 )
 
-/** 岗位按薪热费收益加成：每 1000 元月薪 +0.5%（按月薪线性给百分比，使高薪岗位收益与工资匹配） */
+/** 岗位按薪热费收益加成：每 1000 元月薪 +0.5%（按当前值 1/3 落地） */
 const val POSITION_SALARY_REVENUE_PER_THOUSAND = 0.005
-fun salaryLinkedRevenueBonus(salary: Double): Double = salary / 1000.0 * POSITION_SALARY_REVENUE_PER_THOUSAND
+const val POSITION_REVENUE_BONUS_SCALE = 1.0 / 3.0
+const val POSITION_HEAT_COST_SAVE_MULT = 1.5
+const val POSITION_HEAT_LOSS_SAVE_MULT = 1.3
+const val POSITION_UTILITY_SAVE_MULT = 1.4
+const val POSITION_REPAIR_SAVE_MULT = 1.8
+fun salaryLinkedRevenueBonus(salary: Double): Double =
+    salary / 1000.0 * POSITION_SALARY_REVENUE_PER_THOUSAND * POSITION_REVENUE_BONUS_SCALE
 
 private fun pct2(v: Double): String = String.format("%.2f", v * 100).trimEnd('0').trimEnd('.') + "%"
 
 fun positionBonusText(key: String): String {
     val b = POSITION_BONUS[key] ?: return ""
     val parts = ArrayList<String>()
-    val totalRevenue = b.revenue + salaryLinkedRevenueBonus(POSITION_MAP[key]?.salary ?: 0.0)
+    val totalRevenue = b.revenue * POSITION_REVENUE_BONUS_SCALE + salaryLinkedRevenueBonus(POSITION_MAP[key]?.salary ?: 0.0)
     if (totalRevenue > 0) parts.add("收益 +${pct2(totalRevenue)}")
-    if (b.heatCostSave > 0) parts.add("购热成本 -${pct2(b.heatCostSave)}")
-    if (b.heatLossSave > 0) parts.add("热损 -${pct2(b.heatLossSave)}")
-    if (b.utilitySave > 0) parts.add("水电 -${pct2(b.utilitySave)}")
-    if (b.repairSave > 0) parts.add("维修 -${pct2(b.repairSave)}")
+    if (b.heatCostSave > 0) parts.add("购热成本 -${pct2(b.heatCostSave * POSITION_HEAT_COST_SAVE_MULT)}")
+    if (b.heatLossSave > 0) parts.add("热损 -${pct2(b.heatLossSave * POSITION_HEAT_LOSS_SAVE_MULT)}")
+    if (b.utilitySave > 0) parts.add("水电 -${pct2(b.utilitySave * POSITION_UTILITY_SAVE_MULT)}")
+    if (b.repairSave > 0) parts.add("维修 -${pct2(b.repairSave * POSITION_REPAIR_SAVE_MULT)}")
     if (b.satisfaction > 0) parts.add("满意度 +${String.format("%.2f", b.satisfaction).trimEnd('0').trimEnd('.')}")
     return if (parts.isEmpty()) "" else parts.joinToString(" · ") + " /人"
 }
