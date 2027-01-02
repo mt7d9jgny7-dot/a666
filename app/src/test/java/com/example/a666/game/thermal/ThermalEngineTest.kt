@@ -31,6 +31,51 @@ class ThermalEngineTest {
     }
 
     @Test
+    fun heatingRateBaseDistributionIs15To95() {
+        val c = ThermalCatalog.generate(1)
+        val rates = c.communities.map { it.heatingRate }
+        assertTrue(rates.all { it >= 0.15 && it <= 0.95 })
+        assertTrue(rates.min() < 0.20 && rates.max() > 0.90)
+        val mean = rates.average()
+        assertTrue("均值应接近 55%，实际 $mean", mean in 0.52..0.58)
+        // H 市固定种子样例：低用暖区间与高用暖区间都应覆盖到
+        assertTrue(rates.count { it < 0.25 } > 40)
+        assertTrue(rates.count { it > 0.85 } > 40)
+    }
+
+    @Test
+    fun oldSaveHeatingRateMigratesOnce() {
+        val c = ThermalCatalog.generate(1)
+        val target = c.communities[10]
+        val st = ThermalSaveState()
+        st.reputation = 80.0
+        st.heatingRateVersion = 0
+        st.communityStates[target.id] = CommunityState(heatingRate = 0.90)
+        val e = ThermalEngine(c, st)
+        val expected = (target.heatingRate + (80.0 - 60.0) * 0.001).coerceIn(0.05, 1.0)
+        assertEquals(expected, e.state.communityStates[target.id]!!.heatingRate, 1e-9)
+        assertEquals(1, e.state.heatingRateVersion)
+        // 迁移只执行一次：之后存档中的用暖率被保留，不会因重启反复重算
+        e.state.communityStates[target.id]!!.heatingRate = 0.777
+        val e2 = ThermalEngine(c, e.state)
+        assertEquals(0.777, e2.state.communityStates[target.id]!!.heatingRate, 1e-9)
+    }
+
+    @Test
+    fun heatingSeasonRateClampAllowsLowHeatingRate() {
+        val e = ThermalEngine(ThermalCatalog.generate(1), ThermalSaveState())
+        e.initNewGame()
+        e.state.reputation = 0.0
+        e.state.gameHour = (ordinalOf(2026, 11, 15) - BASE_ORDINAL_SEP1) * 24L
+        e.advanceHours(1)
+        for ((id, s) in e.state.communityStates) {
+            val expected = (e.catalog.community(id).heatingRate + (0.0 - 60.0) * 0.001).coerceIn(0.05, 1.0)
+            assertEquals(expected, s.heatingRate, 1e-9)
+        }
+        assertTrue(e.state.communityStates.values.any { it.heatingRate < 0.50 })
+    }
+
+    @Test
     fun newGameAndWaterElecRules() {
         val e = ThermalEngine(ThermalCatalog.generate(1), ThermalSaveState())
         e.initNewGame()

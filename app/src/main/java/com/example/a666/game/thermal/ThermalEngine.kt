@@ -143,6 +143,8 @@ class ThermalSaveState {
     var lastEventKey: String = ""
     var pendingEvent: PendingEvent? = null
     var communityStates: MutableMap<Int, CommunityState> = HashMap()
+    /** 用暖率口径版本：0=旧 60%–93%，1=新 15%–95%（旧档加载时一次性重算已签约小区） */
+    var heatingRateVersion: Int = 0
     var sourceStates: MutableMap<Int, SourceState> = HashMap()
     var ownedPlants: MutableList<OwnedPlant> = ArrayList()
     var buildProjects: MutableList<BuildProject> = ArrayList()
@@ -196,6 +198,7 @@ class ThermalEngine(
 
     init {
         syncSelfBuiltPlantCosts()
+        syncHeatingRateVersion()
     }
 
     /** 已建成的自建热源自动同步到最新自建单位成本表；收购热源保持原成本 */
@@ -206,6 +209,16 @@ class ThermalEngine(
             val bt = BUILD_TYPES.firstOrNull { it.type == p.type } ?: continue
             if (p.unitCost != bt.unitCost) state.ownedPlants[i] = p.copy(unitCost = bt.unitCost)
         }
+    }
+
+    /** 旧档用暖率一次性迁移：按新基础区间（15%–95%）与当前口碑重算已签约小区 */
+    private fun syncHeatingRateVersion() {
+        if (state.heatingRateVersion >= 1) return
+        for ((id, s) in state.communityStates) {
+            val d = catalog.community(id)
+            s.heatingRate = (d.heatingRate + (state.reputation - 60.0) * 0.001).coerceIn(0.05, 1.0)
+        }
+        state.heatingRateVersion = 1
     }
 
     // ─── 基础查询 ─────────────────────────────────────────────────
@@ -1017,7 +1030,7 @@ class ThermalEngine(
                 if (s.isUntaken) s.payRatio = basePropertyPayRatio(def, s.friendliness)
                 else s.collectionRate = (0.90 + state.reputation / 100.0 * 0.05).coerceIn(0.82, 0.98)
                 s.areaVerify = 0.88
-                s.heatingRate = (def.heatingRate + (state.reputation - 60) * 0.001).coerceIn(0.5, 0.97)
+                s.heatingRate = (def.heatingRate + (state.reputation - 60) * 0.001).coerceIn(0.05, 1.0)
                 s.complaints = 0
                 s.nextInspectHour = now + 24
             }

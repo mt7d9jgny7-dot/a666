@@ -357,7 +357,7 @@ data class ThermalCatalog(
                     val buildings = max(1, (totalArea / 11_500.0).roundToInt())
                     val usable = 0.72 + rnd.nextDouble() * 0.08
                     val occupancy = (if (size == SizeClass.SUPER) 0.72 else 0.66) + rnd.nextDouble() * 0.26
-                    val heatingRate = 0.60 + rnd.nextDouble() * 0.33
+                    val heatingRate = 0.15 + rnd.nextDouble() * 0.80
                     val energy = when {
                         dIdx == 6 || dIdx == 8 -> if (rnd.nextDouble() < 0.55) EnergyClass.OLD else EnergyClass.NORMAL
                         dIdx == 4 || dIdx == 7 -> if (rnd.nextDouble() < 0.55) EnergyClass.SAVING else EnergyClass.NORMAL
