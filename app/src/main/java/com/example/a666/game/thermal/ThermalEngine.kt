@@ -732,7 +732,7 @@ class ThermalEngine(
     /** 未过户水站与物业压价：每次 -0.1 元/m³，底价 3.20，友好度 -1 */
     fun bargainWaterPrice(id: Int): String {
         val s = state.communityStates[id] ?: return "尚未签约"
-        if (s.water == 2) return "已过户执行菏泽居民水价 3.90 元/m³，无需协商"
+        if (s.water == 2) return "已过户执行H市居民水价 3.90 元/m³，无需协商"
         if (s.waterPrice <= 3.2 + 1e-6) return "水价已到协商底价 3.20 元/m³"
         s.waterPrice = (max(3.2, s.waterPrice - 0.1) * 100).roundToInt() / 100.0
         s.friendliness = max(5.0, s.friendliness - 1.0)
@@ -795,7 +795,7 @@ class ThermalEngine(
         val cost = 200_000.0
         if (!pay(cost)) return "资金不足：变压器增容需 ${fmtMoney(cost)}"
         s.hvUpgraded = true
-        log("${d.name} 变压器增容完成，执行山东居民合表电价 1kV 及以上 0.5010 元/kWh。")
+        log("${d.name} 变压器增容完成，执行H市居民合表电价 1kV 及以上 0.5010 元/kWh。")
         return "已增容，电价 0.5010 元/kWh"
     }
 
@@ -1453,11 +1453,11 @@ class ThermalEngine(
         for ((id, s) in state.communityStates) {
             if (s.waterPendingHour > 0 && now >= s.waterPendingHour) {
                 s.water = 2; s.waterPendingHour = -1
-                log("${catalog.community(id).name} 水过户完成，执行菏泽居民水价 3.90 元/m³。")
+                log("${catalog.community(id).name} 水过户完成，执行H市居民水价 3.90 元/m³。")
             }
             if (s.elecPendingHour > 0 && now >= s.elecPendingHour) {
                 s.elec = 2; s.elecPendingHour = -1
-                log("${catalog.community(id).name} 电过户完成，执行山东居民合表电价 0.5550 元/kWh。")
+                log("${catalog.community(id).name} 电过户完成，执行H市居民合表电价 0.5550 元/kWh。")
             }
         }
         // 自建热源完工

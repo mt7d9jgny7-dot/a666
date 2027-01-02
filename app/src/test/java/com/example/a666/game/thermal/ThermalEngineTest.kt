@@ -760,7 +760,7 @@ class ThermalEngineTest {
 
     @Test
     fun hezeClimateUsesHistoricalNormalsWithSmallDeterministicJitter() {
-        // 菏泽牡丹区 40 年历史气候：1 月近 0℃，7 月约 27℃
+        // H市牡丹区 40 年历史气候：1 月近 0℃，7 月约 27℃
         val jan = baseTemperatureAtDay(0)
         val jul = baseTemperatureAtDay(181)
         assertTrue("1 月均温应接近历史值：$jan", jan in -2.0..2.0)

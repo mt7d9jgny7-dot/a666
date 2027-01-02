@@ -890,7 +890,7 @@ private fun CommunityDetail(engine: ThermalEngine, id: Int, rev: Int, onBack: ()
                 } else {
                     TRow("热费收缴率", "${(s.collectionRate * 100).roundToInt()}%")
                     TRow("水价", "${String.format("%.2f", engine.currentWaterPrice(s))} 元/m³ · " + when (s.water) {
-                        2 -> "已过户（菏泽居民价 3.90）"
+                        2 -> "已过户（H市居民价 3.90）"
                         1 -> "未过户（可办理过户）"
                         else -> "未过户（需先与物业协商）"
                     })

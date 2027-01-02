@@ -198,7 +198,7 @@ fun paymentStageLabel(date: GameDate): String = when {
     else -> "非缴费期（10/1 起下季预收）"
 }
 
-/** 虚拟城市 H 市（菏泽牡丹区）历史气候平均气温，详见 ThermalClimate.kt */
+/** 虚拟城市 H 市历史气候平均气温，详见 ThermalClimate.kt */
 
 /** 需热气温系数：供暖季平均约 1.0，寒潮 1.5+，暖天 0.4 */
 fun weatherFactor(temp: Double): Double = ((18.0 - temp) / 16.0).coerceIn(0.35, 1.65)
