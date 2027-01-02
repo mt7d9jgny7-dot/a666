@@ -344,7 +344,7 @@ class ThermalEngine(
         return roomTempFor(s, planHeatFactor(s), suppliedFraction)
     }
 
-    /** 年度用暖率调整（百分点）：季均温相对 19℃ 每 ±1℃ 调整 ±1 个百分点，最多 ±3 */
+    /** 年度用暖率调整（百分点）：季均温相对 19℃ 每 ±1℃ 调整 ±1 个百分点，最多 ±5 */
     fun rateDeltaPpForTemp(avgTemp: Double): Double =
         (avgTemp - HEATING_RATE_NEUTRAL_TEMP).coerceIn(-HEATING_RATE_MAX_DELTA_PP, HEATING_RATE_MAX_DELTA_PP)
 

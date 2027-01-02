@@ -1218,7 +1218,7 @@ private fun CompanyTab(engine: ThermalEngine, rev: Int, ctx: android.content.Con
             if (roomMsg.isNotEmpty()) {
                 Text(roomMsg, fontSize = 11.sp, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = 4.dp))
             }
-            Text("调整说明：提高室温下限会提升室温与满意度、利于用暖率逐年上调，但购热与供热能力压力增大；降低下限可省热，但室温偏低会降低满意度、增加投诉并使用暖率逐年下调。拖动或输入后需点击「应用」才生效，仅影响之后的供暖小时，不回算已发生小时。每季累计满 30 天后，按季均室温相对 19℃ 每 ±1℃ 调整次年用暖率 ±1 个百分点，每年最多 ±3 个百分点。", fontSize = 10.5.sp, color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(top = 4.dp))
+            Text("调整说明：提高室温下限会提升室温与满意度、利于用暖率逐年上调，但购热与供热能力压力增大；降低下限可省热，但室温偏低会降低满意度、增加投诉并使用暖率逐年下调。拖动或输入后需点击「应用」才生效，仅影响之后的供暖小时，不回算已发生小时。每季累计满 30 天后，按季均室温相对 19℃ 每 ±1℃ 调整次年用暖率 ±1 个百分点，每年最多 ±5 个百分点。", fontSize = 10.5.sp, color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(top = 4.dp))
         }
         Spacer(Modifier.height(7.dp))
         TCard("组织架构与岗位（点击部门展开）") {

@@ -200,7 +200,7 @@ class ThermalEngineTest {
     }
 
     @Test
-    fun annualRateDeltaClampsAtThreePointsAndRateClampsAtFiveToHundred() {
+    fun annualRateDeltaClampsAtFivePointsAndRateClampsAtFiveToHundred() {
         val c = ThermalCatalog.generate(1)
         val target = c.communities[10]
         val st = ThermalSaveState()
@@ -209,8 +209,8 @@ class ThermalEngineTest {
             heatingRate = 0.5, heatingEffectOffset = 0.94, seasonHeatHours = 720, seasonTempSum = 720 * 25.0
         )
         val e = ThermalEngine(c, st)
-        assertEquals(3.0, e.rateDeltaPpForTemp(25.0), 1e-9)
-        assertEquals(-3.0, e.rateDeltaPpForTemp(15.0), 1e-9)
+        assertEquals(5.0, e.rateDeltaPpForTemp(25.0), 1e-9)
+        assertEquals(-5.0, e.rateDeltaPpForTemp(13.0), 1e-9)
         e.state.gameHour = (ordinalOf(2026, 11, 15) - BASE_ORDINAL_SEP1) * 24L
         e.advanceHours(1)
         val high = e.state.communityStates[target.id]!!
@@ -220,7 +220,7 @@ class ThermalEngineTest {
         val st2 = ThermalSaveState()
         st2.reputation = 60.0; st2.heatingRateVersion = 2
         st2.communityStates[target.id] = CommunityState(
-            heatingRate = 0.5, heatingEffectOffset = -0.94, seasonHeatHours = 720, seasonTempSum = 720 * 15.0
+            heatingRate = 0.5, heatingEffectOffset = -0.94, seasonHeatHours = 720, seasonTempSum = 720 * 13.0
         )
         val e2 = ThermalEngine(c, st2)
         e2.state.gameHour = (ordinalOf(2026, 11, 15) - BASE_ORDINAL_SEP1) * 24L

@@ -287,9 +287,9 @@ const val ROOM_TEMP_SUPPLY_DROP_C = 8.0
 const val ROOM_TEMP_COMFORT_REF = 19.0
 const val ROOM_TEMP_COMFORT_BASE = 95.0
 const val ROOM_TEMP_COMFORT_PER_DEG = 4.0
-/** 年度用暖率调整：季均温相对 19℃ 每 ±1℃ 调整 ±1 个百分点，每年最多 ±3 个百分点 */
+/** 年度用暖率调整：季均温相对 19℃ 每 ±1℃ 调整 ±1 个百分点，每年最多 ±5 个百分点 */
 const val HEATING_RATE_NEUTRAL_TEMP = 19.0
-const val HEATING_RATE_MAX_DELTA_PP = 3.0
+const val HEATING_RATE_MAX_DELTA_PP = 5.0
 /** 累计供暖不足 30 天（720 小时）不参与年度用暖率调整 */
 const val HEATING_RATE_EVAL_MIN_HOURS = 30 * 24
 
