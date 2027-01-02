@@ -1424,7 +1424,8 @@ private fun CompanyTab(engine: ThermalEngine, rev: Int, ctx: android.content.Con
                             roomMsg = ""
                         }
                     },
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1f).height(56.dp),
+                    textStyle = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp),
                     singleLine = true,
                     label = { Text("室温下限（℃）", fontSize = 11.sp) },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal)
