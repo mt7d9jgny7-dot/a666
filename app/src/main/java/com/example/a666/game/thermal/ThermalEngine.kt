@@ -785,9 +785,18 @@ class ThermalEngine(
     fun communityWarmArea(d: CommunityDef, s: CommunityState): Double = d.heatingArea * s.heatingRate
     fun communityReceivable(d: CommunityDef, s: CommunityState): Double =
         d.heatingArea * s.heatingRate * d.blendedHeatPrice
-    /** 计入管理返还/收缴率后的实际热费回款比例 */
-    fun communityEffectiveRate(s: CommunityState): Double =
-        if (s.isUntaken) s.payRatio * (1.0 - s.rebateRate) else s.collectionRate
+    /** 客服热线的回访催缴加成（加到上缴率/收缴率，封顶 98.5%） */
+    fun callCenterCollectionBoost(): Double = outsourcePlan(OutsourceType.CALL_CENTER)?.payBoost ?: 0.0
+
+    /** 计入管理返还/收缴率后的实际热费回款比例（含客服回访催缴加成） */
+    fun communityEffectiveRate(s: CommunityState): Double {
+        val callBoost = callCenterCollectionBoost()
+        return if (s.isUntaken) {
+            (s.payRatio + callBoost).coerceIn(0.0, 0.985) * (1.0 - s.rebateRate)
+        } else {
+            (s.collectionRate + callBoost).coerceIn(0.0, 0.985)
+        }
+    }
     fun communitySeasonCap(d: CommunityDef, s: CommunityState): Double =
         communityReceivable(d, s) * communityEffectiveRate(s)
 
@@ -997,6 +1006,8 @@ class ThermalEngine(
             p.type == OutsourceType.SMART_NET && p.dividendRate > 0.0 ->
                 "（含一次网水力调平，按日盈利 ${String.format("%.1f", p.dividendRate * 100)}% 分红）"
             p.type == OutsourceType.SEASONAL -> "（${p.seasonalStaff.coerceIn(0, SEASONAL_STAFF_CAP)} 人，封顶 $SEASONAL_STAFF_CAP 人）"
+            p.type == OutsourceType.CALL_CENTER && p.payBoost > 0.0 ->
+                "（回访催缴 +${fmtBoostPp(p.payBoost)} 个百分点，满意 +${fmtTrim(p.satisfactionBoost)}）"
             else -> ""
         }
         log("外包签约：${p.type.label} · ${p.vendor}「${p.planName}」$extra。")

@@ -1038,6 +1038,61 @@ class ThermalEngineTest {
     }
 
     @Test
+    fun callCenterCatalogHasFourNewCompaniesEachWithThreePlans() {
+        val plans = OUTSOURCE_PLANS_BY_TYPE[OutsourceType.CALL_CENTER].orEmpty()
+        val newVendors = setOf("联信呼叫", "齐鲁热线", "云听智能", "民声管家")
+        val byVendor = plans.filter { it.vendor in newVendors }.groupBy { it.vendor }
+        assertEquals(4, byVendor.size)
+        assertTrue(byVendor.values.all { it.size >= 3 })
+        assertTrue(plans.any { it.id == "call_std" && it.billing == BillingMode.MONTHLY })
+        assertTrue(plans.any { it.id == "call_prem" && it.billing == BillingMode.MONTHLY })
+        val added = plans.filter { it.vendor in newVendors }
+        assertTrue(added.all { it.billing == BillingMode.AREA && it.perSqmYear > 0.0 })
+        assertTrue(added.all { it.payBoost > 0.0 && it.satisfactionBoost > 0.0 })
+        assertEquals(plans.size, plans.map { it.id }.toSet().size)
+    }
+
+    @Test
+    fun callCenterBoostRaisesEffectiveRateAndCapsAt985() {
+        val e = ThermalEngine(ThermalCatalog.generate(1), ThermalSaveState())
+        e.initNewGame()
+        val taken = e.state.communityStates.values.first { !it.isUntaken }
+        val untaken = e.state.communityStates.values.first { it.isUntaken }
+        taken.collectionRate = 0.90
+        untaken.payRatio = 0.80
+        untaken.rebateRate = 0.05
+        assertEquals(0.90, e.communityEffectiveRate(taken), 1e-9)
+        assertEquals(0.80 * 0.95, e.communityEffectiveRate(untaken), 1e-9)
+
+        e.signOutsource("call_lianxin_basic") // +0.06 个百分点
+        assertEquals(0.9006, e.communityEffectiveRate(taken), 1e-9)
+        assertEquals(0.8006 * 0.95, e.communityEffectiveRate(untaken), 1e-9)
+
+        e.signOutsource("call_lianxin_onsite") // +0.21 个百分点，封顶 98.5%
+        taken.collectionRate = 0.984
+        untaken.payRatio = 0.984
+        assertEquals(0.985, e.communityEffectiveRate(taken), 1e-9)
+        assertEquals(0.985 * 0.95, e.communityEffectiveRate(untaken), 1e-9)
+    }
+
+    @Test
+    fun callCenterAreaPlanCostIsCoveredByCollectionUplift() {
+        val e = ThermalEngine(ThermalCatalog.generate(1), ThermalSaveState())
+        e.initNewGame()
+        for (s in e.state.communityStates.values) s.heatingRate = 0.85
+        val plan = OUTSOURCE_PLANS.first { it.id == "call_lianxin_std" }
+        e.signOutsource(plan.id)
+        val monthly = e.signedUsableArea() * plan.perSqmYear / 12.0
+        assertEquals(monthly, e.planMonthlyCost(plan), 1e-6)
+        val annualFee = monthly * 12.0
+        val annualReceivable = e.state.communityStates.entries.sumOf { (id, s) ->
+            e.communityReceivable(e.catalog.community(id), s)
+        }
+        val uplift = annualReceivable * plan.payBoost
+        assertTrue("回访催缴年收益应覆盖年费", uplift > annualFee)
+    }
+
+    @Test
     fun thermalEntryVisibleFromBasicLicense() {
         assertTrue(AccessPolicy.allows(LicenseLevel.BASIC, LicenseFeature.THERMAL_ENTRY))
         assertTrue(AccessPolicy.allows(LicenseLevel.STANDARD, LicenseFeature.THERMAL_ENTRY))

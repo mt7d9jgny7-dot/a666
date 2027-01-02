@@ -281,6 +281,7 @@ private fun GameGuidePage() {
             "七、外包与资金",
             "外包类型包括智慧热网、管网建设维修改造、二次网调平、客服热线、季节工和督察外包；外包可提供热损/水电节省、维修减费、满意度提升、追缴回款或临时用工，按固定月费、面积、按次、追缴佣金或欠费户计费。",
             "智慧热网签约后自动接入一次网水力调平，并按方案收取盈利分红：每日结算时仅在当日基础经营利润为正时按比例计提，计入当日外包支出；亏损不分红。二次网调平独立对购热量做节热折扣，电耗、维修费与满意度加成与其他外包叠加生效。",
+            "客服热线除满意度加成外，还提供回访催缴加成：已接管小区加算到收缴率、未接管小区加算到上缴率（均封顶 98.5%，未接管再乘管理返还比例），按当年缴费节奏回款，季中签约按剩余缴费节奏兑现；客服共 5 家公司，其中联信呼叫、齐鲁热线、云听智能、民声管家各 3 档按面积计费方案，满意度已触顶时仍可靠催缴收益覆盖费用。",
             "资金不足时可使用银行授信（现金不足自动动用授信，产生负债与利息）；日终利润为负且现金不足时也会自动借款。可在公司页申请贷款、提前还款，关注现金、负债与净资产。",
             "突发事件（如寒潮预警、煤电气价格波动、物业纠纷等）会弹出 A/B 决策，选择后影响现金、口碑、热源成本或物业上缴比例。"
         )
@@ -1285,6 +1286,10 @@ private fun CompanyTab(engine: ThermalEngine, rev: Int, ctx: android.content.Con
                                 plan.type == OutsourceType.SECONDARY_BALANCE -> " · 二次网水力调平"
                                 plan.type == OutsourceType.SEASONAL ->
                                     " · 供暖季计费 ${plan.seasonalStaff.coerceIn(0, SEASONAL_STAFF_CAP)} 人"
+                                plan.type == OutsourceType.CALL_CENTER ->
+                                    if (plan.payBoost > 0.0)
+                                        " · 回访催缴 +${fmtBoostPp(plan.payBoost)}pp｜满意 +${fmtTrim(plan.satisfactionBoost)}"
+                                    else " · 满意 +${fmtTrim(plan.satisfactionBoost)}"
                                 else -> ""
                             }
                             Text("${plan.vendor}·${plan.planName}｜$feeTxt$extraTxt", fontSize = 10.5.sp, color = MaterialTheme.colorScheme.primary)
@@ -1338,6 +1343,9 @@ private fun OutsourceDialog(engine: ThermalEngine, type: OutsourceType, rev: Int
                     Spacer(Modifier.height(3.dp))
                 } else if (type == OutsourceType.SEASONAL) {
                     Text("季节工 4500 元/人·月，仅供暖季计费；按 12–600 人分档，封顶 600 人", fontSize = 10.5.sp, color = MaterialTheme.colorScheme.primary)
+                    Spacer(Modifier.height(3.dp))
+                } else if (type == OutsourceType.CALL_CENTER) {
+                    Text("回访催缴加成已接管加算到收缴率、未接管加算到上缴率（封顶 98.5%），按当年缴费节奏回款；季中签约按剩余节奏兑现", fontSize = 10.5.sp, color = MaterialTheme.colorScheme.primary)
                     Spacer(Modifier.height(3.dp))
                 }
                 Column(Modifier.heightIn(max = 480.dp).verticalScroll(rememberScrollState())) {

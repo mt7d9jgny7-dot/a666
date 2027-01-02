@@ -651,6 +651,11 @@ enum class BillingMode(val label: String) {
 
 const val SEASONAL_STAFF_CAP = 600
 
+/** 去掉多余小数零的展示文本（如 3.0 -> 3、0.045 -> 0.045） */
+fun fmtTrim(v: Double): String = String.format("%.3f", v).trimEnd('0').trimEnd('.')
+/** 比例值转百分点文本：0.0006 -> 0.06 */
+fun fmtBoostPp(fraction: Double): String = fmtTrim(fraction * 100.0)
+
 data class OutsourcePlan(
     val id: String, val type: OutsourceType, val vendor: String, val planName: String,
     val billing: BillingMode, val monthlyFee: Double = 0.0, val perVisitFee: Double = 0.0,
@@ -692,9 +697,25 @@ val OUTSOURCE_PLANS: List<OutsourcePlan> = listOf(
     OutsourcePlan("sec_huanuan_deep", OutsourceType.SECONDARY_BALANCE, "华暖节能", "年度深度托管", BillingMode.ANNUAL, monthlyFee = 3_200_000.0 / 12, quality = 91, heatSave = 0.025, powerSave = 0.14, repairReduce = 0.05, satisfactionBoost = 3.0, desc = "年费 320 万；二次网年度深度托管，节热 2.5%、电耗 -14%、维修 -5%、满意 +3"),
     OutsourcePlan("sec_zhongheng_ai", OutsourceType.SECONDARY_BALANCE, "中衡能源", "AI 平衡阀群控", BillingMode.AREA, perSqmYear = 0.16, quality = 86, heatSave = 0.026, powerSave = 0.15, repairReduce = 0.06, satisfactionBoost = 4.0, desc = "0.16 元/㎡·年；AI 平衡阀群控，节热 2.6%、电耗 -15%、维修 -6%、满意 +4"),
     OutsourcePlan("sec_zhongheng_net", OutsourceType.SECONDARY_BALANCE, "中衡能源", "全网智慧调平", BillingMode.AREA, perSqmYear = 0.21, quality = 95, heatSave = 0.035, powerSave = 0.20, repairReduce = 0.08, satisfactionBoost = 5.0, desc = "0.21 元/㎡·年；全网智慧水力调平，节热 3.5%、电耗 -20%、维修 -8%、满意 +5"),
-    // 客服热线
+    // 客服热线：旧声联两档保留；新增 4 家公司各 3 档（按面积计费，回访催缴 + 满意度）
     OutsourcePlan("call_std", OutsourceType.CALL_CENTER, "声联客服", "标准坐席（2席）", BillingMode.MONTHLY, monthlyFee = 10_000.0, quality = 82, satisfactionBoost = 2.0, desc = "2 席，4500–6000 元/席·月；接通率≥90%"),
     OutsourcePlan("call_prem", OutsourceType.CALL_CENTER, "声联客服", "高峰坐席（4席）", BillingMode.MONTHLY, monthlyFee = 18_000.0, quality = 90, satisfactionBoost = 4.0, desc = "4 席，供暖高峰专用；接通率≥95%"),
+    // 联信呼叫：人工坐席均衡型
+    OutsourcePlan("call_lianxin_basic", OutsourceType.CALL_CENTER, "联信呼叫", "基础回访", BillingMode.AREA, perSqmYear = 0.008, quality = 78, payBoost = 0.0006, satisfactionBoost = 1.5, desc = "0.008 元/㎡·年；回访催缴 +0.06 个百分点、满意 +1.5"),
+    OutsourcePlan("call_lianxin_std", OutsourceType.CALL_CENTER, "联信呼叫", "标准坐席", BillingMode.AREA, perSqmYear = 0.016, quality = 86, payBoost = 0.0012, satisfactionBoost = 3.0, desc = "0.016 元/㎡·年；回访催缴 +0.12 个百分点、满意 +3"),
+    OutsourcePlan("call_lianxin_onsite", OutsourceType.CALL_CENTER, "联信呼叫", "驻场经理", BillingMode.AREA, perSqmYear = 0.028, quality = 92, payBoost = 0.0021, satisfactionBoost = 5.0, desc = "0.028 元/㎡·年；回访催缴 +0.21 个百分点、满意 +5"),
+    // 齐鲁热线：本地社区服务，偏满意度
+    OutsourcePlan("call_qilu_community", OutsourceType.CALL_CENTER, "齐鲁热线", "社区热线", BillingMode.AREA, perSqmYear = 0.009, quality = 80, payBoost = 0.0005, satisfactionBoost = 2.5, desc = "0.009 元/㎡·年；回访催缴 +0.05 个百分点、满意 +2.5"),
+    OutsourcePlan("call_qilu_area", OutsourceType.CALL_CENTER, "齐鲁热线", "片区专线", BillingMode.AREA, perSqmYear = 0.017, quality = 88, payBoost = 0.0010, satisfactionBoost = 4.5, desc = "0.017 元/㎡·年；回访催缴 +0.10 个百分点、满意 +4.5"),
+    OutsourcePlan("call_qilu_season", OutsourceType.CALL_CENTER, "齐鲁热线", "供暖季专班", BillingMode.AREA, perSqmYear = 0.026, quality = 93, payBoost = 0.0016, satisfactionBoost = 7.0, desc = "0.026 元/㎡·年；回访催缴 +0.16 个百分点、满意 +7"),
+    // 云听智能：AI 低成本高效率路线
+    OutsourcePlan("call_yunting_ai", OutsourceType.CALL_CENTER, "云听智能", "AI 自助预约", BillingMode.AREA, perSqmYear = 0.006, quality = 76, payBoost = 0.00045, satisfactionBoost = 1.0, desc = "0.006 元/㎡·年；AI 自助+回访催缴 +0.045 个百分点、满意 +1"),
+    OutsourcePlan("call_yunting_hybrid", OutsourceType.CALL_CENTER, "云听智能", "AI+人工混合", BillingMode.AREA, perSqmYear = 0.012, quality = 84, payBoost = 0.00095, satisfactionBoost = 2.5, desc = "0.012 元/㎡·年；AI+人工混合、回访催缴 +0.095 个百分点、满意 +2.5"),
+    OutsourcePlan("call_yunting_pro", OutsourceType.CALL_CENTER, "云听智能", "智能客服旗舰", BillingMode.AREA, perSqmYear = 0.022, quality = 92, payBoost = 0.00175, satisfactionBoost = 4.0, desc = "0.022 元/㎡·年；智能客服旗舰、回访催缴 +0.175 个百分点、满意 +4"),
+    // 民声管家：高端投诉闭环与口碑管理
+    OutsourcePlan("call_minsheng_complaint", OutsourceType.CALL_CENTER, "民声管家", "投诉闭环", BillingMode.AREA, perSqmYear = 0.012, quality = 84, payBoost = 0.0007, satisfactionBoost = 5.0, desc = "0.012 元/㎡·年；投诉闭环、回访催缴 +0.07 个百分点、满意 +5"),
+    OutsourcePlan("call_minsheng_pr", OutsourceType.CALL_CENTER, "民声管家", "口碑管家", BillingMode.AREA, perSqmYear = 0.022, quality = 90, payBoost = 0.0013, satisfactionBoost = 8.0, desc = "0.022 元/㎡·年；口碑管家、回访催缴 +0.13 个百分点、满意 +8"),
+    OutsourcePlan("call_minsheng_city", OutsourceType.CALL_CENTER, "民声管家", "城市级服务托管", BillingMode.AREA, perSqmYear = 0.036, quality = 96, payBoost = 0.0022, satisfactionBoost = 12.0, desc = "0.036 元/㎡·年；城市级服务托管、回访催缴 +0.22 个百分点、满意 +12"),
     // 季节工（按人数分档，封顶 600 人，仅供暖季计费）
     OutsourcePlan("seasonal_std", OutsourceType.SEASONAL, "暖冬劳务", "季节工 12 人", BillingMode.MONTHLY, monthlyFee = 54_000.0, quality = 72, satisfactionBoost = 1.0, seasonalStaff = 12, desc = "12 人×4500 元/月，仅供暖季计费；缓解一线缺员"),
     OutsourcePlan("seasonal_large", OutsourceType.SEASONAL, "暖冬劳务", "季节工 20 人", BillingMode.MONTHLY, monthlyFee = 90_000.0, quality = 75, satisfactionBoost = 2.0, seasonalStaff = 20, desc = "20 人×4500 元/月，仅供暖季计费"),
