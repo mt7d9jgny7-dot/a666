@@ -494,7 +494,7 @@ data class BuildType(
 )
 
 val BUILD_TYPES: List<BuildType> = listOf(
-    BuildType("coal_chp", "燃煤热电联产", SourceType.COAL_CHP, 900.0, 1600.0, 3_000_000_000.0, 800, 30, 26.0, "2×350MW 机组，环评/煤指标/并网，可收购、可自建", 65, 150.0, 0.03),
+    BuildType("coal_chp", "燃煤热电联产", SourceType.COAL_CHP, 900.0, 1600.0, 3_000_000_000.0, 800, 30, 26.0, "2×350MW 机组，环评/煤指标/并网，可收购、可建设", 65, 150.0, 0.03),
     BuildType("nuclear", "核能供热首站+长输管网", SourceType.NUCLEAR, 600.0, 1100.0, 2_300_000_000.0, 450, 40, 20.0, "600MW 首站及长输管网，需政府核准与临近核电厂", 75, 300.0, 0.02),
     BuildType("coal_boiler", "燃煤热水锅炉房", SourceType.COAL_BOILER, 273.0, 500.0, 440_000_000.0, 270, 25, 32.0, "3×91MW 循环流化床，环保限产风险", 0, 0.0, 0.03),
     BuildType("gas_boiler", "燃气调峰锅炉房", SourceType.GAS_BOILER, 116.0, 200.0, 36_000_000.0, 100, 20, 64.0, "2×58MW 燃气调峰，启停快、气价敏感", 0, 0.0, 0.025),

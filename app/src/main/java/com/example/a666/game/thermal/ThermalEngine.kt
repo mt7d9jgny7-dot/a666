@@ -56,7 +56,9 @@ data class OwnedPlant(
     val capex: Double,
     val lifeYears: Int,
     val builtHour: Long,
-    val acquired: Boolean
+    val acquired: Boolean,
+    val sourceId: Int = -1,
+    val enabled: Boolean = true
 )
 
 data class BuildProject(
@@ -76,7 +78,8 @@ data class AcquireOffer(
     val unitCost: Double,
     val price: Double,
     val year: Int,
-    val cityIndex: Int
+    val cityIndex: Int,
+    val sourceId: Int = -1
 )
 
 data class PendingEvent(
@@ -206,6 +209,75 @@ class ThermalEngine(
     init {
         syncSelfBuiltPlantCosts()
         syncHeatingRateVersion()
+        syncAcquiredSources()
+    }
+
+    /** 旧档已收购热源识别：补齐 sourceId，移出初始热源列表，终止同名外部合同并清理失效待收购标的。 */
+    private fun syncAcquiredSources() {
+        for (i in state.ownedPlants.indices) {
+            val p = state.ownedPlants[i]
+            if (p.acquired && p.sourceId < 0) {
+                val sid = inferSourceIdFromOwnedName(p.name)
+                if (sid >= 0) state.ownedPlants[i] = p.copy(sourceId = sid)
+            }
+        }
+        for (i in state.acquireOffers.indices) {
+            val o = state.acquireOffers[i]
+            if (o.sourceId < 0) {
+                val sid = inferSourceIdFromOfferName(o.sourceName, o.cityIndex)
+                if (sid >= 0) state.acquireOffers[i] = o.copy(sourceId = sid)
+            }
+        }
+        val acquired = acquiredSourceIds()
+        if (acquired.isNotEmpty()) {
+            state.acquireOffers.removeAll { resolveOfferSourceId(it) in acquired }
+            for (id in acquired) state.sourceStates.remove(id)
+        }
+    }
+
+    private fun inferSourceIdFromOfferName(name: String, cityIndex: Int): Int {
+        val base = name.removeSuffix("（收购标的）")
+        return catalog.sources.firstOrNull { it.name == base && it.cityIndex == cityIndex }?.id
+            ?: catalog.sources.firstOrNull { it.name == base }?.id
+            ?: -1
+    }
+
+    private fun inferSourceIdFromOwnedName(name: String): Int {
+        val base = name.removePrefix("收购·").removeSuffix("（收购标的）")
+        return catalog.sources.firstOrNull { it.name == base }?.id ?: -1
+    }
+
+    private fun resolveOfferSourceId(o: AcquireOffer): Int =
+        if (o.sourceId >= 0) o.sourceId else inferSourceIdFromOfferName(o.sourceName, o.cityIndex)
+
+    /** 已被收购的初始热源 id 集合（按 archive 记录推断，兼容旧档） */
+    fun acquiredSourceIds(): Set<Int> {
+        val out = HashSet<Int>()
+        for (p in state.ownedPlants) {
+            if (!p.acquired) continue
+            val sid = if (p.sourceId >= 0) p.sourceId else inferSourceIdFromOwnedName(p.name)
+            if (sid >= 0) out.add(sid)
+        }
+        return out
+    }
+
+    /** 初始热源列表中尚未被收购的热源 */
+    fun availableInitialSources(): List<SourceDef> {
+        val acquired = acquiredSourceIds()
+        return catalog.sources.filter { it.id !in acquired }
+    }
+
+    /** 展示名称：旧档名称中的「自建」显示为「建设」，收购热源去掉内部前后缀 */
+    fun ownedPlantDisplayName(p: OwnedPlant): String {
+        val base = p.name.replace("自建", "建设")
+        return if (p.acquired) base.removePrefix("收购·").removeSuffix("（收购标的）") else base
+    }
+
+    /** 自有热源可供面积：收购热源按原热源目录，建设热源按建设类型目录 */
+    fun ownedPlantMaxAreaWan(p: OwnedPlant): Double {
+        val sid = if (p.sourceId >= 0) p.sourceId else if (p.acquired) inferSourceIdFromOwnedName(p.name) else -1
+        catalog.sources.firstOrNull { it.id == sid }?.let { return it.maxAreaWan }
+        return BUILD_TYPES.firstOrNull { it.type == p.type }?.maxAreaWan ?: 0.0
     }
 
     /** 已建成的自建热源自动同步到最新自建单位成本表；收购热源保持原成本 */
@@ -425,9 +497,10 @@ class ThermalEngine(
 
     fun totalCapacityMW(): Double {
         var c = 0.0
-        for (p in state.ownedPlants) c += p.capacityMW
+        for (p in state.ownedPlants) if (p.enabled) c += p.capacityMW
+        val acquired = acquiredSourceIds()
         for ((id, ss) in state.sourceStates) {
-            if (!ss.contracted) continue
+            if (!ss.contracted || id in acquired) continue
             val d = catalog.sources.firstOrNull { it.id == id } ?: continue
             c += d.capacityMW * d.reliability
         }
@@ -782,7 +855,7 @@ class ThermalEngine(
             s.friendliness = max(5.0, s.friendliness - friendPenalty)
             s.satisfied = min(100.0, s.satisfied + 0.5)
             s.nextInspectHour = state.gameHour + inspectFreqDays(s.inspectFreq).coerceAtLeast(1) * 24L
-            val mode = if (useOutsource) "外包·${plan!!.planName}" else "自建"
+            val mode = if (useOutsource) "外包·${plan!!.planName}" else "自建督察"
             val txt = "督察 ${d.name}（$mode）：${if (s.isUntaken) "上缴率" else "收缴率"} ${(beforeRate * 100).roundToInt()}%→${(newRate * 100).roundToInt()}%，追缴入账 ${fmtMoney(recovered)}，费用 ${feeNote}（日终结算）。"
             log(txt)
             return txt
@@ -856,8 +929,8 @@ class ThermalEngine(
         pay(b.capex)
         val finish = state.gameHour + b.days * 24L
         val cityName = catalog.cities.firstOrNull { it.index == cityIndex }?.name ?: "H市"
-        state.buildProjects.add(BuildProject(buildId, cityIndex, "${cityName}自建·${b.name}", state.gameHour, finish, b.capex))
-        log("立项自建 ${b.name}（${cityName}）：投资 ${fmtMoney(b.capex)}，工期 ${b.days} 天，单位成本约 ${b.unitCost} 元/GJ。")
+        state.buildProjects.add(BuildProject(buildId, cityIndex, "${cityName}建设·${b.name}", state.gameHour, finish, b.capex))
+        log("立项建设 ${b.name}（${cityName}）：投资 ${fmtMoney(b.capex)}，工期 ${b.days} 天，单位成本约 ${b.unitCost} 元/GJ。")
         return "已立项：${b.name}，工期 ${b.days} 天"
     }
 
@@ -865,7 +938,8 @@ class ThermalEngine(
         state.acquireOffers.removeAll { it.year < year }
         if (state.lastYearOffers == year) return
         state.lastYearOffers = year
-        val hSources = catalog.sourcesOfCity(0)
+        val acquired = acquiredSourceIds()
+        val hSources = catalog.sourcesOfCity(0).filter { it.id !in acquired }
         if (hSources.isEmpty()) return
         val picks = hSources.sortedBy { ((it.id * 37 + year * 13) % 97) }.take(2)
         for (d in picks) {
@@ -873,22 +947,48 @@ class ThermalEngine(
             val resetCapex = if (bt != null) bt.capex * (d.capacityMW / bt.capacityMW) else 200_000_000.0
             val factor = 0.48 + ((d.id * 7 + year) % 17) / 100.0
             val price = (resetCapex * factor / 100_000.0).roundToInt() * 100_000.0
-            state.acquireOffers.add(AcquireOffer(state.nextOfferId++, "${d.name}（收购标的）", d.type, d.capacityMW, d.unitCost, price, year, 0))
+            state.acquireOffers.add(AcquireOffer(state.nextOfferId++, "${d.name}（收购标的）", d.type, d.capacityMW, d.unitCost, price, year, 0, d.id))
         }
         log("${year} 年热源收购市场：新增 ${state.acquireOffers.count { it.year == year }} 个收购标的。")
     }
 
     fun buyOffer(offerId: Int): String {
         val o = state.acquireOffers.firstOrNull { it.id == offerId } ?: return "标的不存在"
+        val sid = resolveOfferSourceId(o)
+        if (sid >= 0 && sid in acquiredSourceIds()) return "该热源已收购"
         if (state.cash + availableCredit() < o.price) return "资金不足：需 ${fmtMoney(o.price)}"
         pay(o.price)
         val capexReset = BUILD_TYPES.firstOrNull { it.type == o.type }?.let { it.capex * (o.capacityMW / it.capacityMW) } ?: (o.price * 2)
         val life = BUILD_TYPES.firstOrNull { it.type == o.type }?.lifeYears ?: 25
-        val p = OwnedPlant(state.nextOwnedId++, o.cityIndex, "收购·" + o.sourceName, o.type, o.capacityMW, o.unitCost, capexReset, life, state.gameHour, true)
+        val displayName = o.sourceName.removeSuffix("（收购标的）")
+        val p = OwnedPlant(state.nextOwnedId++, o.cityIndex, "收购·$displayName", o.type, o.capacityMW, o.unitCost, capexReset, life, state.gameHour, true, sid, true)
         state.ownedPlants.add(p)
         state.acquireOffers.remove(o)
-        log("收购成功：${o.sourceName}，作价 ${fmtMoney(o.price)}，新增自有供热能力 ${o.capacityMW.toInt()}MW。")
-        return "收购成功：${o.sourceName}"
+        val oldContract = if (sid >= 0) state.sourceStates.remove(sid) else null
+        val contractNote = if (oldContract?.contracted == true) "，原外部购热合同已终止" else ""
+        log("收购成功：$displayName，作价 ${fmtMoney(o.price)}，新增自有供热能力 ${o.capacityMW.toInt()}MW；已从初始热源移入「自有 / 在建 / 收购」卡片$contractNote。")
+        return "收购成功：$displayName$contractNote"
+    }
+
+    /** 启用/停用自有热源：停用后退出供热调度与非供暖季售电售汽，维护费与折旧继续计提 */
+    fun setOwnedPlantEnabled(plantId: Int, enabled: Boolean): String {
+        val idx = state.ownedPlants.indexOfFirst { it.id == plantId }
+        if (idx < 0) return "热源不存在"
+        val p = state.ownedPlants[idx]
+        val displayName = ownedPlantDisplayName(p)
+        if (p.enabled == enabled) return if (enabled) "$displayName 当前已启用" else "$displayName 当前已停用"
+        state.ownedPlants[idx] = p.copy(enabled = enabled)
+        if (enabled) {
+            log("热源启用：$displayName 恢复参与调度与非供暖季售电售汽。")
+            return "已重新启用：$displayName"
+        }
+        log("热源停用：$displayName 退出调度并停止非供暖季售电售汽，维护费与折旧继续计提。")
+        return "已停用：$displayName"
+    }
+
+    fun toggleOwnedPlant(plantId: Int): String {
+        val p = state.ownedPlants.firstOrNull { it.id == plantId } ?: return "热源不存在"
+        return setOwnedPlantEnabled(plantId, !p.enabled)
     }
 
     // ─── 外包 / 员工 / 福利 ───────────────────────────────────────
@@ -1083,10 +1183,10 @@ class ThermalEngine(
             val done = state.buildProjects.filter { now >= it.finishHour }
             for (p in done) {
                 val b = BUILD_TYPES.firstOrNull { it.id == p.buildId } ?: continue
-                val plant = OwnedPlant(state.nextOwnedId++, p.cityIndex, p.name, b.type, b.capacityMW, b.unitCost, p.capex, b.lifeYears, now, false)
+                val plant = OwnedPlant(state.nextOwnedId++, p.cityIndex, p.name, b.type, b.capacityMW, b.unitCost, p.capex, b.lifeYears, now, false, -1, true)
                 state.ownedPlants.add(plant)
                 state.buildProjects.remove(p)
-                log("自建热源投产：${p.name}，新增 ${b.capacityMW.toInt()}MW 供热能力。")
+                log("建设热源投产：${p.name.replace("自建", "建设")}，新增 ${b.capacityMW.toInt()}MW 供热能力。")
             }
         }
         if (d.hour != 0) {
@@ -1169,10 +1269,12 @@ class ThermalEngine(
     private fun supplyOptions(): List<SupplyOption> {
         val list = ArrayList<SupplyOption>()
         for (p in state.ownedPlants) {
-            list.add(SupplyOption(null, p.id, p.name, p.unitCost, Double.MAX_VALUE, false))
+            if (!p.enabled) continue
+            list.add(SupplyOption(null, p.id, ownedPlantDisplayName(p), p.unitCost, Double.MAX_VALUE, false))
         }
+        val acquired = acquiredSourceIds()
         for ((id, ss) in state.sourceStates) {
-            if (!ss.contracted) continue
+            if (!ss.contracted || id in acquired) continue
             val d = catalog.sources.firstOrNull { it.id == id } ?: continue
             if (ss.contractQtyGJ > 0) {
                 val prepaid = ss.prepaidGJ.coerceIn(0.0, ss.contractQtyGJ)
@@ -1200,7 +1302,7 @@ class ThermalEngine(
     private fun simulateOffseasonSales() {
         if (state.ownedPlants.isEmpty()) return
         var rev = 0.0
-        for (p in state.ownedPlants) rev += p.capacityMW * offseasonDailyNetPerMW(p.type) / 24.0
+        for (p in state.ownedPlants) if (p.enabled) rev += p.capacityMW * offseasonDailyNetPerMW(p.type) / 24.0
         if (rev > 0.0) state.today.energySales += rev
     }
 
@@ -1378,7 +1480,7 @@ class ThermalEngine(
             "在供面积 100 万㎡" to (area >= 100.0),
             "在供面积 500 万㎡" to (area >= 500.0),
             "在供面积 2000 万㎡" to (area >= 2000.0),
-            "首座自建热源" to hasBuild,
+            "首座建设热源" to hasBuild,
             "首次收购热源" to hasAcquire,
             "福利升至六险二金" to (state.welfareStage >= 3),
             "入驻第二座城市" to (state.cityCount >= 2),

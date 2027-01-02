@@ -261,8 +261,8 @@ private fun GameGuidePage() {
             "四、热源与供热",
             "热源分外部签约热源与自有热源：签约购热时按签约量 × 协商价立即付款，热量进入已预付合同余量，在调度时优先以 0 成本消耗；之后超出合同的部分按现货价结算。口碑越高、单笔签约量越大，议价折扣越大，但成交价不低于底价。",
             "调度按单位成本从低到高使用热源；热源能力需覆盖峰值需热，能力不足时供热达标率下降，居民满意度降低。热源可靠性会影响可用能力。",
-            "可自建燃煤热电、燃气锅炉等热源（需满足口碑与在供面积门槛，建设期占用资金），也可在每年 1 月关注收购标的并收购现成热源。",
-            "可选「自建热源」或「收购」增加自有供热能力，自有热源按单位成本计入购热/燃料支出。"
+            "可建设燃煤热电、燃气锅炉等热源（需满足口碑与在供面积门槛，建设期占用资金），也可在每年 1 月关注收购标的并收购现成热源。",
+            "可选「建设热源」或「收购」增加自有供热能力，自有热源按单位成本计入购热/燃料支出。"
         )
         GuideSection(
             "五、经营总览与报表",
@@ -758,9 +758,9 @@ private fun CommunityDetail(engine: ThermalEngine, id: Int, rev: Int, onBack: ()
 private fun SourceTab(engine: ThermalEngine, rev: Int) {
     if (rev < 0) return
     var selected by remember { mutableStateOf<Int?>(null) }
+    var selectedOwned by remember { mutableStateOf<Int?>(null) }
     var showBuild by remember { mutableStateOf(false) }
     var showOffers by remember { mutableStateOf(false) }
-    var msg by remember { mutableStateOf("") }
     if (showBuild) {
         BuildScreen(engine, rev) { showBuild = false }
         return
@@ -773,6 +773,11 @@ private fun SourceTab(engine: ThermalEngine, rev: Int) {
         SourceDetail(engine, sel, rev) { selected = null }
         return
     }
+    val ownedSel = selectedOwned
+    if (ownedSel != null) {
+        OwnedPlantDetail(engine, ownedSel, rev) { selectedOwned = null }
+        return
+    }
     val scroll = rememberScrollState()
     Column(Modifier.fillMaxSize().verticalScroll(scroll)) {
         TCard("热源总览") {
@@ -783,18 +788,20 @@ private fun SourceTab(engine: ThermalEngine, rev: Int) {
             val st = engine.state
             val qty = st.sourceStates.values.filter { it.contracted }.sumOf { it.contractQtyGJ }
             TRow("合同余量/自有", "${fmtGJ(qty)} · 自有热源 ${st.ownedPlants.size} 座")
-            if (cap < need && need > 0) Text("热源能力不足，寒潮/检修时会出现限温，请签更多热源或自建/收购。", fontSize = 10.5.sp, color = MaterialTheme.colorScheme.error)
+            if (cap < need && need > 0) Text("热源能力不足，寒潮/检修时会出现限温，请签更多热源或建设/收购。", fontSize = 10.5.sp, color = MaterialTheme.colorScheme.error)
             Spacer(Modifier.height(5.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                ActionButton("自建热源（全部类型）", Modifier.weight(1f)) { showBuild = true }
+                ActionButton("建设热源（全部类型）", Modifier.weight(1f)) { showBuild = true }
                 ActionButton("收购标的 ${st.acquireOffers.size}", Modifier.weight(1f)) { showOffers = true }
             }
         }
         Spacer(Modifier.height(7.dp))
-        Text("初始热源（全部可议价签约，燃煤热电与核能可收购、可自建）", fontSize = 11.sp, color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(start = 2.dp, bottom = 4.dp))
-        val citySel = 0 // 初始热源区默认展示 H 市；其他城市热源也在列表中按城市标注
-        val srcList = engine.catalog.sources
+        Text("初始热源（全部可议价签约；收购后从本列表移入「自有 / 在建 / 收购」）", fontSize = 11.sp, color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(start = 2.dp, bottom = 4.dp))
+        val srcList = engine.availableInitialSources()
         LazyColumn(Modifier.heightIn(max = 520.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            if (srcList.isEmpty()) {
+                item { Text("初始热源已全部收购，可在上方「收购标的」关注后续年度标的。", fontSize = 11.5.sp, color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(vertical = 6.dp)) }
+            }
             items(srcList, key = { it.id }) { d ->
                 val ss = engine.state.sourceStates[d.id]
                 Card(shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth().clickable { selected = d.id }) {
@@ -819,35 +826,130 @@ private fun SourceTab(engine: ThermalEngine, rev: Int) {
                 }
             }
         }
-        if (msg.isNotEmpty()) { Spacer(Modifier.height(4.dp)); Text(msg, fontSize = 11.sp, color = MaterialTheme.colorScheme.primary) }
         Spacer(Modifier.height(7.dp))
         val plants = engine.state.ownedPlants
         val projects = engine.state.buildProjects
-        val offers = engine.state.acquireOffers
-        if (plants.isNotEmpty() || projects.isNotEmpty() || offers.isNotEmpty()) {
-            TCard("自有/在建/收购") {
-                for (p in plants) {
-                    val offAnnual = engine.offseasonAnnualIncome(p.capacityMW, p.type)
-                    val offTxt = if (offAnnual > 0) "非供暖季约 ${fmtMoney(offAnnual)}/年" else "非供暖季无售电售汽"
-                    Text("自有 · ${p.name}｜${p.type.label}｜${p.capacityMW.roundToInt()}MW｜成本 ${p.unitCost} 元/GJ｜${if (p.acquired) "收购" else "自建"}｜$offTxt", fontSize = 11.sp, modifier = Modifier.padding(vertical = 1.dp))
+        val builtPlants = plants.filter { !it.acquired }
+        val acquiredPlants = plants.filter { it.acquired }
+        if (builtPlants.isNotEmpty() || projects.isNotEmpty() || acquiredPlants.isNotEmpty()) {
+            TCard("自有 / 在建 / 收购") {
+                if (builtPlants.isNotEmpty()) {
+                    Text("自有 · 建设投产", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(bottom = 2.dp))
+                    for (p in builtPlants) {
+                        OwnedPlantRow(engine, p) { selectedOwned = p.id }
+                    }
                 }
-                for (p in projects) {
-                    val left = ceil((p.finishHour - engine.state.gameHour) / 24.0).toInt().coerceAtLeast(0)
-                    Text("在建 · ${p.name}｜投资 ${fmtMoney(p.capex)}｜剩余 $left 天", fontSize = 11.sp, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(vertical = 2.dp))
+                if (projects.isNotEmpty()) {
+                    if (builtPlants.isNotEmpty()) Spacer(Modifier.height(4.dp))
+                    Text("在建", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(bottom = 2.dp))
+                    for (p in projects) {
+                        val left = ceil((p.finishHour - engine.state.gameHour) / 24.0).toInt().coerceAtLeast(0)
+                        Text("在建 · ${p.name.replace("自建", "建设")}｜投资 ${fmtMoney(p.capex)}｜剩余 $left 天", fontSize = 11.sp, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(vertical = 2.dp))
+                    }
                 }
-                for (o in offers) {
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
-                        Column(Modifier.weight(1f)) {
-                            Text(o.sourceName, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
-                            Text("${o.type.label} · ${o.capacityMW.roundToInt()}MW · 成本 ${o.unitCost} 元/GJ · ${o.year}年标的", fontSize = 10.sp, color = MaterialTheme.colorScheme.outline)
-                        }
-                        ActionButton("收购 ${fmtMoney(o.price)}") { msg = engine.buyOffer(o.id) }
+                if (acquiredPlants.isNotEmpty()) {
+                    if (builtPlants.isNotEmpty() || projects.isNotEmpty()) Spacer(Modifier.height(4.dp))
+                    Text("收购 · 已收购热源", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(bottom = 2.dp))
+                    for (p in acquiredPlants) {
+                        OwnedPlantRow(engine, p) { selectedOwned = p.id }
                     }
                 }
             }
             Spacer(Modifier.height(7.dp))
         }
         Spacer(Modifier.height(8.dp))
+    }
+}
+
+@Composable
+private fun OwnedPlantRow(engine: ThermalEngine, p: OwnedPlant, onClick: () -> Unit) {
+    val offAnnual = engine.offseasonAnnualIncome(p.capacityMW, p.type)
+    val statusTxt = if (p.enabled) "启用中" else "已停用"
+    val offTxt = if (!p.enabled) "非供暖季收益暂停"
+        else if (offAnnual > 0) "非供暖季约 ${fmtMoney(offAnnual)}/年"
+        else "非供暖季无售电售汽"
+    Row(
+        modifier = Modifier.fillMaxWidth().clickable { onClick() }.padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(
+                engine.ownedPlantDisplayName(p) + if (p.enabled) "" else "（已停用）",
+                fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold,
+                color = if (p.enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.outline
+            )
+            Text(
+                "${p.type.label}｜${p.capacityMW.roundToInt()}MW｜成本 ${p.unitCost} 元/GJ｜$statusTxt｜$offTxt",
+                fontSize = 10.sp,
+                color = if (p.enabled) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.outline
+            )
+        }
+        Text("管理 ›", fontSize = 11.sp, color = MaterialTheme.colorScheme.primary)
+    }
+}
+
+@Composable
+private fun OwnedPlantDetail(engine: ThermalEngine, plantId: Int, rev: Int, onBack: () -> Unit) {
+    if (rev < 0) return
+    BackHandler { onBack() }
+    val st = engine.state
+    val p = st.ownedPlants.firstOrNull { it.id == plantId }
+    val ctx = LocalContext.current
+    var msg by remember(plantId) { mutableStateOf("") }
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().clickable { onBack() }.padding(vertical = 4.dp)) {
+            Text("‹ 返回热源页", fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
+        }
+        if (p == null) {
+            TCard { Text("该热源已不存在", fontSize = 13.sp, color = MaterialTheme.colorScheme.outline) }
+        } else {
+            val name = engine.ownedPlantDisplayName(p)
+            val sourceKind = if (p.acquired) "收购" else "建设"
+            val builtDate = dateOf(p.builtHour)
+            val runDays = ((st.gameHour - p.builtHour) / 24.0).coerceAtLeast(0.0)
+            val remainYears = ((p.lifeYears * 365.0 - runDays) / 365.0).coerceAtLeast(0.0)
+            val maxArea = engine.ownedPlantMaxAreaWan(p)
+            val offAnnual = engine.offseasonAnnualIncome(p.capacityMW, p.type)
+            val annualMaint = p.capex * 0.03
+            val annualDep = p.capex / p.lifeYears.coerceAtLeast(1)
+            TCard {
+                Text(name, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                Text("$sourceKind · ${p.type.label} · ${catalogCityName(engine, p.cityIndex)}", fontSize = 11.sp, color = MaterialTheme.colorScheme.outline)
+                Spacer(Modifier.height(4.dp))
+                TRow(
+                    "运行状态",
+                    if (p.enabled) "启用中（自动参与调度）" else "已停用（不参与调度与售电售汽）",
+                    if (p.enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
+                )
+                TRow("供热能力", "${p.capacityMW.roundToInt()} MW · 可带 ${maxArea.roundToInt()} 万㎡")
+                TRow("单位成本", "${p.unitCost} 元/GJ")
+                TRow("总投资/作价", fmtMoney(p.capex))
+                TRow("投产时间", "${builtDate.year}-${String.format("%02d", builtDate.month)}-${String.format("%02d", builtDate.day)} · 已运行 ${runDays.roundToInt()} 天")
+                TRow("设计寿命", "${p.lifeYears} 年 · 剩余约 ${String.format("%.1f", remainYears)} 年")
+                TRow("年维护费", fmtMoney(annualMaint) + "（按总投资 3%/年）")
+                TRow("年折旧", fmtMoney(annualDep) + "（按设计寿命直线折旧）")
+            }
+            Spacer(Modifier.height(7.dp))
+            TCard("调度与收益") {
+                TRow("调度顺序", "已预付合同 → 合同购热 → 自有热源与现货按单位成本排序")
+                if (offAnnual > 0) {
+                    TRow("非供暖季收益", "售电售汽约 ${fmtMoney(offAnnual)}/年（3/16–11/14 自动入账）")
+                } else {
+                    TRow("非供暖季收益", "该类型无售电售汽收益")
+                }
+                TRow("维护与折旧", if (p.enabled) "正常计提" else "停用期间仍继续计提")
+                Text("供暖季启用时自动参与调度，无需手动设定出力；单位成本越低越优先被调度。", fontSize = 10.5.sp, color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(top = 4.dp))
+            }
+            Spacer(Modifier.height(7.dp))
+            ActionButton(if (p.enabled) "停用热源" else "重新启用热源", Modifier.fillMaxWidth()) {
+                msg = engine.setOwnedPlantEnabled(plantId, !p.enabled)
+                ThermalGame.persist(ctx)
+            }
+            if (msg.isNotEmpty()) {
+                Text(msg, fontSize = 11.sp, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = 5.dp))
+            }
+            Spacer(Modifier.height(10.dp))
+        }
     }
 }
 
@@ -867,7 +969,7 @@ private fun AcquireOffersDialog(engine: ThermalEngine, rev: Int, onDismiss: () -
                     ActionButton("关闭") { onDismiss() }
                 }
                 Spacer(Modifier.height(4.dp))
-                Text("每年 1 月发布当年收购标的，当年有效；收购款一次性从现金（含可用授信）扣除，成交后成为自有热源并按单位成本计燃料支出。", fontSize = 10.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("每年 1 月发布当年收购标的，当年有效；收购款一次性从现金（含可用授信）扣除，成交后成为自有热源并从初始热源列表移入「自有 / 在建 / 收购」卡片；若原签有外部购热合同将自动终止。", fontSize = 10.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Spacer(Modifier.height(6.dp))
                 Column(Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState())) {
                     if (offers.isEmpty()) {
@@ -913,12 +1015,12 @@ private fun SourceDetail(engine: ThermalEngine, sourceId: Int, rev: Int, onBack:
             TRow("供热能力", "${d.capacityMW.roundToInt()} MW · 可带 ${d.maxAreaWan.roundToInt()} 万㎡ · 可靠性 ${(d.reliability * 100).roundToInt()}%")
             TRow("挂牌价/底价", "${String.format("%.1f", d.listPrice)} / ${String.format("%.1f", d.floorPrice)} 元/GJ（×燃料指数 ${String.format("%.2f", engine.state.fuelIndex)}）")
             val bt = BUILD_TYPES.firstOrNull { it.type == d.type }
-            TRow("自建单位成本", "${bt?.unitCost ?: d.unitCost} 元/GJ · 寿命 ${bt?.lifeYears ?: d.lifeYears} 年")
+            TRow("建设单位成本", "${bt?.unitCost ?: d.unitCost} 元/GJ · 寿命 ${bt?.lifeYears ?: d.lifeYears} 年")
             val offAnnual = engine.offseasonAnnualIncome(d.capacityMW, d.type)
             if (offAnnual > 0) TRow("非供暖季售电/售汽", "自有约 ${fmtMoney(offAnnual)}/年")
             TRow("特点", d.note)
             if (d.type == SourceType.COAL_CHP || d.type == SourceType.NUCLEAR) {
-                Text("该类型支持收购与自建：可在热源页「自建热源」立项，或关注每年 1 月发布的收购标的。", fontSize = 10.5.sp, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = 4.dp))
+                Text("该类型支持收购与建设：可在热源页「建设热源」立项，或关注每年 1 月发布的收购标的。", fontSize = 10.5.sp, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = 4.dp))
             }
         }
         Spacer(Modifier.height(7.dp))
@@ -954,7 +1056,7 @@ private fun BuildScreen(engine: ThermalEngine, rev: Int, onBack: () -> Unit) {
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().clickable { onBack() }.padding(vertical = 4.dp)) {
             Text("‹ 返回热源页", fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
         }
-        Text("自建热源（全部类型，含燃煤热电与核能）", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(bottom = 5.dp))
+        Text("建设热源（全部类型，含燃煤热电与核能）", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(bottom = 5.dp))
         if (msg.isNotEmpty()) Text(msg, fontSize = 11.sp, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(bottom = 5.dp))
         for (b in BUILD_TYPES) {
             val reason = engine.buildUnlockReason(b)
@@ -976,7 +1078,7 @@ private fun BuildScreen(engine: ThermalEngine, rev: Int, onBack: () -> Unit) {
                     if (reason != null) Text("未解锁：$reason", fontSize = 10.5.sp, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(top = 2.dp))
                     Spacer(Modifier.height(5.dp))
                     ActionButton(
-                        if (reason == null) "立项自建（${fmtMoney(b.capex)}）" else "未解锁",
+                        if (reason == null) "立项建设（${fmtMoney(b.capex)}）" else "未解锁",
                         Modifier.fillMaxWidth(), enabled = reason == null
                     ) { msg = engine.startBuild(b.id, 0) }
                 }

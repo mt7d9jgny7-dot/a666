@@ -76,7 +76,7 @@ object ThermalSaveCodec {
             for (p in s.ownedPlants) put(JSONObject().apply {
                 put("id", p.id); put("ci", p.cityIndex); put("n", p.name); put("ty", p.type.name)
                 put("cap", p.capacityMW); put("uc", p.unitCost); put("cx", p.capex); put("ly", p.lifeYears)
-                put("bh", p.builtHour); put("aq", p.acquired)
+                put("bh", p.builtHour); put("aq", p.acquired); put("si", p.sourceId); put("en", p.enabled)
             })
         })
         put("projects", JSONArray().apply {
@@ -87,7 +87,7 @@ object ThermalSaveCodec {
         put("offers", JSONArray().apply {
             for (o in s.acquireOffers) put(JSONObject().apply {
                 put("id", o.id); put("n", o.sourceName); put("ty", o.type.name); put("cap", o.capacityMW)
-                put("uc", o.unitCost); put("pr", o.price); put("y", o.year); put("ci", o.cityIndex)
+                put("uc", o.unitCost); put("pr", o.price); put("y", o.year); put("ci", o.cityIndex); put("si", o.sourceId)
             })
         })
         put("staff", JSONObject().apply { for ((k, v) in s.staff) put(k, v) })
@@ -166,7 +166,8 @@ object ThermalSaveCodec {
                 val x = arr.optJSONObject(i) ?: continue
                 s.ownedPlants.add(OwnedPlant(x.optInt("id"), x.optInt("ci"), x.optString("n"),
                     runCatching { SourceType.valueOf(x.optString("ty")) }.getOrDefault(SourceType.COAL_BOILER),
-                    x.optDouble("cap"), x.optDouble("uc"), x.optDouble("cx"), x.optInt("ly", 20), x.optLong("bh"), x.optBoolean("aq", false)))
+                    x.optDouble("cap"), x.optDouble("uc"), x.optDouble("cx"), x.optInt("ly", 20), x.optLong("bh"), x.optBoolean("aq", false),
+                    x.optInt("si", -1), x.optBoolean("en", true)))
             }
         }
         o.optJSONArray("projects")?.let { arr ->
@@ -180,7 +181,7 @@ object ThermalSaveCodec {
                 val x = arr.optJSONObject(i) ?: continue
                 s.acquireOffers.add(AcquireOffer(x.optInt("id"), x.optString("n"),
                     runCatching { SourceType.valueOf(x.optString("ty")) }.getOrDefault(SourceType.COAL_BOILER),
-                    x.optDouble("cap"), x.optDouble("uc"), x.optDouble("pr"), x.optInt("y"), x.optInt("ci")))
+                    x.optDouble("cap"), x.optDouble("uc"), x.optDouble("pr"), x.optInt("y"), x.optInt("ci"), x.optInt("si", -1)))
             }
         }
         o.optJSONObject("staff")?.let { c -> for (k in c.keys()) s.staff[k] = c.optInt(k, 0) }

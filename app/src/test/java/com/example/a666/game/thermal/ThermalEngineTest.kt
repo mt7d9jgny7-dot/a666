@@ -852,6 +852,92 @@ class ThermalEngineTest {
     }
 
     @Test
+    fun acquiredSourceMovesOutOfInitialListAndIntoCards() {
+        val e = ThermalEngine(ThermalCatalog.generate(1), ThermalSaveState())
+        e.initNewGame()
+        e.state.cash = 10_000_000_000.0
+        e.generateAcquireOffers(2027)
+        val offer = e.state.acquireOffers.first()
+        val sid = offer.sourceId
+        assertTrue(sid >= 0)
+        val def = e.catalog.source(sid)
+        assertTrue(e.availableInitialSources().any { it.id == sid })
+        // 模拟该热源此前已签外部购热合同
+        e.state.sourceStates[sid] = SourceState(contracted = true, contractQtyGJ = 50_000.0, contractPrice = 30.0, lastSignYear = 2027, prepaidGJ = 20_000.0)
+        val msg = e.buyOffer(offer.id)
+        assertTrue(msg, msg.contains("收购成功"))
+        val plant = e.state.ownedPlants.firstOrNull { it.acquired && it.sourceId == sid }
+        assertNotNull(plant)
+        assertEquals(true, plant!!.enabled)
+        assertTrue(e.availableInitialSources().none { it.id == sid })
+        assertTrue(e.state.acquireOffers.none { it.id == offer.id })
+        assertNull(e.state.sourceStates[sid])
+        assertEquals(def.maxAreaWan, e.ownedPlantMaxAreaWan(plant), 1e-9)
+        assertEquals(def.name, e.ownedPlantDisplayName(plant))
+    }
+
+    @Test
+    fun annualOffersExcludeAlreadyAcquiredSources() {
+        val e = ThermalEngine(ThermalCatalog.generate(1), ThermalSaveState())
+        e.initNewGame()
+        e.state.cash = 10_000_000_000.0
+        e.generateAcquireOffers(2027)
+        val bought = e.state.acquireOffers.first()
+        val sid = bought.sourceId
+        assertTrue(e.buyOffer(bought.id).contains("收购成功"))
+        for (year in 2028..2030) {
+            e.generateAcquireOffers(year)
+            assertTrue("已收购热源不应再次成为 $year 年标的", e.state.acquireOffers.none { it.sourceId == sid })
+        }
+    }
+
+    @Test
+    fun disabledOwnedPlantStopsCapacityAndOffseasonSalesButKeepsCosts() {
+        val e = ThermalEngine(ThermalCatalog.generate(1), ThermalSaveState())
+        e.initNewGame()
+        e.state.gameHour = (ordinalOf(2027, 6, 1) - BASE_ORDINAL_SEP1) * 24L
+        val capex = 12_000_000.0
+        e.state.ownedPlants.add(OwnedPlant(99, 0, "测试建设热源", SourceType.COAL_BOILER, 100.0, 20.0, capex, 20, e.state.gameHour, false))
+        val capBefore = e.totalCapacityMW()
+        val offMsg = e.toggleOwnedPlant(99)
+        assertTrue(offMsg, offMsg.contains("停用"))
+        assertEquals(capBefore - 100.0, e.totalCapacityMW(), 1e-6)
+        e.state.today.repair = 0.0
+        e.state.today.depreciation = 0.0
+        e.state.today.energySales = 0.0
+        e.advanceHours(1)
+        assertEquals(0.0, e.state.today.energySales, 1e-9)
+        assertTrue(e.state.today.repair > 0.0)
+        assertTrue(e.state.today.depreciation > 0.0)
+
+        val onMsg = e.toggleOwnedPlant(99)
+        assertTrue(onMsg, onMsg.contains("重新启用"))
+        assertEquals(capBefore, e.totalCapacityMW(), 1e-6)
+        e.state.today.energySales = 0.0
+        e.advanceHours(1)
+        assertTrue(e.state.today.energySales > 0.0)
+    }
+
+    @Test
+    fun legacyAcquiredPlantInferredAndRemovedFromInitialList() {
+        val c = ThermalCatalog.generate(1)
+        val d = c.sourcesOfCity(0).first()
+        val st = ThermalSaveState()
+        st.heatingRateVersion = 2
+        st.sourceStates[d.id] = SourceState(contracted = true, contractQtyGJ = 10_000.0, contractPrice = 20.0, lastSignYear = 2026, prepaidGJ = 5_000.0)
+        st.ownedPlants.add(OwnedPlant(1, 0, "收购·${d.name}（收购标的）", d.type, d.capacityMW, d.unitCost, 1_000_000_000.0, 30, 0, true))
+        st.acquireOffers.add(AcquireOffer(1, "${d.name}（收购标的）", d.type, d.capacityMW, d.unitCost, 100_000_000.0, 2026, 0))
+        val e = ThermalEngine(c, st)
+        val p = e.state.ownedPlants[0]
+        assertEquals(d.id, p.sourceId)
+        assertTrue(p.enabled)
+        assertEquals(d.maxAreaWan, e.ownedPlantMaxAreaWan(p), 1e-9)
+        assertNull(e.state.sourceStates[d.id])
+        assertTrue(e.state.acquireOffers.none { it.sourceId == d.id })
+        assertTrue(e.availableInitialSources().none { it.id == d.id })
+    }
+
+    @Test
     fun thermalEntryVisibleFromBasicLicense() {
         assertTrue(AccessPolicy.allows(LicenseLevel.BASIC, LicenseFeature.THERMAL_ENTRY))
         assertTrue(AccessPolicy.allows(LicenseLevel.STANDARD, LicenseFeature.THERMAL_ENTRY))
