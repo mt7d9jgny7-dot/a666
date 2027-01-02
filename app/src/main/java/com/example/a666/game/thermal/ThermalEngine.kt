@@ -1013,13 +1013,14 @@ class ThermalEngine(
         )
     }
 
-    /** 当前欠费户构成（电梯/步梯/独栋） */
-    fun arrearsCounts(d: CommunityDef, s: CommunityState): Triple<Int, Int, Int> {
+    /** 当前欠费户构成（电梯/步梯/平房/别墅） */
+    fun arrearsCounts(d: CommunityDef, s: CommunityState): ArrearsCounts {
         val unpaid = (1.0 - (if (s.isUntaken) s.payRatio else s.collectionRate)).coerceIn(0.0, 1.0)
-        return Triple(
+        return ArrearsCounts(
             ceil(d.elevatorHouseholds * unpaid).toInt().coerceAtLeast(0),
             ceil(d.walkupHouseholds * unpaid).toInt().coerceAtLeast(0),
-            ceil(d.detachedHouseholds * unpaid).toInt().coerceAtLeast(0)
+            ceil(d.bungalowHouseholds * unpaid).toInt().coerceAtLeast(0),
+            ceil(d.villaHouseholds * unpaid).toInt().coerceAtLeast(0)
         )
     }
 
@@ -1055,8 +1056,8 @@ class ThermalEngine(
         try {
             val plan = outsourcePlan(OutsourceType.INSPECTION)
             val useOutsource = s.inspectSource == 1 && plan != null
-            val (e, w, dt) = arrearsCounts(d, s)
-            val arrearsFee = inspectionArrearsFee(e, w, dt)
+            val ac = arrearsCounts(d, s)
+            val arrearsFee = inspectionArrearsFee(ac.elevator, ac.walkup, ac.bungalow, ac.villa)
             val receivable = communityReceivable(d, s)
             val boost = if (useOutsource) plan!!.payBoost else 0.025
             val areaBoost = if (useOutsource) plan!!.areaBoost else 0.02
@@ -1075,7 +1076,7 @@ class ThermalEngine(
                 when (plan!!.billing) {
                     BillingMode.PER_ARREARS_HOUSEHOLD -> {
                         fee = arrearsFee
-                        feeNote = "电梯$e×0.30 + 步梯$w×0.50 + 独栋$dt×0.80 = ${String.format("%.2f", fee)}元"
+                        feeNote = "电梯${ac.elevator}×0.30 + 步梯${ac.walkup}×0.50 + 平房${ac.bungalow}×0.80 + 别墅${ac.villa}×0.80 = ${String.format("%.2f", fee)}元"
                     }
                     BillingMode.PER_VISIT -> { fee = plan.perVisitFee; feeNote = "按次 ${fmtMoney(fee)}" }
                     BillingMode.MONTHLY, BillingMode.ANNUAL, BillingMode.AREA -> { fee = 0.0; feeNote = "已含在固定服务费" }
@@ -1324,7 +1325,10 @@ class ThermalEngine(
         pay(cost)
         state.cityCount++
         catalog = ThermalCatalog.generate(state.cityCount)
-        log("公司入驻 $nm：新增 8 片区 480 个小区与 6 个热源，投资 ${fmtMoney(cost)}。")
+        val cityDef = catalog.cities.firstOrNull { it.name == nm }
+        val addedComms = cityDef?.communityCount ?: 0
+        val addedSources = catalog.sources.count { it.cityIndex == state.cityCount - 1 }
+        log("公司入驻 $nm：新增 ${cityDef?.districts?.size ?: 0} 片区 $addedComms 个小区与 $addedSources 个热源，投资 ${fmtMoney(cost)}。")
         return "已入驻 $nm"
     }
 
@@ -1745,7 +1749,7 @@ class ThermalEngine(
             "签约 100 个小区" to (n >= 100),
             "签约 200 个小区" to (n >= 200),
             "签约 400 个小区" to (n >= 400),
-            "全城 600 小区在供" to (n >= 600),
+            "全城 1000 小区在供" to (n >= 1000),
             "在供面积 100 万㎡" to (area >= 100.0),
             "在供面积 500 万㎡" to (area >= 500.0),
             "在供面积 2000 万㎡" to (area >= 2000.0),

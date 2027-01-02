@@ -228,7 +228,7 @@ private fun MainMenuColumn(
                 RowEntry("供暖大冒险", "纯文字冒险 · 小区大地图 / 大楼小地图 / 一户一关 · 离线挂机") { nav.navigate("dev_game") }
             }
             if (showThermal) {
-                RowEntry("热力公司模拟器", "纯文字经营 · 600 小区 / 10 片区 / 热源调度 · 自建与收购 · 离线挂机") { nav.navigate("dev_thermal") }
+                RowEntry("热力公司模拟器", "纯文字经营 · H市1000小区 / 17类热源调度 · 自建与收购 · 离线挂机") { nav.navigate("dev_thermal") }
             }
         }
 

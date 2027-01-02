@@ -13,21 +13,94 @@ import org.junit.Test
 class ThermalEngineTest {
 
     @Test
-    fun catalogHas600CommunitiesAnd10Sources() {
+    fun catalogHas1000CommunitiesAnd24Sources() {
         val c = ThermalCatalog.generate(1)
-        assertEquals(600, c.communities.size)
-        assertEquals(600, c.communities.map { it.id }.toSet().size)
-        assertEquals(600, c.communities.map { it.name }.toSet().size)
+        assertEquals(1000, c.communities.size)
+        assertEquals(1000, c.communities.map { it.id }.toSet().size)
+        assertEquals(1000, c.communities.map { it.name }.toSet().size)
         assertEquals(10, c.cities[0].districts.size)
-        assertEquals(10, c.sources.size)
+        assertEquals(24, c.sources.size)
+        assertEquals(17, c.sources.map { it.type }.toSet().size)
         assertTrue(c.communities.all { it.totalArea > 0 && it.heatingArea > 0 && it.heatingArea < it.totalArea })
         assertTrue(c.communities.any { it.initWater == 1 || it.initWater == 2 })
         assertTrue(c.communities.any { it.initElec >= 1 })
-        assertEquals(60, c.communities.count { it.district == c.cities[0].districts[0] })
-        assertTrue(c.communities.all { it.households >= 60 && it.elevatorHouseholds + it.walkupHouseholds + it.detachedHouseholds == it.households })
+        assertEquals(100, c.communities.count { it.district == c.cities[0].districts[0] })
+        assertTrue(c.communities.all {
+            it.households >= 60 &&
+                it.elevatorHouseholds + it.walkupHouseholds + it.bungalowHouseholds + it.villaHouseholds == it.households
+        })
         val c2 = ThermalCatalog.generate(2)
-        assertEquals(1080, c2.communities.size)
-        assertEquals(1080, c2.communities.map { it.id }.toSet().size)
+        assertEquals(1900, c2.communities.size)
+        assertEquals(1900, c2.communities.map { it.id }.toSet().size)
+    }
+
+    @Test
+    fun cityExpansionCountsStayWithin900To1300() {
+        val c = ThermalCatalog.generate(4)
+        assertEquals(4300, c.communities.size)
+        assertEquals(listOf(1000, 900, 1100, 1300), c.cities.map { it.communityCount })
+        assertEquals(listOf(10, 9, 11, 13), c.cities.map { it.districts.size })
+        assertTrue(c.cities.drop(1).all { it.communityCount in 900..1300 })
+        assertEquals(listOf(24, 25, 25, 25), c.cities.map { ci -> c.sources.count { it.cityIndex == ci.index } })
+    }
+
+    @Test
+    fun housingCompositionCoversAllCombinationsWithGuaranteedPureTypes() {
+        val c = ThermalCatalog.generate(4)
+        for (city in c.cities) {
+            val list = c.communitiesOfCity(city.index)
+            val combos = list.groupBy { it.houseTypes.map { t -> t.bit }.sum() }
+            // 非空 4 类共有 15 种组合，每城每种至少 2 个
+            assertEquals("${city.name} 应覆盖 15 种组合", 15, combos.size)
+            for (m in 1..15) assertTrue("${city.name} 组合 $m 至少 2 个", (combos[m]?.size ?: 0) >= 2)
+            assertTrue((combos[4]?.size ?: 0) >= 4) // 纯平房
+            assertTrue((combos[8]?.size ?: 0) >= 4) // 纯别墅
+            assertTrue((combos[1]?.size ?: 0) >= 2) // 纯电梯
+            assertTrue((combos[2]?.size ?: 0) >= 2) // 纯步梯
+            assertTrue(list.all { it.houseTypes.isNotEmpty() })
+            assertTrue(list.all { d -> d.householdsOf(HouseType.ELEVATOR) + d.householdsOf(HouseType.WALKUP) + d.householdsOf(HouseType.BUNGALOW) + d.householdsOf(HouseType.VILLA) == d.households })
+        }
+    }
+
+    @Test
+    fun commonRatiosStayInRangeAndUsableRatioMatchesWeightedShare() {
+        val c = ThermalCatalog.generate(4)
+        for (d in c.communities) {
+            for (t in HouseType.values()) {
+                val r = d.commonRatioOf(t)
+                val (lo, hi) = when (t) {
+                    HouseType.ELEVATOR -> 0.15 to 0.30
+                    HouseType.WALKUP -> 0.05 to 0.12
+                    HouseType.BUNGALOW -> 0.02 to 0.06
+                    HouseType.VILLA -> 0.02 to 0.10
+                }
+                assertTrue("${d.cityName} ${d.name} ${t.label} 公摊率 $r 越界", r >= lo - 1e-9 && r <= hi + 1e-9)
+            }
+            val weighted = HouseType.values().sumOf { t ->
+                d.householdsOf(t).toDouble() / d.households * (1.0 - d.commonRatioOf(t))
+            }
+            assertEquals("${d.name} 套内折算应等于加权口径", weighted, d.usableRatio, 1e-9)
+            assertTrue(d.usableRatio > 0.70 && d.usableRatio < 0.98)
+        }
+        // H 市综合套内约 86%–88%，明显高于旧版 72%–80%
+        val avgH = c.communitiesOfCity(0).sumOf { it.usableRatio } / 1000.0
+        assertTrue("H 市平均套内 $avgH", avgH in 0.84..0.90)
+    }
+
+    @Test
+    fun oldSaveReadsNewCompositionWithoutMigration() {
+        val c = ThermalCatalog.generate(1)
+        val target = c.communities.first { it.houseTypes.size >= 2 }
+        val st = ThermalSaveState()
+        val e = ThermalEngine(c, st)
+        e.initNewGame()
+        e.signCommunity(target.id)
+        val saved = e.state.communityStates[target.id]!!
+        val e2 = ThermalEngine(ThermalCatalog.generate(1), e.state)
+        assertEquals(target.households, e2.catalog.community(target.id).households)
+        assertEquals(target.usableRatio, e2.catalog.community(target.id).usableRatio, 1e-9)
+        assertTrue(e2.state.communityStates.containsKey(target.id))
+        assertEquals(saved.payRatio, e2.state.communityStates[target.id]!!.payRatio, 1e-9)
     }
 
     @Test
@@ -248,7 +321,7 @@ class ThermalEngineTest {
     fun newGameAndWaterElecRules() {
         val e = ThermalEngine(ThermalCatalog.generate(1), ThermalSaveState())
         e.initNewGame()
-        assertEquals(600, e.catalog.communities.size)
+        assertEquals(1000, e.catalog.communities.size)
         assertTrue(e.state.cash > 0)
         // 开局自带 3 个小区与南郊热电 18 万 GJ 起步合同
         assertEquals(3, e.activeCount())
@@ -280,11 +353,13 @@ class ThermalEngineTest {
 
     @Test
     fun inspectionArrearsFeeCapsAtPointEight() {
-        // 按欠费户收费：电梯 0.30、步梯 0.50、独栋 0.80，最高不超 0.8 元/户·次
-        assertEquals(0.30, inspectionArrearsFee(1, 0, 0), 1e-9)
-        assertEquals(0.50, inspectionArrearsFee(0, 1, 0), 1e-9)
+        // 按欠费户收费：电梯 0.30、步梯 0.50、平房 0.80、别墅 0.80，最高不超 0.8 元/户·次
+        assertEquals(0.30, inspectionArrearsFee(1, 0, 0, 0), 1e-9)
+        assertEquals(0.50, inspectionArrearsFee(0, 1, 0, 0), 1e-9)
+        assertEquals(0.80, inspectionArrearsFee(0, 0, 1, 0), 1e-9)
+        assertEquals(0.80, inspectionArrearsFee(0, 0, 0, 1), 1e-9)
+        assertEquals(2.40, inspectionArrearsFee(1, 1, 1, 1), 1e-9)
         assertEquals(0.80, inspectionArrearsFee(0, 0, 1), 1e-9)
-        assertEquals(1.60, inspectionArrearsFee(1, 1, 1), 1e-9)
         assertTrue(OUTSOURCE_PLANS.filter { it.billing == BillingMode.PER_ARREARS_HOUSEHOLD }.all { it.type == OutsourceType.INSPECTION })
         assertTrue(OUTSOURCE_PLANS_BY_TYPE[OutsourceType.INSPECTION]!!.any { it.billing == BillingMode.PER_ARREARS_HOUSEHOLD })
     }
@@ -354,9 +429,11 @@ class ThermalEngineTest {
         e.state.cash = 500_000_000.0
         val msg = e.expandCity()
         assertTrue(msg, e.state.cityCount == 2)
-        assertEquals(1080, e.catalog.communities.size)
+        assertEquals(1900, e.catalog.communities.size)
         assertTrue(e.catalog.cities.size == 2)
-        assertEquals(8, e.catalog.cities[1].districts.size)
+        assertEquals(9, e.catalog.cities[1].districts.size)
+        assertEquals(900, e.catalog.communitiesOfCity(1).size)
+        assertEquals(25, e.catalog.sourcesOfCity(1).size)
     }
 
     @Test

@@ -3,15 +3,18 @@ package com.example.a666.game.thermal
 import java.util.Random
 import kotlin.math.PI
 import kotlin.math.cos
+import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.roundToInt
 import kotlin.math.sin
+import kotlin.math.sqrt
 
 /**
  * 《热力公司模拟器》静态数据与规则目录（纯 Kotlin，不依赖 Android，便于单测）。
  *
  * 时间：现实 1 秒 = 游戏 1 小时（24 秒 = 1 游戏日）；离线封顶 24 实际小时。
- * 热量单位统一 GJ；城市 H 市 10 片区 600 小区，后续可扩城（每城 8 片区 480 小区）。
+ * 热量单位统一 GJ；H 市 10 片区 1000 小区，后续新城市 900–1300 小区（每片区 100 个）。
+ * 热源按全球集中供热资料扩展为 17 类，H 市 24 座初始热源，新城市 25 座。
  */
 
 const val SECONDS_PER_GAME_HOUR = 1.0
@@ -228,7 +231,15 @@ enum class EnergyClass(val label: String, val heatGJ: Double, val heatLoadW: Dou
     OLD("老旧建筑", 0.42, 52.0, 0.085, 1.18)
 }
 
-data class CityDef(val index: Int, val name: String, val districts: List<String>)
+data class CityDef(val index: Int, val name: String, val districts: List<String>, val communityCount: Int)
+
+/** 房屋类型：可单独存在、两两/三三混搭或四类全有 */
+enum class HouseType(val bit: Int, val label: String) {
+    ELEVATOR(1, "电梯"),
+    WALKUP(2, "步梯"),
+    BUNGALOW(4, "平房"),
+    VILLA(8, "别墅")
+}
 
 data class CommunityDef(
     val id: Int,
@@ -253,12 +264,40 @@ data class CommunityDef(
     val elecNegotiated: Double,
     val elevatorHouseholds: Int,
     val walkupHouseholds: Int,
-    val detachedHouseholds: Int,
+    val bungalowHouseholds: Int,
+    val villaHouseholds: Int,
+    val elevatorCommonRatio: Double,
+    val walkupCommonRatio: Double,
+    val bungalowCommonRatio: Double,
+    val villaCommonRatio: Double,
     val stationAge: Int,
     val pipeLengthKm: Double
 ) {
     /** 计费供暖面积（套内折算，不含用暖率） */
     val heatingArea: Double get() = totalArea * usableRatio
+    /** 兼容旧字段：平房 + 别墅合计 */
+    val detachedHouseholds: Int get() = bungalowHouseholds + villaHouseholds
+    /** 当前小区出现的房屋类型（按电梯/步梯/平房/别墅顺序） */
+    val houseTypes: List<HouseType>
+        get() = HouseType.values().filter { householdsOf(it) > 0 }
+    /** 纯电梯、电梯+平房、四类混合等展示标签 */
+    val housingMixLabel: String
+        get() {
+            val types = houseTypes
+            return if (types.size == 1) "纯${types[0].label}" else types.joinToString("+") { it.label }
+        }
+    fun householdsOf(type: HouseType): Int = when (type) {
+        HouseType.ELEVATOR -> elevatorHouseholds
+        HouseType.WALKUP -> walkupHouseholds
+        HouseType.BUNGALOW -> bungalowHouseholds
+        HouseType.VILLA -> villaHouseholds
+    }
+    fun commonRatioOf(type: HouseType): Double = when (type) {
+        HouseType.ELEVATOR -> elevatorCommonRatio
+        HouseType.WALKUP -> walkupCommonRatio
+        HouseType.BUNGALOW -> bungalowCommonRatio
+        HouseType.VILLA -> villaCommonRatio
+    }
     val blendedHeatPrice: Double
         get() = (1.0 - nonResRatio - lowIncomeRatio) * HEAT_PRICE_RESIDENT +
             nonResRatio * HEAT_PRICE_NONRES + lowIncomeRatio * HEAT_PRICE_LOW
@@ -299,18 +338,33 @@ fun clampRoomTempMin(v: Double): Double =
 fun roomTempHeatFactor(tempMin: Double): Double =
     1.0 + (tempMin - 18.0) * ROOM_TEMP_HEAT_LOAD_PER_DEG
 
+data class ArrearsCounts(val elevator: Int, val walkup: Int, val bungalow: Int, val villa: Int)
+
 const val INSPECT_PRICE_ELEVATOR = 0.30
 const val INSPECT_PRICE_WALKUP = 0.50
+const val INSPECT_PRICE_BUNGALOW = 0.80
+const val INSPECT_PRICE_VILLA = 0.80
 const val INSPECT_PRICE_DETACHED = 0.80
 const val INSPECT_MAX_UNIT_PRICE = 0.80
 
-fun inspectionArrearsFee(elevator: Int, walkup: Int, detached: Int): Double =
+fun inspectionArrearsFee(elevator: Int, walkup: Int, bungalow: Int, villa: Int): Double =
     elevator.coerceAtLeast(0) * INSPECT_PRICE_ELEVATOR +
         walkup.coerceAtLeast(0) * INSPECT_PRICE_WALKUP +
-        detached.coerceAtLeast(0) * INSPECT_PRICE_DETACHED
+        bungalow.coerceAtLeast(0) * INSPECT_PRICE_BUNGALOW +
+        villa.coerceAtLeast(0) * INSPECT_PRICE_VILLA
+
+/** 兼容旧调用：单列“独栋”并入户数按平房单价计 */
+fun inspectionArrearsFee(elevator: Int, walkup: Int, detached: Int): Double =
+    inspectionArrearsFee(elevator, walkup, detached, 0)
+
+const val COMMUNITIES_PER_DISTRICT = 100
+val CITY_COMMUNITY_COUNTS = intArrayOf(1000, 900, 1100, 1300)
 
 private val DISTRICTS_H = listOf("东城", "西城", "南城", "北城", "高新", "经开", "老城", "新城", "滨河", "临港")
-private val DISTRICTS_EXTRA = listOf("东城", "西城", "南城", "北城", "高新", "经开", "滨湖", "临港")
+private val DISTRICTS_EXTRA_POOL = listOf(
+    "东城", "西城", "南城", "北城", "高新", "经开", "滨湖", "临港",
+    "老城", "新城", "河东", "河西", "空港"
+)
 val EXTRA_CITY_NAMES = listOf("L市", "Q市", "Y市")
 
 val EXTRA_CITY_EXPAND_COST = doubleArrayOf(30_000_000.0, 50_000_000.0, 80_000_000.0)
@@ -352,24 +406,212 @@ data class ThermalCatalog(
             val cities = ArrayList<CityDef>()
             val comms = ArrayList<CommunityDef>()
             val sources = ArrayList<SourceDef>()
-            cities.add(CityDef(0, "H市", DISTRICTS_H))
-            buildCityCommunities(0, "H市", DISTRICTS_H, comms)
+            cities.add(CityDef(0, "H市", DISTRICTS_H, CITY_COMMUNITY_COUNTS[0]))
+            buildCityCommunities(0, "H市", DISTRICTS_H, CITY_COMMUNITY_COUNTS[0], comms)
             sources.addAll(hSources())
             for (ci in 1 until cityCount.coerceIn(1, 4)) {
                 val nm = EXTRA_CITY_NAMES[ci - 1]
-                cities.add(CityDef(ci, nm, DISTRICTS_EXTRA.map { it + "区" }))
-                buildCityCommunities(ci, nm, DISTRICTS_EXTRA, comms)
-                sources.addAll(extraSources(ci, nm))
+                val count = CITY_COMMUNITY_COUNTS[ci]
+                val dCount = count / COMMUNITIES_PER_DISTRICT
+                val districts = DISTRICTS_EXTRA_POOL.take(dCount)
+                cities.add(CityDef(ci, nm, districts.map { it + "区" }, count))
+                buildCityCommunities(ci, nm, districts, count, comms)
+                sources.addAll(extraSources(ci, nm, count))
             }
             return ThermalCatalog(cities, comms, sources)
         }
 
-        private fun buildCityCommunities(cityIndex: Int, cityName: String, districts: List<String>, out: MutableList<CommunityDef>) {
+        // 片区画像：1=老城（6、8），2=新区/节能（4、7），0=一般
+        private fun districtProfile(dIdx: Int): Int = when (dIdx) {
+            6, 8 -> 1
+            4, 7 -> 2
+            else -> 0
+        }
+
+        private fun cityHouseBase(cityIndex: Int): DoubleArray {
+            val e0 = when (cityIndex) {
+                0 -> 36.7
+                1 -> 34.0
+                2 -> 39.5
+                else -> 42.0
+            }
+            val detached = when (cityIndex) {
+                0 -> 6.0
+                1 -> 6.5
+                2 -> 5.5
+                else -> 5.0
+            }
+            val b0 = detached * 0.75
+            val v0 = detached * 0.25
+            return doubleArrayOf(e0, 100.0 - e0 - detached, b0, v0)
+        }
+
+        private fun normalizeFour(e: Double, w: Double, b: Double, v: Double): DoubleArray {
+            val ee = e.coerceAtLeast(10.0)
+            val bb = b.coerceAtLeast(0.5)
+            val vv = v.coerceAtLeast(0.5)
+            val ww = w.coerceAtLeast(20.0)
+            val sum = ee + ww + bb + vv
+            return doubleArrayOf(ee / sum, ww / sum, bb / sum, vv / sum)
+        }
+
+        /** 片区四类目标占比（顺序 电梯/步梯/平房/别墅），含建筑年代修正，和为 1 */
+        private fun districtHouseTargets(cityIndex: Int, dIdx: Int, energy: EnergyClass): DoubleArray {
+            val base = cityHouseBase(cityIndex)
+            var e = base[0]
+            var b = base[2]
+            var v = base[3]
+            when (districtProfile(dIdx)) {
+                1 -> { e -= 12.0; b += 4.0 }
+                2 -> { e += 10.0; b -= 3.0; v += 0.5 }
+            }
+            when (energy) {
+                EnergyClass.SAVING -> { e += 3.0; b -= 1.0; v += 0.5 }
+                EnergyClass.OLD -> { e -= 3.0; b += 2.0; v -= 0.5 }
+                EnergyClass.NORMAL -> {}
+            }
+            val w = 100.0 - e - b - v
+            return normalizeFour(e, w, b, v)
+        }
+
+        private fun pickTypeCount(rnd: Random, profile: Int): Int {
+            val p = when (profile) {
+                1 -> doubleArrayOf(0.18, 0.34, 0.32, 0.16)
+                2 -> doubleArrayOf(0.12, 0.26, 0.34, 0.28)
+                else -> doubleArrayOf(0.12, 0.30, 0.34, 0.24)
+            }
+            val r = rnd.nextDouble()
+            var acc = 0.0
+            for (i in 0 until 4) {
+                acc += p[i]
+                if (r < acc) return i + 1
+            }
+            return 4
+        }
+
+        private fun pickMask(rnd: Random, k: Int, targets: DoubleArray): Int {
+            val remaining = mutableListOf(0, 1, 2, 3)
+            var mask = 0
+            repeat(k) {
+                val sum = remaining.sumOf { targets[it] }
+                var r = rnd.nextDouble() * sum
+                var pick = remaining.last()
+                for (t in remaining) {
+                    r -= targets[t]
+                    if (r <= 0.0) { pick = t; break }
+                }
+                mask = mask or (1 shl pick)
+                remaining.remove(pick)
+            }
+            return mask
+        }
+
+        /** 每城保底 34 个小区覆盖全部 15 种组合：每种至少 2 个，纯平房/纯别墅各至少 4 个 */
+        private fun buildPatternMasks(cityIndex: Int, total: Int): IntArray {
+            val masks = IntArray(total)
+            val used = BooleanArray(total)
+            val quotas = ArrayList<Int>()
+            for (m in 1..15) { quotas.add(m); quotas.add(m) }
+            quotas.add(4); quotas.add(4); quotas.add(8); quotas.add(8)
+
+            val qRnd = Random(0x51A7L * (cityIndex + 3))
+            for (mask in quotas) {
+                val prefs: IntArray = when (mask) {
+                    4 -> intArrayOf(1, 0, 2)          // 纯平房偏老城
+                    1, 8 -> intArrayOf(2, 0, 1)       // 纯电梯/纯别墅偏新区与一般片区
+                    2 -> intArrayOf(1, 0, 2)          // 纯步梯偏老城与一般片区
+                    else -> intArrayOf(0, 1, 2)
+                }
+                var candidates = ArrayList<Int>()
+                for (p in prefs) {
+                    candidates = ArrayList()
+                    for (idx in 0 until total) {
+                        if (!used[idx] && districtProfile(idx / COMMUNITIES_PER_DISTRICT) == p) candidates.add(idx)
+                    }
+                    if (candidates.isNotEmpty()) break
+                }
+                if (candidates.isEmpty()) {
+                    for (idx in 0 until total) if (!used[idx]) candidates.add(idx)
+                }
+                val chosen = candidates[qRnd.nextInt(candidates.size)]
+                used[chosen] = true
+                masks[chosen] = mask
+            }
+
+            val rnd = Random(0x9E3779B9L * (cityIndex + 7))
+            for (idx in 0 until total) {
+                if (masks[idx] != 0) continue
+                val dIdx = idx / COMMUNITIES_PER_DISTRICT
+                val k = pickTypeCount(rnd, districtProfile(dIdx))
+                val targets = districtHouseTargets(cityIndex, dIdx, EnergyClass.NORMAL)
+                masks[idx] = pickMask(rnd, k, targets)
+            }
+            return masks
+        }
+
+        private fun triangular(rnd: Random, min: Double, max: Double, mode: Double): Double {
+            val u = rnd.nextDouble()
+            val c = (mode - min) / (max - min)
+            return if (u < c) min + sqrt(u * (max - min) * (mode - min))
+            else max - sqrt((1.0 - u) * (max - min) * (max - mode))
+        }
+
+        private fun allocateHouseholds(total: Int, mask: Int, targets: DoubleArray, rnd: Random): IntArray {
+            val weights = DoubleArray(4)
+            var sum = 0.0
+            for (t in 0..3) {
+                if ((mask and (1 shl t)) != 0) {
+                    weights[t] = targets[t] * (0.6 + rnd.nextDouble() * 0.8)
+                    sum += weights[t]
+                }
+            }
+            val counts = IntArray(4)
+            if (sum <= 0.0) { counts[0] = total; return counts }
+            val fractions = DoubleArray(4)
+            var assigned = 0
+            for (t in 0..3) {
+                if (weights[t] <= 0.0) continue
+                val exact = total * weights[t] / sum
+                val base = max(1, floor(exact).toInt())
+                counts[t] = base
+                fractions[t] = exact - floor(exact)
+                assigned += base
+            }
+            while (assigned < total) {
+                var best = -1
+                var bestFrac = -1.0
+                for (t in 0..3) {
+                    if (weights[t] > 0.0 && fractions[t] > bestFrac) {
+                        bestFrac = fractions[t]; best = t
+                    }
+                }
+                if (best < 0) break
+                counts[best]++
+                fractions[best] = -1.0
+                assigned++
+            }
+            while (assigned > total) {
+                var best = -1
+                var bestCount = 1
+                for (t in 0..3) {
+                    if (counts[t] > bestCount) { bestCount = counts[t]; best = t }
+                }
+                if (best < 0) break
+                counts[best]--
+                assigned--
+            }
+            return counts
+        }
+
+        private fun buildCityCommunities(
+            cityIndex: Int, cityName: String, districts: List<String>, communityCount: Int, out: MutableList<CommunityDef>
+        ) {
             val used = HashSet<String>()
+            val masks = buildPatternMasks(cityIndex, communityCount)
             var local = 0
             for (dIdx in districts.indices) {
                 val district = districts[dIdx]
-                for (i in 0 until 60) {
+                for (i in 0 until COMMUNITIES_PER_DISTRICT) {
                     val id = cityIndex * 10000 + dIdx * 100 + i
                     val seed = 7919L * (id + 17) + cityIndex * 31
                     val rnd = Random(seed)
@@ -383,7 +625,8 @@ data class ThermalCatalog(
                     val totalArea = (areaWan * 10_000.0 / 100.0).roundToInt() * 100.0
                     val households = max(60, (totalArea / 105.0).roundToInt())
                     val buildings = max(1, (totalArea / 11_500.0).roundToInt())
-                    val usable = 0.72 + rnd.nextDouble() * 0.08
+                    // 保留旧 usableRatio 随机位，确保后续入住率/用暖率等旧字段序列不变
+                    rnd.nextDouble()
                     val occupancy = (if (size == SizeClass.SUPER) 0.72 else 0.66) + rnd.nextDouble() * 0.26
                     val heatingRate = 0.15 + rnd.nextDouble() * 0.80
                     val energy = when {
@@ -413,17 +656,26 @@ data class ThermalCatalog(
                     }
                     val wPrice = ((3.6 + rnd.nextDouble() * 1.7) * 10).roundToInt() / 10.0
                     val ePrice = ((0.66 + rnd.nextDouble() * 0.26) * 100).roundToInt() / 100.0
-                    val elevatorRatio = when {
-                        energy == EnergyClass.SAVING -> 0.66 + rnd.nextDouble() * 0.14
-                        dIdx == 6 || dIdx == 8 -> 0.24 + rnd.nextDouble() * 0.16
-                        else -> 0.45 + rnd.nextDouble() * 0.2
-                    }
-                    val detachedRatio = 0.03 + rnd.nextDouble() * 0.10
-                    val detached = max(1, (households * detachedRatio).roundToInt())
-                    val elevator = max(1, ((households - detached) * elevatorRatio).roundToInt())
-                    val walkup = max(0, households - elevator - detached)
+                    // 保留旧电梯/独栋比例随机位，避免旧小区的站龄、管长等属性漂移
+                    rnd.nextDouble()
+                    rnd.nextDouble()
                     val stationAge = 3 + rnd.nextInt(26)
                     val pipeKm = (totalArea / 100_000.0 * (0.75 + rnd.nextDouble() * 0.7) * 10).roundToInt() / 10.0
+
+                    // 房屋构成与公摊率用独立随机序列，旧档无需迁移即按新口径重算
+                    val cr = Random(seed * 31L - 7046029254386353131L)
+                    val targets = districtHouseTargets(cityIndex, dIdx, energy)
+                    val houses = allocateHouseholds(households, masks[local], targets, cr)
+                    val common = doubleArrayOf(
+                        triangular(cr, 0.15, 0.30, 0.20), // 电梯公摊 15%–30%，众数 20%
+                        triangular(cr, 0.05, 0.12, 0.09), // 步梯公摊 5%–12%，众数 9%
+                        triangular(cr, 0.02, 0.06, 0.035), // 平房公摊 2%–6%，众数 3.5%
+                        triangular(cr, 0.02, 0.10, 0.05)  // 别墅公摊 2%–10%，众数 5%
+                    )
+                    val usable = (0..3).sumOf { t ->
+                        houses[t].toDouble() / households * (1.0 - common[t])
+                    }
+
                     var name = NAME_A[(i * 7 + dIdx * 11 + cityIndex * 23) % NAME_A.size] +
                         NAME_B[(i * 13 + dIdx * 5 + cityIndex * 3) % NAME_B.size]
                     if (cityIndex > 0 && !name.endsWith("市")) name = name
@@ -439,7 +691,10 @@ data class ThermalCatalog(
                             heatingRate = heatingRate, energyClass = energy, nonResRatio = nonRes,
                             lowIncomeRatio = low, propertyFriendliness = friend,
                             initWater = initW, initElec = initE, waterNegotiated = wPrice, elecNegotiated = ePrice,
-                            elevatorHouseholds = elevator, walkupHouseholds = walkup, detachedHouseholds = detached,
+                            elevatorHouseholds = houses[0], walkupHouseholds = houses[1],
+                            bungalowHouseholds = houses[2], villaHouseholds = houses[3],
+                            elevatorCommonRatio = common[0], walkupCommonRatio = common[1],
+                            bungalowCommonRatio = common[2], villaCommonRatio = common[3],
                             stationAge = stationAge, pipeLengthKm = pipeKm
                         )
                     )
@@ -458,24 +713,73 @@ data class ThermalCatalog(
             SourceDef(6, 0, "东郊生物质锅炉", SourceType.BIOMASS, 60.0, 100.0, 80.0, 68.0, 80.0, 20, 0.93, "燃料收储半径受限"),
             SourceDef(7, 0, "化工园工业余热", SourceType.INDUSTRIAL, 400.0, 700.0, 24.0, 20.4, 28.0, 20, 0.88, "最便宜，受园区检修影响"),
             SourceDef(8, 0, "河西污水源热泵", SourceType.SEWAGE_HP, 108.0, 200.0, 56.0, 47.6, 56.0, 20, 0.94, "清洁，电耗较高"),
-            SourceDef(9, 0, "东港核能供热首站", SourceType.NUCLEAR, 600.0, 1100.0, 28.0, 23.8, 27.6, 40, 0.99, "价低稳定，需长输配套")
+            SourceDef(9, 0, "东港核能供热首站", SourceType.NUCLEAR, 600.0, 1100.0, 28.0, 23.8, 27.6, 40, 0.99, "价低稳定，需长输配套"),
+            SourceDef(10, 0, "高新垃圾焚烧热电", SourceType.WASTE_CHP, 200.0, 300.0, 36.0, 28.0, 22.0, 25, 0.94, "垃圾焚烧热电联产，需收运与烟气净化配套"),
+            SourceDef(11, 0, "南郊垃圾焚烧热电", SourceType.WASTE_CHP, 150.0, 230.0, 36.0, 28.0, 22.0, 25, 0.94, "县域垃圾焚烧协同供热"),
+            SourceDef(12, 0, "城南生物质热电", SourceType.BIOMASS_CHP, 120.0, 190.0, 62.0, 52.0, 50.0, 25, 0.94, "农林废弃物热电联产，燃料半径受限"),
+            SourceDef(13, 0, "东郊地热供暖站", SourceType.GEOTHERMAL, 200.0, 340.0, 42.0, 32.0, 26.0, 30, 0.96, "中深层地热供暖，需回灌井与矿权"),
+            SourceDef(14, 0, "西郊地热供暖站", SourceType.GEOTHERMAL, 160.0, 270.0, 42.0, 32.0, 26.0, 30, 0.97, "地热供暖，运行成本低"),
+            SourceDef(15, 0, "北城地热供暖站", SourceType.GEOTHERMAL, 140.0, 240.0, 42.0, 32.0, 26.0, 30, 0.96, "地热供暖，需监测回灌"),
+            SourceDef(16, 0, "高新太阳能光热站", SourceType.SOLAR_THERMAL, 120.0, 150.0, 48.0, 38.0, 36.0, 25, 0.62, "太阳能光热+蓄热，冬季出力受天气影响"),
+            SourceDef(17, 0, "滨河电极调峰锅炉", SourceType.ELECTRIC_BOILER, 600.0, 900.0, 74.0, 62.0, 78.0, 25, 0.99, "电极锅炉调峰，电价敏感、零排放"),
+            SourceDef(18, 0, "经开区数据中心余热", SourceType.DATA_CENTER, 100.0, 100.0, 28.0, 20.0, 12.0, 15, 0.86, "数据中心余热回收，需邻近大型机房"),
+            SourceDef(19, 0, "临港江水源热泵", SourceType.WATER_HP, 220.0, 360.0, 62.0, 52.0, 48.0, 20, 0.93, "江水源热泵，需取排水与水温条件"),
+            SourceDef(20, 0, "东港核能供热扩建", SourceType.NUCLEAR, 300.0, 550.0, 28.0, 23.8, 27.6, 40, 0.99, "核能供热扩建，价低稳定"),
+            SourceDef(21, 0, "北郊生物质热电", SourceType.BIOMASS_CHP, 100.0, 160.0, 62.0, 52.0, 50.0, 25, 0.94, "郊区生物质热电联产"),
+            SourceDef(22, 0, "北郊地源热泵", SourceType.GROUND_HP, 160.0, 300.0, 54.0, 45.0, 44.0, 20, 0.95, "地埋管地源热泵，受地质与打井条件影响"),
+            SourceDef(23, 0, "东郊空气源热泵", SourceType.AIR_HP, 140.0, 260.0, 64.0, 54.0, 52.0, 15, 0.90, "CO₂空气源热泵，极寒天气衰减明显")
         )
 
-        private fun extraSources(city: Int, cityName: String): List<SourceDef> = listOf(
-            SourceDef(city * 10, city, "${cityName}东郊热电", SourceType.COAL_CHP, 700.0, 1300.0, 35.0, 29.8, 43.84, 30, 0.96, "新城主力热源"),
-            SourceDef(city * 10 + 1, city, "${cityName}高新燃气电厂", SourceType.GAS_CHP, 400.0, 700.0, 72.0, 61.2, 72.0, 25, 0.95, "气价联动"),
-            SourceDef(city * 10 + 2, city, "${cityName}北郊燃煤锅炉房", SourceType.COAL_BOILER, 250.0, 450.0, 42.0, 35.7, 60.0, 25, 0.92, "环保压力"),
-            SourceDef(city * 10 + 3, city, "${cityName}工业园余热", SourceType.INDUSTRIAL, 300.0, 550.0, 25.0, 21.3, 28.0, 20, 0.88, "余热回收"),
-            SourceDef(city * 10 + 4, city, "${cityName}滨湖污水源热泵", SourceType.SEWAGE_HP, 100.0, 190.0, 56.0, 47.6, 56.0, 20, 0.94, "清洁能源"),
-            SourceDef(city * 10 + 5, city, "${cityName}南山生物质锅炉", SourceType.BIOMASS, 60.0, 100.0, 80.0, 68.0, 80.0, 20, 0.93, "生物质供热")
-        )
+        private fun extraSources(city: Int, cityName: String, communityCount: Int): List<SourceDef> {
+            val scale = communityCount / 1000.0
+            fun scaled(v: Double): Double = (v * scale * 10).roundToInt() / 10.0
+            fun ns(idx: Int, name: String, type: SourceType, capMW: Double, areaPerMW: Double,
+                   listPrice: Double, floorPrice: Double, unitCost: Double, life: Int, reliability: Double, note: String): SourceDef {
+                val c = scaled(capMW)
+                return SourceDef(city * 100 + idx, city, name, type, c, scaled(capMW * areaPerMW),
+                    listPrice, floorPrice, unitCost, life, reliability, note)
+            }
+            val old = listOf(
+                SourceDef(city * 10, city, "${cityName}东郊热电", SourceType.COAL_CHP, 700.0, 1300.0, 35.0, 29.8, 43.84, 30, 0.96, "新城主力热源"),
+                SourceDef(city * 10 + 1, city, "${cityName}高新燃气电厂", SourceType.GAS_CHP, 400.0, 700.0, 72.0, 61.2, 72.0, 25, 0.95, "气价联动"),
+                SourceDef(city * 10 + 2, city, "${cityName}北郊燃煤锅炉房", SourceType.COAL_BOILER, 250.0, 450.0, 42.0, 35.7, 60.0, 25, 0.92, "环保压力"),
+                SourceDef(city * 10 + 3, city, "${cityName}工业园余热", SourceType.INDUSTRIAL, 300.0, 550.0, 25.0, 21.3, 28.0, 20, 0.88, "余热回收"),
+                SourceDef(city * 10 + 4, city, "${cityName}滨湖污水源热泵", SourceType.SEWAGE_HP, 100.0, 190.0, 56.0, 47.6, 56.0, 20, 0.94, "清洁能源"),
+                SourceDef(city * 10 + 5, city, "${cityName}南山生物质锅炉", SourceType.BIOMASS, 60.0, 100.0, 80.0, 68.0, 80.0, 20, 0.93, "生物质供热")
+            )
+            val added = listOf(
+                ns(20, "${cityName}城东垃圾焚烧热电", SourceType.WASTE_CHP, 250.0, 1.5, 36.0, 28.0, 22.0, 25, 0.94, "垃圾焚烧热电联产"),
+                ns(21, "${cityName}城南垃圾焚烧热电", SourceType.WASTE_CHP, 150.0, 1.5, 36.0, 28.0, 22.0, 25, 0.94, "县域垃圾协同处置"),
+                ns(22, "${cityName}城北生物质热电", SourceType.BIOMASS_CHP, 150.0, 1.6, 62.0, 52.0, 50.0, 25, 0.94, "农林废弃物热电联产"),
+                ns(23, "${cityName}城东生物质热电", SourceType.BIOMASS_CHP, 120.0, 1.6, 62.0, 52.0, 50.0, 25, 0.94, "生物质热电联产"),
+                ns(24, "${cityName}东郊地热供暖站", SourceType.GEOTHERMAL, 300.0, 1.7, 42.0, 32.0, 26.0, 30, 0.96, "中深层地热，需回灌"),
+                ns(25, "${cityName}西郊地热供暖站", SourceType.GEOTHERMAL, 250.0, 1.7, 42.0, 32.0, 26.0, 30, 0.97, "地热供暖，运行成本低"),
+                ns(26, "${cityName}高新太阳能光热站", SourceType.SOLAR_THERMAL, 100.0, 1.3, 48.0, 38.0, 36.0, 25, 0.62, "光热+蓄热，受天气影响"),
+                ns(27, "${cityName}滨河电极调峰锅炉", SourceType.ELECTRIC_BOILER, 600.0, 1.5, 74.0, 62.0, 78.0, 25, 0.99, "电极锅炉调峰，电价敏感"),
+                ns(28, "${cityName}城南电极调峰锅炉", SourceType.ELECTRIC_BOILER, 400.0, 1.5, 74.0, 62.0, 78.0, 25, 0.99, "零排放调峰热源"),
+                ns(29, "${cityName}经开区数据中心余热", SourceType.DATA_CENTER, 120.0, 1.0, 28.0, 20.0, 12.0, 15, 0.86, "数据中心余热回收"),
+                ns(30, "${cityName}临港江水源热泵", SourceType.WATER_HP, 250.0, 1.6, 62.0, 52.0, 48.0, 20, 0.93, "江水源热泵，需取排水条件"),
+                ns(31, "${cityName}滨湖水源热泵", SourceType.WATER_HP, 180.0, 1.6, 62.0, 52.0, 48.0, 20, 0.93, "湖水源热泵"),
+                ns(32, "${cityName}北郊地源热泵", SourceType.GROUND_HP, 160.0, 1.85, 54.0, 45.0, 44.0, 20, 0.95, "地埋管地源热泵"),
+                ns(33, "${cityName}东郊空气源热泵", SourceType.AIR_HP, 140.0, 1.85, 64.0, 54.0, 52.0, 15, 0.90, "极寒天气衰减明显"),
+                ns(34, "${cityName}港区燃煤热电", SourceType.COAL_CHP, 600.0, 1.8, 35.0, 29.8, 43.84, 30, 0.96, "港区主力热电联产"),
+                ns(35, "${cityName}空港燃煤热电", SourceType.COAL_CHP, 500.0, 1.8, 35.0, 29.8, 43.84, 30, 0.95, "空港片区主力热源"),
+                ns(36, "${cityName}空港燃气热电", SourceType.GAS_CHP, 400.0, 1.75, 72.0, 61.2, 72.0, 25, 0.95, "气价联动调峰"),
+                ns(37, "${cityName}工业园余热扩建", SourceType.INDUSTRIAL, 350.0, 1.75, 25.0, 21.3, 28.0, 20, 0.88, "园区余热扩建"),
+                ns(38, "${cityName}南山燃气调峰锅炉", SourceType.GAS_BOILER, 180.0, 1.7, 78.0, 66.3, 110.0, 20, 0.95, "启停快，只宜调峰")
+            )
+            return old + added
+        }
     }
 }
 
 enum class SourceType(val label: String) {
     COAL_CHP("燃煤热电联产"), GAS_CHP("燃气热电联产"), COAL_BOILER("燃煤锅炉房"), GAS_BOILER("燃气调峰锅炉"),
     BIOMASS("生物质锅炉"), INDUSTRIAL("工业余热"), SEWAGE_HP("污水源热泵"), NUCLEAR("核能供热"),
-    GROUND_HP("地源热泵"), AIR_HP("CO₂空气源热泵")
+    GROUND_HP("地源热泵"), AIR_HP("CO₂空气源热泵"),
+    WASTE_CHP("垃圾焚烧热电联产"), BIOMASS_CHP("生物质热电联产"), GEOTHERMAL("地热供暖"),
+    SOLAR_THERMAL("太阳能光热"), ELECTRIC_BOILER("电极锅炉"), DATA_CENTER("数据中心余热"),
+    WATER_HP("江海湖水源热泵")
 }
 
 data class SourceDef(
@@ -502,7 +806,14 @@ val BUILD_TYPES: List<BuildType> = listOf(
     BuildType("ground_hp", "地源热泵", SourceType.GROUND_HP, 100.0, 185.0, 110_000_000.0, 180, 20, 44.0, "受地质/打井条件限制", 0, 0.0, 0.025),
     BuildType("air_hp", "CO₂空气源热泵", SourceType.AIR_HP, 100.0, 185.0, 110_000_000.0, 110, 15, 52.0, "极寒天气衰减明显", 0, 0.0, 0.03),
     BuildType("biomass", "生物质锅炉", SourceType.BIOMASS, 60.0, 100.0, 60_000_000.0, 210, 20, 60.0, "需稳定燃料收储半径", 0, 0.0, 0.03),
-    BuildType("industrial", "工业余热接入", SourceType.INDUSTRIAL, 200.0, 300.0, 150_000_000.0, 150, 20, 18.0, "需园区 5km 内并签余热协议", 0, 0.0, 0.02)
+    BuildType("industrial", "工业余热接入", SourceType.INDUSTRIAL, 200.0, 300.0, 150_000_000.0, 150, 20, 18.0, "需园区 5km 内并签余热协议", 0, 0.0, 0.02),
+    BuildType("waste_chp", "垃圾焚烧热电联产", SourceType.WASTE_CHP, 200.0, 300.0, 900_000_000.0, 420, 25, 22.0, "需垃圾收运量与烟气净化配套，可收购/建设", 45, 60.0, 0.03),
+    BuildType("biomass_chp", "生物质热电联产", SourceType.BIOMASS_CHP, 120.0, 190.0, 360_000_000.0, 300, 25, 50.0, "农林废弃物热电联产，燃料半径受限", 0, 0.0, 0.03),
+    BuildType("geothermal", "地热供暖站", SourceType.GEOTHERMAL, 200.0, 340.0, 600_000_000.0, 240, 30, 26.0, "中深层地热，需回灌井与地热矿权", 30, 50.0, 0.025),
+    BuildType("solar_thermal", "太阳能光热站", SourceType.SOLAR_THERMAL, 120.0, 150.0, 260_000_000.0, 150, 25, 36.0, "光热+蓄热，冬季出力受天气影响，宜作补充热源", 0, 0.0, 0.03),
+    BuildType("electric_boiler", "电极调峰锅炉", SourceType.ELECTRIC_BOILER, 600.0, 900.0, 120_000_000.0, 90, 25, 78.0, "零排放调峰，运行成本受电价影响大", 0, 0.0, 0.02),
+    BuildType("data_center", "数据中心余热回收", SourceType.DATA_CENTER, 100.0, 100.0, 180_000_000.0, 120, 15, 12.0, "需邻近大型数据中心并签余热协议", 50, 80.0, 0.03),
+    BuildType("water_hp", "江海湖水源热泵", SourceType.WATER_HP, 220.0, 360.0, 420_000_000.0, 240, 20, 48.0, "需江/湖/海水源与取排水条件", 0, 0.0, 0.03)
 )
 
 /** 非供暖季天数（3/16–11/14，全年 365 天扣除 121 天供暖季） */
@@ -515,6 +826,8 @@ fun offseasonDailyNetPerMW(type: SourceType): Double = when (type) {
     SourceType.COAL_BOILER -> 180.0  // 售汽 180
     SourceType.GAS_BOILER -> 100.0   // 售汽 100
     SourceType.BIOMASS -> 150.0      // 售汽 150
+    SourceType.WASTE_CHP -> 300.0    // 垃圾处理费 + 售电/售汽
+    SourceType.BIOMASS_CHP -> 260.0  // 售电 + 售汽
     else -> 0.0
 }
 
@@ -725,8 +1038,8 @@ val OUTSOURCE_PLANS: List<OutsourcePlan> = listOf(
     OutsourcePlan("seasonal_300", OutsourceType.SEASONAL, "暖冬劳务", "季节工 300 人", BillingMode.MONTHLY, monthlyFee = 1_350_000.0, quality = 82, satisfactionBoost = 4.5, seasonalStaff = 300, desc = "300 人×4500 元/月，仅供暖季计费"),
     OutsourcePlan("seasonal_450", OutsourceType.SEASONAL, "暖冬劳务", "季节工 450 人", BillingMode.MONTHLY, monthlyFee = 2_025_000.0, quality = 84, satisfactionBoost = 5.0, seasonalStaff = 450, desc = "450 人×4500 元/月，仅供暖季计费"),
     OutsourcePlan("seasonal_600", OutsourceType.SEASONAL, "暖冬劳务", "季节工 600 人（封顶）", BillingMode.MONTHLY, monthlyFee = 2_700_000.0, quality = 86, satisfactionBoost = 6.0, seasonalStaff = 600, desc = "600 人×4500 元/月（封顶 600 人），仅供暖季计费"),
-    // 稽查外包：含按欠费户收费（电梯 0.30 / 步梯 0.50 / 独栋 0.80，封顶 0.8 元/户·次）
-    OutsourcePlan("inspect_household", OutsourceType.INSPECTION, "安盾稽查", "按欠费户计费", BillingMode.PER_ARREARS_HOUSEHOLD, quality = 82, payBoost = 0.045, areaBoost = 0.05, friendshipPenalty = 3.0, desc = "按欠费户收费：电梯 0.30 元/户·次、步梯 0.50 元/户·次、独栋 0.80 元/户·次，最高不超过 0.8 元；上缴率 +4.5%"),
+    // 稽查外包：含按欠费户收费（电梯 0.30 / 步梯 0.50 / 平房 0.80 / 别墅 0.80，封顶 0.8 元/户·次）
+    OutsourcePlan("inspect_household", OutsourceType.INSPECTION, "安盾稽查", "按欠费户计费", BillingMode.PER_ARREARS_HOUSEHOLD, quality = 82, payBoost = 0.045, areaBoost = 0.05, friendshipPenalty = 3.0, desc = "按欠费户收费：电梯 0.30 元/户·次、步梯 0.50 元/户·次、平房 0.80 元/户·次、别墅 0.80 元/户·次，最高不超过 0.8 元；上缴率 +4.5%"),
     OutsourcePlan("inspect_monthly", OutsourceType.INSPECTION, "恒信稽查", "标准稽查（按月）", BillingMode.MONTHLY, monthlyFee = 18_000.0, quality = 88, payBoost = 0.055, areaBoost = 0.05, friendshipPenalty = 4.0, desc = "1.8 万元/月，每月 1–2 次全项检查；上缴率 +5.5%"),
     OutsourcePlan("inspect_visit", OutsourceType.INSPECTION, "迅捷巡查", "基础巡查（按次）", BillingMode.PER_VISIT, perVisitFee = 1_200.0, quality = 75, payBoost = 0.030, areaBoost = 0.04, friendshipPenalty = 2.0, desc = "1200 元/小区·次；抽查 10–20% 户数，上缴率 +3%"),
     OutsourcePlan("inspect_commission", OutsourceType.INSPECTION, "铁面稽查", "专项稽查（提成）", BillingMode.COMMISSION, commission = 0.20, quality = 90, payBoost = 0.080, areaBoost = 0.07, friendshipPenalty = 8.0, desc = "按追缴热费 20% 提成；上缴率 +8%，物业关系明显下降")

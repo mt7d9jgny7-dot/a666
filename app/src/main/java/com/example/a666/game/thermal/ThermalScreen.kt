@@ -75,7 +75,7 @@ import kotlin.math.roundToInt
 
 /**
  * 《热力公司模拟器》：纯文字经营放置游戏。
- * 600 小区 / 10 片区 / 10 热源；未接管与已接管、水电过户状态、稽查外包、自建/收购热源、扩城。
+ * H 市 1000 小区 / 10 片区 / 24 热源（17 类热源）；后续城市 900–1300 小区；未接管与已接管、水电过户状态、稽查外包、自建/收购热源、扩城。
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -254,6 +254,7 @@ private fun GameGuidePage() {
         GuideSection(
             "三、小区与热费",
             "小区按片区和规模分布，接入需要缴纳并网/接管费用；小区分「未接管」与「已接管」：未接管由物业代收代缴，按物业上缴比例、户数与面积核定送热量；已接管由公司直接向居民收费，可享受更高收缴率，同时承担水电成本。",
+            "房屋按电梯、步梯、平房、别墅四类构成，可单一类型成片，也可两两、三三混搭或四类全有；各类型按各自公摊率区间随机（电梯 15%–30%、步梯 5%–12%、平房 2%–6%、别墅 2%–10%），套内折算率 = 1 − 按户数加权的公摊率，计费供暖面积 = 总建筑面积 × 套内折算率。",
             "水电：可办理水、电过户（需等待办理天数），过户后执行居民价格；也可与物业或供电/供水方协商价格、申请增容，价格存在底价下限。",
             "热费收入按缴纳节奏入账：10/1–11/10 预收约 40%，11/11–12/1 集中缴费约 55%，12/2–12/20 约 4%，12/21–1/15 约 1%，1 月 16 日后不再自动确认收入；每日、每小时带可复现随机起伏。",
             "欠费可安排稽查（按欠费户计费等方案）或使用总经理「全员催收」，提高收缴率与回款；满意度低会滋生投诉并拖累口碑。"
@@ -262,7 +263,7 @@ private fun GameGuidePage() {
             "四、热源与供热",
             "热源分外部签约热源与自有热源：签约购热时按签约量 × 协商价立即付款，热量进入已预付合同余量，在调度时优先以 0 成本消耗；之后超出合同的部分按现货价结算。口碑越高、单笔签约量越大，议价折扣越大，但成交价不低于底价。",
             "调度按单位成本从低到高使用热源；热源能力需覆盖峰值需热，能力不足时供热达标率下降，居民满意度降低。热源可靠性会影响可用能力。",
-            "可建设燃煤热电、燃气锅炉等热源（需满足口碑与在供面积门槛，建设期占用资金），也可在每年 1 月关注收购标的并收购现成热源。",
+            "可建设燃煤热电、垃圾焚烧、生物质热电、地热、光热、电极锅炉、水源热泵等 16 类热源（需满足口碑与在供面积门槛，建设期占用资金），也可在每年 1 月关注收购标的并收购现成热源。",
             "可选「建设热源」或「收购」增加自有供热能力，自有热源按单位成本计入购热/燃料支出。"
         )
         GuideSection(
@@ -841,7 +842,13 @@ private fun CommunityDetail(engine: ThermalEngine, id: Int, rev: Int, onBack: ()
             Spacer(Modifier.height(4.dp))
             TRow("总建筑面积", fmtArea(d.totalArea) + "（${d.buildings} 栋 / ${d.households} 户）")
             TRow("计费供暖面积", fmtArea(d.heatingArea) + "（套内折算 ${(d.usableRatio * 100).roundToInt()}%）")
-            TRow("房屋构成", "电梯 ${d.elevatorHouseholds} 户 · 步梯 ${d.walkupHouseholds} 户 · 独栋 ${d.detachedHouseholds} 户")
+            TRow("房屋形态", d.housingMixLabel)
+            TRow("房屋构成（上）", "电梯 ${d.elevatorHouseholds} 户 · 步梯 ${d.walkupHouseholds} 户")
+            TRow("房屋构成（下）", "平房 ${d.bungalowHouseholds} 户 · 别墅 ${d.villaHouseholds} 户")
+            val commonParts = listOf(HouseType.ELEVATOR, HouseType.WALKUP, HouseType.BUNGALOW, HouseType.VILLA)
+                .filter { d.householdsOf(it) > 0 }
+                .joinToString(" · ") { "${it.label}${(d.commonRatioOf(it) * 100).roundToInt()}%" }
+            TRow("公摊率加权", "$commonParts → 套内 ${(d.usableRatio * 100).roundToInt()}%")
             TRow("建筑/收费", "${d.energyClass.label} · 非居民 ${(d.nonResRatio * 100).roundToInt()}% · 低保 ${(d.lowIncomeRatio * 100).roundToInt()}%")
             TRow("入住/基础用暖率", "${(d.occupancy * 100).roundToInt()}% / ${(d.heatingRate * 100).roundToInt()}%")
             TRow("换热站/管网", "站龄 ${d.stationAge} 年 · 一次网（热源→换热站）${d.pipeLengthKm} km")
@@ -864,7 +871,7 @@ private fun CommunityDetail(engine: ThermalEngine, id: Int, rev: Int, onBack: ()
                     if (s.isUntaken) Color(0xFFD08A2E) else MaterialTheme.colorScheme.primary)
                 if (s.isUntaken) {
                     val k = engine.planHeatFactor(s)
-                    val (e, w, dt) = engine.arrearsCounts(d, s)
+                    val ac = engine.arrearsCounts(d, s)
                     TRow("物业上缴率", "${(s.payRatio * 100).roundToInt()}%")
                     TRow("核定送热系数", String.format("%.2f", k) + "（0.8×上缴率 + 0.2×面积核验 ${(s.areaVerify * 100).roundToInt()}%）")
                     TRow("管理返还", "上缴热费 × ${(s.rebateRate * 100).roundToInt()}%（协商范围 3%–10%）")
@@ -873,8 +880,8 @@ private fun CommunityDetail(engine: ThermalEngine, id: Int, rev: Int, onBack: ()
                         ActionButton("返还 +1%", Modifier.weight(1f), enabled = s.rebateRate < 0.0999) { opsMsg = engine.adjustRebate(id, 0.01) }
                     }
                     TRow("水电承担", "物业承担 · ${transferLabel(s.water, s.elec)}")
-                    TRow("欠费户构成", "电梯 $e 户 · 步梯 $w 户 · 独栋 $dt 户")
-                    TRow("按欠费户稽查费", "电梯 $e×0.30 + 步梯 $w×0.50 + 独栋 $dt×0.80 = ${String.format("%.2f", inspectionArrearsFee(e, w, dt))} 元/轮（最高 0.8 元/户·次）")
+                    TRow("欠费户构成", "电梯 ${ac.elevator} 户 · 步梯 ${ac.walkup} 户 · 平房 ${ac.bungalow} 户 · 别墅 ${ac.villa} 户")
+                    TRow("按欠费户稽查费", "电梯 ${ac.elevator}×0.30 + 步梯 ${ac.walkup}×0.50 + 平房 ${ac.bungalow}×0.80 + 别墅 ${ac.villa}×0.80 = ${String.format("%.2f", inspectionArrearsFee(ac.elevator, ac.walkup, ac.bungalow, ac.villa))} 元/轮（最高 0.8 元/户·次）")
                     TRow("年度应收热费", fmtMoney(engine.communityReceivable(d, s)))
                     Spacer(Modifier.height(5.dp))
                     ActionButton("协商接管（${fmtMoney(engine.takeoverFee(d))}）", Modifier.fillMaxWidth()) { opsMsg = engine.takeoverCommunity(id) }
@@ -1246,7 +1253,7 @@ private fun SourceDetail(engine: ThermalEngine, sourceId: Int, rev: Int, onBack:
             val offAnnual = engine.offseasonAnnualIncome(d.capacityMW, d.type)
             if (offAnnual > 0) TRow("非供暖季售电/售汽", "自有约 ${fmtMoney(offAnnual)}/年")
             TRow("特点", d.note)
-            if (d.type == SourceType.COAL_CHP || d.type == SourceType.NUCLEAR) {
+            if (bt != null) {
                 Text("该类型支持收购与建设：可在热源页「建设热源」立项，或关注每年 1 月发布的收购标的。", fontSize = 10.5.sp, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = 4.dp))
             }
         }
@@ -1283,7 +1290,7 @@ private fun BuildScreen(engine: ThermalEngine, rev: Int, onBack: () -> Unit) {
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().clickable { onBack() }.padding(vertical = 4.dp)) {
             Text("‹ 返回热源页", fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
         }
-        Text("建设热源（全部类型，含燃煤热电与核能）", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(bottom = 5.dp))
+        Text("建设热源（16 类，含燃煤热电、核能与新能源）", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(bottom = 5.dp))
         if (msg.isNotEmpty()) Text(msg, fontSize = 11.sp, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(bottom = 5.dp))
         for (b in BUILD_TYPES) {
             val reason = engine.buildUnlockReason(b)
@@ -1504,7 +1511,7 @@ private fun CompanyTab(engine: ThermalEngine, rev: Int, ctx: android.content.Con
                                 BillingMode.AREA -> "${plan.perSqmYear} 元/㎡·年 ≈ ${fmtMoney(engine.planMonthlyCost(plan))}/月"
                                 BillingMode.PER_VISIT -> "${fmtMoney(plan.perVisitFee)}/次"
                                 BillingMode.COMMISSION -> "追缴热费 ${(plan.commission * 100).roundToInt()}%"
-                                BillingMode.PER_ARREARS_HOUSEHOLD -> "电梯0.30/步梯0.50/独栋0.80 元/户·次"
+                                BillingMode.PER_ARREARS_HOUSEHOLD -> "电梯0.30/步梯0.50/平房0.80/别墅0.80 元/户·次"
                             }
                             val extraTxt = when {
                                 plan.type == OutsourceType.SMART_NET && plan.dividendRate > 0.0 ->
@@ -1525,7 +1532,7 @@ private fun CompanyTab(engine: ThermalEngine, rev: Int, ctx: android.content.Con
                 }
                 if (t != OutsourceType.values().last()) SmallDivider()
             }
-            Text("稽查外包按欠费户收费：电梯 0.30 元/户·次、步梯 0.50 元/户·次、独栋 0.80 元/户·次，最高不超过 0.8 元/户·次。", fontSize = 10.5.sp, color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(top = 4.dp))
+            Text("稽查外包按欠费户收费：电梯 0.30 元/户·次、步梯 0.50 元/户·次、平房 0.80 元/户·次、别墅 0.80 元/户·次，最高不超过 0.8 元/户·次。", fontSize = 10.5.sp, color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(top = 4.dp))
         }
         Spacer(Modifier.height(7.dp))
         TCard("融资与现金") {
@@ -1559,7 +1566,7 @@ private fun OutsourceDialog(engine: ThermalEngine, type: OutsourceType, rev: Int
                 }
                 Spacer(Modifier.height(6.dp))
                 if (type == OutsourceType.INSPECTION) {
-                    Text("按欠费户收费：电梯 0.30 元/户·次 · 步梯 0.50 元/户·次 · 独栋 0.80 元/户·次（最高不超过 0.8 元）", fontSize = 10.5.sp, color = MaterialTheme.colorScheme.primary)
+                    Text("按欠费户收费：电梯 0.30 元/户·次 · 步梯 0.50 元/户·次 · 平房 0.80 元/户·次 · 别墅 0.80 元/户·次（最高不超过 0.8 元）", fontSize = 10.5.sp, color = MaterialTheme.colorScheme.primary)
                     Spacer(Modifier.height(3.dp))
                 } else if (type == OutsourceType.SMART_NET) {
                     Text("签约即接入一次网水力调平；日结时仅当日盈利为正才按方案比例收取盈利分红", fontSize = 10.5.sp, color = MaterialTheme.colorScheme.primary)
@@ -1585,7 +1592,7 @@ private fun OutsourceDialog(engine: ThermalEngine, type: OutsourceType, rev: Int
                                     BillingMode.AREA -> "${p.perSqmYear} 元/㎡·年（当前约 ${fmtMoney(engine.planMonthlyCost(p))}/月）"
                                     BillingMode.PER_VISIT -> "${fmtMoney(p.perVisitFee)}/小区·次"
                                     BillingMode.COMMISSION -> "按追缴热费 ${(p.commission * 100).roundToInt()}% 提成"
-                                    BillingMode.PER_ARREARS_HOUSEHOLD -> "按欠费户收费（电梯0.30 / 步梯0.50 / 独栋0.80 元/户·次，封顶0.8元）"
+                                    BillingMode.PER_ARREARS_HOUSEHOLD -> "按欠费户收费（电梯0.30 / 步梯0.50 / 平房0.80 / 别墅0.80 元/户·次，封顶0.8元）"
                                 }
                                 Text(fee, fontSize = 10.5.sp, color = MaterialTheme.colorScheme.primary)
                                 Text(p.desc, fontSize = 10.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 2.dp))
@@ -1666,7 +1673,10 @@ private fun ReportTab(engine: ThermalEngine, rev: Int, onReset: () -> Unit) {
             if (next == null) {
                 Text("已入驻全部城市（H市 + L市 + Q市 + Y市）。", fontSize = 11.5.sp, color = MaterialTheme.colorScheme.primary)
             } else {
-                TRow("下一座城市", "$next · 8 片区 480 小区 · 6 个热源")
+                val nextIdx = engine.state.cityCount
+                val nextCount = CITY_COMMUNITY_COUNTS.getOrElse(nextIdx) { 1000 }
+                val nextDistricts = nextCount / COMMUNITIES_PER_DISTRICT
+                TRow("下一座城市", "$next · $nextDistricts 片区 $nextCount 小区 · 25 个热源")
                 TRow("入驻费用", fmtMoney(engine.expandCost()))
                 Spacer(Modifier.height(4.dp))
                 ActionButton("入驻 $next（${fmtMoney(engine.expandCost())}）", Modifier.fillMaxWidth()) { msg = engine.expandCity() }
