@@ -176,7 +176,14 @@ private data class SupplyOption(
     val sourceId: Int?, val plantId: Int?, val name: String, val cost: Double,
     val availableGJ: Double, val external: Boolean, val isSpot: Boolean = false,
     val prepaid: Boolean = false
-)
+) {
+    /** 调度分档：已预付合同(0) → 未预付合同余量(1) → 自有热源与现货(2)。 */
+    val tier: Int get() = when {
+        prepaid -> 0
+        external && !isSpot -> 1
+        else -> 2
+    }
+}
 
 class ThermalEngine(
     var catalog: ThermalCatalog,
@@ -1060,7 +1067,8 @@ class ThermalEngine(
             val spot = d.listPrice * state.fuelSpotIndex * 1.15
             list.add(SupplyOption(id, null, d.name + "（现货）", spot, Double.MAX_VALUE, true, true))
         }
-        list.sortBy { it.cost }
+        // 合同优先、现货兜底：先按分档，再按成本从低到高
+        list.sortWith(compareBy<SupplyOption> { it.tier }.thenBy { it.cost })
         return list
     }
 
@@ -1146,7 +1154,7 @@ class ThermalEngine(
                 staffPenalty + staffSatBonus + (smart?.satisfactionBoost ?: 0.0) + (call?.satisfactionBoost ?: 0.0) + prepBonus).coerceIn(30.0, 100.0)
             s.satisfied += (baseComfort - s.satisfied) * 0.004
         }
-        // 热源调度（按成本从低到高；岗位购热成本节省只作用于未预付部分）
+        // 热源调度（已预付 → 合同余量 → 自有热源与现货，同档按成本从低到高；岗位购热成本节省只作用于未预付部分）
         var remaining = totalHeatToBuy
         var cost = 0.0
         val heatCostMult = (1.0 - positionHeatCostSave()).coerceAtLeast(0.0)

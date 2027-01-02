@@ -571,6 +571,23 @@ class ThermalEngineTest {
     }
 
     @Test
+    fun contractRemainderDispatchedBeforeCheaperSpot() {
+        val e = ThermalEngine(ThermalCatalog.generate(1), ThermalSaveState())
+        e.initNewGame()
+        // 工业余热(挂牌 24)合同已用完，现货 24×1.15=27.6，比南郊合同 35.7 便宜且不限量
+        e.state.sourceStates[7] = SourceState(contracted = true, contractQtyGJ = 0.0, contractPrice = 24.0, lastSignYear = 2026)
+        e.state.sourceStates[1] = SourceState(contracted = true, contractQtyGJ = 180_000.0, contractPrice = 35.7, lastSignYear = 2026)
+        e.state.fuelSpotIndex = 1.0
+        e.state.gameHour = (ordinalOf(2026, 12, 1) - BASE_ORDINAL_SEP1) * 24L
+        e.state.seasonHeatGJ = 0.0
+        val before = e.state.sourceStates[1]!!.contractQtyGJ
+        e.advanceHours(24)
+        val used = before - e.state.sourceStates[1]!!.contractQtyGJ
+        assertTrue("合同余量应被消耗，实际消耗 $used", used > 0.0)
+        assertEquals("合同优先于更低价的现货", e.state.seasonHeatGJ, used, 1e-6)
+    }
+
+    @Test
     fun thermalEntryVisibleFromBasicLicense() {
         assertTrue(AccessPolicy.allows(LicenseLevel.BASIC, LicenseFeature.THERMAL_ENTRY))
         assertTrue(AccessPolicy.allows(LicenseLevel.STANDARD, LicenseFeature.THERMAL_ENTRY))
